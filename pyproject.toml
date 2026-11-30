@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "comitia"
+version = "0.1.0"
+description = "Know what's fixed, what's still open and what's new before your agent builds."
+readme = "README.md"
+license-files = ["LICENSES/*.txt"]
+requires-python = ">=3.11"
+authors = [{ name = "Ivan Viragine" }]
+dependencies = [
+    # crossby.api is the engine; pin a minor series, as its contract asks. 0.71.0 is the
+    # first with everything the converse/panel split needs: the engine's helpers in
+    # crossby.api, py.typed, route(), agent detection, has_search_tool and project_files.
+    "crossby>=0.71.0,<0.72.0",
+    "typer>=0.12,<0.26",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    # comitia converse and comitia panel print with it, as crossby's did.
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "mypy>=1.10",
+    "ruff>=0.4",
+    "types-PyYAML>=6.0",
+]
+
+[project.urls]
+Repository = "https://github.com/ivanviragine/comitia"
+Issues = "https://github.com/ivanviragine/comitia/issues"
+
+[project.scripts]
+comitia = "comitia.cli:main"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/LICENSE*", "/README.md", "/pyproject.toml", "/uv.lock"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/comitia"]
+
+[tool.ruff]
+target-version = "py311"
+src = ["src"]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "B008",    # typer options in defaults
+    "RUF001",  # the report's marks and quotes are deliberate
+    "RUF003",
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--tb=short -q"

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>comitia</title>
+<link rel="stylesheet" href="/assets/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='8' r='3' fill='%235b9dff'/><circle cx='11' cy='8' r='3' fill='%234ade80' fill-opacity='.8'/></svg>">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <a class="brand" href="#/runs">
+      <span class="mark" aria-hidden="true"><i></i><i></i></span>
+      <span>
+        <b>comitia</b>
+        <small id="project-root">&nbsp;</small>
+      </span>
+    </a>
+    <a class="button primary" href="#/new" id="new-review">New review</a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#/runs" data-nav="runs">Runs</a>
+      <a href="#/recipes" data-nav="recipes">Recipes</a>
+      <a href="#/setup" data-nav="setup">Setup</a>
+    </nav>
+    <div class="recent">
+      <h2>Recent runs</h2>
+      <ul id="recent-runs"></ul>
+    </div>
+    <p class="side-note" id="approve-note" hidden></p>
+  </aside>
+  <main class="stage" id="stage" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="/assets/app.js"></script>
+</body>
+</html>

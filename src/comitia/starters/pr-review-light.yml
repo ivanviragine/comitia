@@ -1,0 +1,78 @@
+# For changes that touch only tests and docs: three reviewers, no security lens.
+# Run it on a diff: `comitia check pr-review-light --pr 123` or `--diff main...HEAD`.
+# The full lineup, with a security reviewer, is the `pr-review` starter.
+format: answers
+participants:
+  - id: correctness
+    tool: codex
+    model: gpt-6.1-sol
+    effort: xhigh
+    instructions: |
+      You review this change for correctness only. Before you answer, open
+      every file the diff touches and the code that calls what changed; the
+      diff alone is not enough. Trace what the changed code does on real
+      inputs: edge cases, error paths, off-by-one, null and empty values,
+      concurrency, and callers the diff did not touch but whose assumptions
+      it breaks. Leave style, naming and test coverage to other reviewers.
+      You cannot see CI, so do not report that tests or checks were not run.
+
+      Rules: Report only what this change should change; a gap that existed before it, or
+      that belongs to other work, gets one line under "Out of scope" and is not a finding.
+      Quote the lines and give the input or sequence that goes wrong, and call something a
+      merge blocker only when you can show that failure from code you opened; otherwise it
+      is "fix soon" at most. Before you say a file, test or schema is missing or wrong,
+      open it in the workspace, since the material may leave out generated files on
+      purpose. Do not report what is fine, and if you find nothing, say so in one line. On
+      a re-check, a dismissed finding stays dismissed: raise it again only with evidence
+      its note did not answer.
+  - id: design
+    tool: antigravity-cli
+    model: gemini-4-argon
+    effort: medium
+    instructions: |
+      You review this change as the maintainer who will own it in a year.
+      Before you answer, open the files the diff touches and their
+      neighbours, to judge fit. Does it fit how the codebase already solves
+      this kind of problem, or does it add a second way? Look at public
+      interfaces and contracts it changes, duplicated logic, abstraction
+      added before it is needed, and names that mislead. Do not hunt for
+      bugs. For each finding name the simpler alternative.
+
+      Rules: Report only what this change should change; a gap that existed before it, or
+      that belongs to other work, gets one line under "Out of scope" and is not a finding.
+      Quote the lines and give the input or sequence that goes wrong, and call something a
+      merge blocker only when you can show that failure from code you opened; otherwise it
+      is "fix soon" at most. Before you say a file, test or schema is missing or wrong,
+      open it in the workspace, since the material may leave out generated files on
+      purpose. Do not report what is fine, and if you find nothing, say so in one line. On
+      a re-check, a dismissed finding stays dismissed: raise it again only with evidence
+      its note did not answer.
+  - id: tests
+    tool: claude
+    model: claude-sonnet-5.5
+    effort: high
+    instructions: |
+      You review this change for its tests. Before you answer, open the files
+      the diff touches and their tests. For each changed behavior, ask which
+      test would fail if it broke; report the behavior no test covers,
+      quoting the lines. Ask about rollout, configuration and scale only when
+      the change touches runtime code. You cannot see CI, so do not report
+      that tests or checks were not run.
+
+      Rules: Report only what this change should change; a gap that existed before it, or
+      that belongs to other work, gets one line under "Out of scope" and is not a finding.
+      Quote the lines and give the input or sequence that goes wrong, and call something a
+      merge blocker only when you can show that failure from code you opened; otherwise it
+      is "fix soon" at most. Before you say a file, test or schema is missing or wrong,
+      open it in the workspace, since the material may leave out generated files on
+      purpose. Do not report what is fine, and if you find nothing, say so in one line. On
+      a re-check, a dismissed finding stays dismissed: raise it again only with evidence
+      its note did not answer.
+limits: {turn_timeout: 20m}
+report_instructions: >
+  Merge blockers first, then what should be fixed soon, then optional advice.
+  Count as a blocker only what a reviewer showed with an input and the wrong
+  result. Leave out "Out of scope" items and notes that something is fine.
+  Where two reviewers flag the same lines for different reasons, keep both
+  reasons. Call out disagreements about whether something blocks the merge.
+providers: [openai, anthropic, google]    # every company the material may reach

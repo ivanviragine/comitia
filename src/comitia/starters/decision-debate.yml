@@ -1,0 +1,27 @@
+# Two advocates argue a decision in the material and a lead weighs them. The lead
+# writes the report, from a third model family. Each advocate also sees the other's
+# replies. Copy it with `comitia recipe new NAME --from decision-debate`.
+format: panel
+lead: claude
+visibility: shared
+participants:
+  - id: claude
+    tool: claude
+    effort: high
+    instructions: >
+      Find the options the material weighs. Give each advocate one option to argue
+      for, the first to @gemini and the second to @codex, have them answer each
+      other's strongest points, then weigh the arguments and give your verdict.
+  - id: gemini
+    tool: antigravity-cli
+    model: gemini-4-argon
+    effort: high
+    instructions: Argue for the option the lead gives you, as well as it can be argued.
+  - id: codex
+    tool: codex
+    effort: high
+    instructions: Argue for the option the lead gives you, as well as it can be argued.
+limits: {turn_timeout: 15m, max_rounds: 4}
+report_instructions: >
+  The options, the strongest case for each, and a verdict, then what would change it.
+providers: [anthropic, google, openai]    # every company the material may reach

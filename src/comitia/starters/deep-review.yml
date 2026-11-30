@@ -1,0 +1,12 @@
+# A lead questions one critic about a spec, following up until it is confident.
+# Copy it with `comitia recipe new NAME --from deep-review` and change who takes part.
+format: consultation
+lead: claude
+participants:
+  - {id: claude, tool: claude, effort: high}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high}
+limits: {turn_timeout: 15m, max_rounds: 4}
+report_instructions: >
+  Build blockers first, then optional advice, and where the two disagree, with the
+  reasoning behind each change.
+providers: [anthropic, google]    # every company the material may reach

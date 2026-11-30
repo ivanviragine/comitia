@@ -1,0 +1,15 @@
+# Test a message, page or idea against personas you write.
+# Each persona is a folder with instructions.md and any reference files, and each
+# participant is kept to a folder of its own: it reads only its persona and the
+# material, never the rest of your project. Claude Code (2.1.328 or later) is the
+# one tool verified to keep a session's reads inside its folder; `comitia check`
+# refuses any other tool here and says why.
+format: answers
+participants:
+  - {id: buyer, tool: claude, persona: personas/buyer}
+  - {id: skeptic, tool: claude, persona: personas/skeptic}
+limits: {turn_timeout: 10m}
+report_instructions: >
+  Group the objections, and say who raised each.
+require_blocked: [reads_outside_workspace]
+providers: [anthropic]

@@ -1,0 +1,10 @@
+# Two or three independent critics review a spec before it is handed to a builder.
+# Copy it with `comitia recipe new NAME --from prd-review` and change who takes part.
+format: answers
+participants:
+  - {id: claude, tool: claude, effort: high}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high}
+limits: {turn_timeout: 15m}
+report_instructions: >
+  Build blockers first, then optional advice, and where the critics disagree.
+providers: [anthropic, google]    # every company the material may reach
