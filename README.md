@@ -1,19 +1,29 @@
 # comitia
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ivanviragine/comitia/main/docs/assets/comitia.jpeg" width="400" alt="Comitia logo with three AI reviewers around a code document">
+  <img src="https://raw.githubusercontent.com/ivanviragine/comitia/main/docs/assets/comitia.jpeg" width="400" alt="Comitia logo with three AI agents around a code document">
 </p>
 
-**Know what's fixed, what's still open and what's new before your agent builds.**
+**Comitia lets AI coding tools talk to each other.**
 
-Several AI models review a spec independently, your own agent revises it, and
-each later check gives every earlier finding a verdict. It runs on the
-coding-agent CLIs you already have, through [crossby](https://github.com/ivanviragine/crossby).
+Use it to check a diagnosis, get feedback on a document or message, debate a
+decision, or review a pull request. A YAML recipe defines who takes part, their
+instructions or personas, how they interact, and what the report focuses on.
 
-It runs a recipe in one of three formats: independent answers, a consultation
-(a lead questions one other participant) or a panel (a lead questions several),
-and checks a revised document against its last run. Comitia supports Claude
-Code, Codex, Antigravity CLI, and Cursor CLI as hosts.
+- **Independent answers** (`answers`). Participants respond on their own before
+  Comitia brings their findings together.
+- **Consultation** (`consultation`). A lead asks one other participant questions
+  and follows up on the answers.
+- **Panel** (`panel`). A lead consults several participants. In a shared panel,
+  participants can also see one another’s replies.
+
+Run a quick consultation from the terminal or use a recipe for a repeatable
+discussion. Recipe reports link their findings to the turns that produced
+them. When you check revised material against an earlier run, the report shows
+which findings still apply.
+
+Comitia supports Claude Code, Codex, Antigravity CLI, and Cursor CLI as hosts.
+It runs participants through the coding-agent CLIs you already have. [Crossby](https://github.com/ivanviragine/crossby)
 
 ## Install
 
@@ -28,13 +38,20 @@ development, use `uv tool install --editable .` from the checkout.
 
 ## Use it from your agent
 
-Ask Claude Code: *"Have Claude and Gemini review PRD.md."* The `discuss` skill
-picks or writes a recipe, shows you the plan, and starts the run once Claude
-Code's own permission flow lets it. Then: *"address the open findings"*, and
-*"check again"*.
+Ask your host agent for the discussion you want.
 
-By default (`approval: host`, see [Approval](#approval)) that flow decides, in
-whatever permission mode you set. `comitia setup` installs the `discuss` skill and
+- “Have Claude and Codex check the diagnosis in `incident.md`. What evidence
+  would distinguish the likely causes?”
+- “Review `announcement.md` from the perspective of a new customer and a
+  skeptical editor.”
+- “Have two advocates argue the rollout options in `decision.md`, then ask a
+  lead to weigh the trade-offs.”
+
+The `discuss` skill chooses or writes a recipe and shows the plan. With the
+default `approval: host`, your host’s permission flow decides whether the run
+starts. [Approval](#approval)
+
+`comitia setup` installs the `discuss` skill and
 configures Claude Code's read-only commands and sandbox exclusions. Choose
 `approval: strict` for the additional approval rules and hooks described
 below. Start Claude Code from the project you set up and accept its workspace
@@ -145,6 +162,16 @@ it again, and a diff that changed since is refused as a changed plan.
 
 ## Use it from the terminal
 
+Ask one agent to question another about a diagnosis.
+
+```bash
+comitia converse claude codex \
+  --goal "Check the proposed cause in incident.md. What evidence would confirm it?"
+```
+
+For a recipe run, pick a starter or [write your own](#a-recipe). This example
+reviews a document and checks a revised version against the earlier findings.
+
 ```bash
 comitia recipe new my-review --from prd-review   # writes recipes/my-review.yml
 comitia check my-review --material PRD.md         # the plan; starts no agent
@@ -190,22 +217,39 @@ in the output), 1 error or failed run, 2 plan refused, 3 not approved.
 
 ## A recipe
 
+This recipe gives a diagnosis two independent readers. The investigator checks
+the evidence while the skeptic looks for competing explanations.
+
 ```yaml
-# recipes/prd-review.yml
+# recipes/diagnosis.yml
 format: answers
 participants:
-  - {id: claude, tool: claude, model: claude-opus-5-5, effort: high}
-  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high, instructions: personas/skeptical-pm.md}
+  - id: investigator
+    tool: claude
+    instructions: Trace the proposed cause back to the evidence.
+  - id: skeptic
+    tool: codex
+    persona: personas/incident-skeptic
 limits: {turn_timeout: 15m}
-report_instructions: Rank changes by their effect on the launch decision.
-providers: [anthropic, google]    # every company the material may reach
-# synthesizer: {tool: codex}      # who writes the report; default: the first participant
-# require_blocked: [reads_outside_workspace]   # isolation: Claude Code only; others are refused
+report_instructions: Separate observations from hypotheses and rank the next checks.
+# providers: [anthropic, openai]   # every company the material may reach
+# synthesizer: {tool: codex}       # who writes the report (default: the first participant)
+# require_blocked: [reads_outside_workspace]   # isolation requires Claude Code
+```
+
+Save the recipe as `recipes/diagnosis.yml` and create
+`personas/incident-skeptic/instructions.md` with a brief such as “Find plausible
+alternative causes and say what evidence would distinguish them.” Check the plan
+and use the run command it prints.
+
+```bash
+comitia check diagnosis --material incident.md \
+  --goal "Weigh the likely causes and identify the next check."
 ```
 
 A participant has a `tool`, and optionally a `model`, an `effort`, and either
-`instructions` (a file, or text) or a `persona` folder holding
-`instructions.md` and reference files.
+`instructions` (a file or text) or a `persona` folder holding
+`instructions.md` and optional text reference files.
 
 A participant can also get `skills`: folders of the project that each hold a
 `SKILL.md`. They are copied, as they were when the plan was built, into a
@@ -257,9 +301,9 @@ the prompt asks for.
 
 ## A consultation or a panel
 
-In `answers` each participant reviews on its own. In a `consultation` a lead
-questions one other participant, and in a `panel` it questions several,
-addressing each by `@id`, following up until it is confident:
+Set `lead` to the participant that should ask the questions. The first
+participant leads by default. A panel lead addresses participants by `@id`,
+and `limits.max_rounds` caps how many messages the lead can send.
 
 ```yaml
 # recipes/deep-review.yml
