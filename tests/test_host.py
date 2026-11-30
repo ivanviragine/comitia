@@ -387,8 +387,9 @@ def test_the_program_that_started_this_one_is_named() -> None:
     named = done.stdout.strip()
     if named == "None":
         pytest.skip("this platform names no process in-process")
-    # This test's own Python started the probe.
-    assert named.lower().startswith("python"), named
+    # Linux can name the pytest script when it starts through its shebang.
+    launcher = Path(sys.argv[0]).name
+    assert named.lower().startswith("python") or named == launcher, named
 
 
 def test_where_comitia_cannot_see_what_runs_it_nothing_is_approved(
