@@ -62,7 +62,7 @@ COMMAND = "comitia"
 # The hook `setup` installs; Claude Code runs it before every shell command.
 HOOK = "comitia hook"
 # How comitia becomes a plain command on PATH, which Claude Code's rule needs.
-INSTALL = "uv tool install git+https://github.com/ivanviragine/comitia"
+INSTALL = "uv tool install comitia"
 # Programs that start comitia for someone; a rule for `comitia run` does not see past them.
 _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "conda", "mamba"})
 # What Codex puts in the environment of a command it runs: its conversation's ID, and,

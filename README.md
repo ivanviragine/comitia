@@ -14,7 +14,7 @@ Code, Codex, Antigravity CLI, and Cursor CLI as hosts.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/ivanviragine/comitia   # `comitia` on your PATH
+uv tool install comitia   # `comitia` on your PATH
 comitia setup             # in your project: the `discuss` skill (and, under `approval: strict`, the approval rules)
 ```
 
