@@ -42,6 +42,7 @@ def _folder(root: Path) -> Path:
 def _save(root: Path, name: str, text: str, what: str, origin: dict[str, Any]) -> Path:
     if not text.strip():
         raise DiffError(f"{what} is empty; there is nothing to review.")
+    store.prepare_project_store(root)
     path = _folder(root) / f"{name}.diff"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

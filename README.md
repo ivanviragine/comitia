@@ -535,11 +535,13 @@ Antigravity's `--dangerously-skip-permissions`) is refused too.
   is still open, it stays open and shows as a disagreement.
 - **Dismissed stays dismissed.** A reviewer can object, citing a turn, but
   cannot reopen it.
-- **Nothing else changes.** Runs live in `~/.comitia` (override with
+- **Local run storage.** Runs live in `~/.comitia` (override with
   `COMITIA_HOME`), outside the project, so reviewers reading the workspace do
   not find earlier findings. Each run folder holds `plan.json`, a copy of the
   material, `events.jsonl` (crossby's journal format), `findings.json` and the
-  report. The tools' own session storage is the exception.
+  report. On POSIX, Comitia restricts access to that project's store when it
+  creates a run, saves a diff, or records a plan. New discussion journals also
+  use owner-only permissions. Each agent CLI manages its own session storage.
 
 ## Not yet
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
+import pytest
 from conftest import Project, findings, simple_review
 
+from comitia import diffs, posting, report, store
 from comitia import findings as fd
-from comitia import posting, report, store
 from comitia.discussion.journal import EventType
 
 REVISED = "# Spec\n\nGate 1 is owned by Ivan and ships on 1 March.\nPanels are in release 1.\n"
@@ -67,6 +70,37 @@ STANDARD_VERDICTS = {
     ],
 }
 SAME_AS = {"antigravity-cli": [{"finding": "gemini-1", "earlier": "F3"}]}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="checks Unix directory permissions")
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("writer", ["run", "diff", "plan"])
+def test_review_store_writes_keep_new_and_existing_data_private(
+    project: Project, monkeypatch: pytest.MonkeyPatch, existing: bool, writer: str
+) -> None:
+    folder = store.project_store(project.root)
+    if existing:
+        folder.mkdir(parents=True)
+        folder.chmod(0o755)
+        (folder / "previous").write_text("saved review data", encoding="utf-8")
+
+    previous_mask = os.umask(0o022)
+    try:
+        if writer == "run":
+            assert store.create_run(project.root).path.is_dir()
+        elif writer == "diff":
+            monkeypatch.setattr(diffs, "_capture", lambda *_: "review material")
+            saved = diffs.from_range(project.root, "HEAD~1")
+            assert saved.read_text(encoding="utf-8") == "review material"
+        else:
+            store.record_shown(project.root, "test-plan")
+            assert store.was_shown(project.root, "test-plan")
+    finally:
+        os.umask(previous_mask)
+
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    if existing:
+        assert (folder / "previous").read_text(encoding="utf-8") == "saved review data"
 
 
 def test_first_run_links_every_finding_to_its_turns(project: Project) -> None:

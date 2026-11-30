@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,22 @@ def project_store(root: Path) -> Path:
     digest = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:10]
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", root.name) or "project"
     return home() / "projects" / f"{name}-{digest}"
+
+
+def prepare_project_store(root: Path) -> Path:
+    """Create or secure the per-user project store before writing review data."""
+    folder = project_store(root)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        # Work on the directory itself without changing the target of an existing symlink.
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            if mode & 0o077:
+                os.fchmod(fd, mode & ~0o077)
+        finally:
+            os.close(fd)
+    return folder
 
 
 def now() -> str:
@@ -124,7 +141,7 @@ def run_ids(root: Path) -> list[int]:
 
 def create_run(root: Path) -> RunFolder:
     """A new, empty run folder with the next number; safe against a concurrent run."""
-    folder = project_store(root) / "runs"
+    folder = prepare_project_store(root) / "runs"
     folder.mkdir(parents=True, exist_ok=True)
     number = max(run_ids(root), default=0) + 1
     while True:
@@ -203,7 +220,7 @@ def turns(run: RunFolder) -> dict[str, dict[str, Any]]:
 
 def record_shown(root: Path, plan_id: str) -> None:
     """Remember that ``check`` showed this plan, so ``run --plan`` can require it."""
-    path = project_store(root) / "shown" / plan_id
+    path = prepare_project_store(root) / "shown" / plan_id
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(now() + "\n", encoding="utf-8")
 

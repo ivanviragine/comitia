@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -54,6 +55,26 @@ def _run(runner: FakeRunner, tmp_path: Path, journal: Journal, **kwargs: Any) ->
 
 def _journal(tmp_path: Path, **kwargs: Any) -> Journal:
     return Journal("run-1", path=tmp_path / "out" / JOURNAL_FILE, **kwargs)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="checks Unix file permissions")
+@pytest.mark.parametrize("existing_empty", [False, True])
+def test_fresh_journal_files_are_owner_only(tmp_path: Path, existing_empty: bool) -> None:
+    path = tmp_path / "out" / JOURNAL_FILE
+    if existing_empty:
+        path.parent.mkdir()
+        path.touch()
+        path.chmod(0o644)
+
+    previous_mask = os.umask(0o022)
+    try:
+        journal = _journal(tmp_path)
+        try:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        finally:
+            journal.close()
+    finally:
+        os.umask(previous_mask)
 
 
 def test_a_consultation_is_one_ordered_stream(tmp_path: Path) -> None:
