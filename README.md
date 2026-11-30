@@ -1,5 +1,9 @@
 # comitia
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ivanviragine/comitia/main/docs/assets/comitia.jpeg" width="400" alt="Comitia logo with three AI reviewers around a code document">
+</p>
+
 **Know what's fixed, what's still open and what's new before your agent builds.**
 
 Several AI models review a spec independently, your own agent revises it, and
