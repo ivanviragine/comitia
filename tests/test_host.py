@@ -382,7 +382,7 @@ def test_the_program_that_started_this_one_is_named() -> None:
     import subprocess
     import sys
 
-    probe = "from comitia import host; print(host._parent_program())"
+    probe = "from comitia import host; print(host._invocation()[1])"
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     named = done.stdout.strip()
     if named == "None":

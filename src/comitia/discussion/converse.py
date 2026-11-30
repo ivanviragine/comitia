@@ -1,11 +1,11 @@
 # Copied from crossby v0.71.0 (src/crossby/services/converse.py), imports aside.
 """Goal-driven consultations between two headless AI coding agents.
 
-``crossby converse ASKER RESPONDER --goal ...`` lets one agent consult another.
+``comitia converse ASKER RESPONDER --goal ...`` lets one agent consult another.
 The asker holds the goal: it decides what to ask, judges each answer, asks
 follow-up questions, and decides when it has enough. The responder never sees
 the goal; it only answers the asker's messages. ``crossby ask`` (see
-:mod:`crossby.services.ask`) is the single-question primitive.
+:func:`crossby.api.ask`) is the single-question primitive.
 
 Each side keeps its own native session: every turn after its first resumes
 that session and carries only the other agent's latest message, whole. Nothing
@@ -383,7 +383,7 @@ def _status(result: HeadlessSessionResult) -> str:
     """``failed``, plus the recognized reason and the tool's own status.
 
     For example ``failed: not signed in (native: api_error)``; see
-    :func:`crossby.services.ask.describe_session_status`.
+    :func:`crossby.api.describe_session_status`.
     """
     from crossby.api import describe_session_status
 
@@ -481,7 +481,7 @@ def run_conversation(
     always returns the turns completed so far.
 
     ``journal`` receives every event as it happens (see
-    :mod:`crossby.services.journal`). ``resume`` continues a consultation that
+    :mod:`comitia.discussion.journal`). ``resume`` continues a consultation that
     stopped without an answer: both sides resume their own sessions, the next
     side gets the message it was owed, and up to ``max_rounds`` more answers
     are allowed.

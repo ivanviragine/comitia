@@ -22,7 +22,7 @@ crossby adds only protocol text: the lead's opening notice (the goal, the
 roster and the limit; replaceable through ``protocol_notice``, whose grammar
 never changes), the ``@id`` labels, failure notes, the final-turn nudge, and
 one request for the last line when an agent lead's reply lacks a valid one.
-Everything is journaled (see :mod:`crossby.services.journal`).
+Everything is journaled (see :mod:`comitia.discussion.journal`).
 """
 
 from __future__ import annotations

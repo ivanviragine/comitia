@@ -40,11 +40,6 @@ APPROVED_VIA = "the comitia page"
 MAX_LISTED = 400
 MAX_PREVIEW = 200_000
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__", "dist", "build", "target"})
-# The companies the page offers for a recipe's `providers`; crossby names each one.
-_COMPANIES = (
-    "anthropic", "openai", "google", "xai", "github",
-    "cursor", "opencode", "amazon", "microsoft", "openrouter",
-)  # fmt: skip
 _NOT_APPROVING = (
     "This page cannot approve anything: it was not started from a terminal, so it cannot "
     "tell that the request comes from you. Run `comitia ui` in your own terminal."
@@ -106,7 +101,7 @@ class Service:
             "personas": catalog.personas(self.root),
             "skills": catalog.skills(self.root),
             "mcp": catalog.mcp(self.root),
-            "companies": {company: api.company_name(company) for company in _COMPANIES},
+            "companies": {company: api.company_name(company) for company in api.COMPANIES},
             # Read-only is required of everyone; these are the ones a recipe may add.
             "channels": sorted(
                 channel.value for channel in RestrictionChannel if channel not in planning.READ_ONLY
