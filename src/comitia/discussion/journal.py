@@ -240,7 +240,7 @@ def _create(path: Path) -> tuple[int, bool]:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        fd = os.open(path, _OPEN_FLAGS | os.O_CREAT | os.O_EXCL, 0o666)
+        fd = os.open(path, _OPEN_FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
         created = True
     except FileExistsError:
         fd = os.open(path, _OPEN_FLAGS)
@@ -249,8 +249,12 @@ def _create(path: Path) -> tuple[int, bool]:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise JournalError(f"{path} is not a regular file.")
         _claim(fd, path)
-        if not created and os.fstat(fd).st_size:
-            raise JournalExistsError(f"{path} already holds a journal.")
+        if not created:
+            existing = os.fstat(fd)
+            if existing.st_size:
+                raise JournalExistsError(f"{path} already holds a journal.")
+            if os.name == "posix" and existing.st_mode & 0o077:
+                os.fchmod(fd, stat.S_IMODE(existing.st_mode) & ~0o077)
     except BaseException:
         os.close(fd)
         raise

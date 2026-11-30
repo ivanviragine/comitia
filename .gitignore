@@ -9,3 +9,6 @@ build/
 *.egg-info/
 .coverage
 .DS_Store
+/.comitia/
+/.crossby/conversations/
+/.crossby/panels/
