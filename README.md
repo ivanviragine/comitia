@@ -559,3 +559,8 @@ uv venv && uv pip install -e ".[dev]"
 
 Tests run the whole flow against a stand-in for `crossby.api.ask`, so no model
 is called.
+
+## License
+
+Comitia is available under the [MIT License](LICENSE). The
+[Crossby MIT notice](LICENSES/crossby-MIT.txt) covers code ported from Crossby.
