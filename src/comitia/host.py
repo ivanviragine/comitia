@@ -45,7 +45,14 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from crossby.api import AgentProcess, AIToolID, agent_ancestors, nearest_agent
+from crossby.api import (
+    AgentProcess,
+    AIToolID,
+    agent_ancestors,
+    nearest_agent,
+    parent_program,
+    tool_display_name,
+)
 from crossby.api import under_agent as under_agent
 
 from comitia import store
@@ -69,9 +76,6 @@ _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "c
 # inside its sandbox, the sandbox's kind.
 _CODEX_THREAD = "CODEX_THREAD_ID"
 _CODEX_SANDBOX = "CODEX_SANDBOX"
-# macOS's proc_pidinfo, PROC_PIDTBSDINFO: a struct proc_bsdinfo of 136 bytes, with the
-# short name at byte 48.
-_BSDINFO, _BSDINFO_SIZE = 3, 136
 # The settings sources Claude Code reads, as its `--setting-sources` flag names them.
 SOURCES = frozenset({"user", "project", "local"})
 _MANAGED = (
@@ -163,15 +167,6 @@ APPROVED_VIA = {
     AIToolID.CODEX: "Codex's approval path",
     AIToolID.ANTIGRAVITY_CLI: "Antigravity's approval prompt",
     AIToolID.CURSOR: "Cursor's approval path",
-}
-# What a run approved through each agent's own permission flow says it was.
-_AGENT_NAMES = {
-    AIToolID.CLAUDE: "Claude Code",
-    AIToolID.CODEX: "Codex",
-    AIToolID.CURSOR: "Cursor",
-    AIToolID.ANTIGRAVITY_CLI: "Antigravity",
-    AIToolID.OPENCODE: "OpenCode",
-    AIToolID.COPILOT: "Copilot CLI",
 }
 # The hosts comitia knows how to count on, as its refusals name them.
 _KNOWN_HOSTS = "Claude Code, Codex, Antigravity or Cursor"
@@ -403,45 +398,7 @@ def project_asks(
 
 def _invocation() -> tuple[str, str | None]:
     """How this process was started: its ``argv[0]``, and the program that started it."""
-    return sys.argv[0], _parent_program()
-
-
-def _parent_program() -> str | None:
-    """The short name of the program that started this process; None when unreadable.
-
-    Read in-process (Linux's ``/proc``, macOS's ``libproc``), so no program on ``PATH``
-    answers for it. crossby reads the agents above a process; this is the shell or the
-    launcher in between, which is no agent.
-    """
-    pid = os.getppid()
-    name: str | None
-    try:
-        name = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        name = _libproc_name(pid) if sys.platform == "darwin" else None
-    return name or None
-
-
-def _libproc_name(pid: int) -> str | None:
-    """A process's short name, from macOS's ``proc_pidinfo``."""
-    import ctypes
-
-    try:
-        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-        libproc.proc_pidinfo.argtypes = [
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_void_p,
-            ctypes.c_int,
-        ]
-        libproc.proc_pidinfo.restype = ctypes.c_int
-        buffer = ctypes.create_string_buffer(_BSDINFO_SIZE)
-        if libproc.proc_pidinfo(pid, _BSDINFO, 0, buffer, _BSDINFO_SIZE) < _BSDINFO_SIZE:
-            return None
-    except (OSError, AttributeError, ValueError):
-        return None
-    return buffer.raw[48:64].split(b"\0", 1)[0].decode(errors="replace")
+    return sys.argv[0], parent_program()
 
 
 def started_as_command() -> bool:
@@ -482,7 +439,7 @@ def agent_name() -> str:
     nearest = nearest_agent()
     if nearest is None:
         return "an agent"
-    return _AGENT_NAMES.get(nearest.tool, nearest.tool.value)
+    return tool_display_name(nearest.tool)
 
 
 def approved_via() -> str:

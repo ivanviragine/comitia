@@ -12,10 +12,8 @@ license-files = ["LICENSE", "LICENSES/*.txt"]
 requires-python = ">=3.11"
 authors = [{ name = "Ivan Viragine" }]
 dependencies = [
-    # crossby.api is the engine; pin a minor series, as its contract asks. 0.71.0 is the
-    # first with everything the converse/panel split needs: the engine's helpers in
-    # crossby.api, py.typed, route(), agent detection, has_search_tool and project_files.
-    "crossby>=0.71.0,<0.72.0",
+    # Crossby supplies the tool runtime and metadata. Pin the tested minor series.
+    "crossby>=0.75.0,<0.76.0",
     "typer>=0.12,<0.26",
     "pydantic>=2.0",
     "pyyaml>=6.0",
