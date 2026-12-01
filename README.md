@@ -56,9 +56,11 @@ Other things to ask:
 - “Have two advocates argue the rollout options in `decision.md`, then ask a
   lead to weigh the trade-offs.”
 
-The `discuss` skill chooses or writes a recipe and shows the plan. With the
-default `approval: host`, your host’s permission flow decides whether the run
-starts. [Approval](#approval)
+The `discuss` skill chooses or writes a recipe and shows the plan, including
+the providers that receive the material. With the default `approval: host`,
+your host’s permission flow decides whether the run starts. Inspect participant
+status before using the findings. A partial report can contain useful findings
+from the participants that answered. [Approval](#approval)
 
 ### Configure host approvals
 
@@ -110,6 +112,11 @@ starts cannot reach their companies, so Codex asks to run it outside the
 sandbox, and that request takes the same approval path. A command with a
 variable set in front (`COMITIA_HOME=... comitia run`) is refused like a
 wrapped one: Codex's rules may not see the start of it.
+
+If the host keeps the command in a sandbox that blocks a child Codex process,
+that participant can fail and the report shows the partial result. Use Codex’s
+normal approval prompt for the exact previewed command, or start the same
+recipe from Claude Code or your terminal if your host policy permits it.
 
 ### From Antigravity
 
@@ -602,6 +609,9 @@ Antigravity's `--dangerously-skip-permissions`) is refused too.
   report. On POSIX, Comitia restricts access to that project's store when it
   creates a run, saves a diff, or records a plan. New discussion journals also
   use owner-only permissions. Each agent CLI manages its own session storage.
+  `uv tool uninstall comitia` removes the CLI. Review and remove saved runs
+  separately if you no longer need their copies of the material. Installed
+  skills and host approval rules are files in the locations named above.
 
 ## Not yet
 
@@ -612,17 +622,12 @@ Isolation (`require_blocked: [reads_outside_workspace]`) runs on Claude Code
 2.1.328 or later only, so the `message-test` starter uses two Claude Code
 personas; `comitia check` refuses any other tool there and says why.
 
-## Development
+## Contributing
 
-```bash
-uv venv && uv pip install -e ".[dev]"
-.venv/bin/pytest && .venv/bin/ruff check . && .venv/bin/mypy src
-```
-
-Tests run the whole flow against a stand-in for `crossby.api.ask`, so no model
-is called.
+See [Contributing](https://github.com/ivanviragine/comitia/blob/main/CONTRIBUTING.md)
+for local checks, issue reports, and release recovery.
 
 ## License
 
-Comitia is available under the [MIT License](LICENSE). The
-[Crossby MIT notice](LICENSES/crossby-MIT.txt) covers code ported from Crossby.
+Comitia is available under the [MIT License](https://github.com/ivanviragine/comitia/blob/main/LICENSE). The
+[Crossby MIT notice](https://github.com/ivanviragine/comitia/blob/main/LICENSES/crossby-MIT.txt) covers code ported from Crossby.
