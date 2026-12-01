@@ -229,6 +229,8 @@ def test_the_server_answers_only_its_own_page(server: web.UIServer) -> None:
     status, shell = call(server, "/", headers={"X-Comitia-Token": ""})
     assert status == 200 and "<title>comitia</title>" in shell
     assert call(server, "/assets/app.js")[0] == 200
+    assert call(server, "/assets/styles.css")[0] == 200
+    assert call(server, "/assets/unlisted.css")[0] == 404
     assert call(server, "/assets/../server.py")[0] == 404
 
 

@@ -17,7 +17,6 @@ without one.
 from __future__ import annotations
 
 import json
-import mimetypes
 import re
 import secrets
 import sys
@@ -31,6 +30,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 from comitia.web.service import ApiError, Service
 
 STATIC_ROOT = Path(__file__).parent / "static"
+_STATIC_ASSETS = {
+    "index.html": (STATIC_ROOT / "index.html", "text/html"),
+    "app.js": (STATIC_ROOT / "app.js", "text/javascript"),
+    "styles.css": (STATIC_ROOT / "styles.css", "text/css"),
+}
 MAX_BODY_BYTES = 2 * 1024 * 1024
 TOKEN_HEADER = "X-Comitia-Token"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -209,12 +213,15 @@ class _RequestHandler(BaseHTTPRequestHandler):
     # -- answers ---------------------------------------------------------------------
 
     def _static(self, relative: str) -> None:
-        candidate = (STATIC_ROOT / relative).resolve()
-        if STATIC_ROOT.resolve() not in candidate.parents or not candidate.is_file():
+        asset = _STATIC_ASSETS.get(relative)
+        if asset is None:
             self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
-        content_type, _ = mimetypes.guess_type(candidate.name)
-        self._bytes(HTTPStatus.OK, candidate.read_bytes(), content_type or "text/plain")
+        path, content_type = asset
+        if path.is_symlink() or not path.is_file():
+            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            return
+        self._bytes(HTTPStatus.OK, path.read_bytes(), content_type)
 
     def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
