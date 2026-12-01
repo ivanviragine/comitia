@@ -1,14 +1,20 @@
 ---
 name: discuss
-description: Use when the user wants several AI models or personas to review,
-  test or react to something (a spec, a PRD, a plan, a message, a page, a decision),
-  to address a report's open findings, or to check a revised version again.
+description: >
+  Run a Comitia consultation or panel when the user wants multiple AI participants
+  to critique a draft, compare options, or debate a decision. Also use for following
+  up on findings from an earlier Comitia run.
 ---
 
+Comitia runs through the user's configured coding-agent CLIs, powered by Crossby.
 `comitia` runs a recipe: read-only AI participants review the material, each on
 its own (`answers`), or in a discussion where a lead questions one other
 (`consultation`) or several (`panel`); a report gives every finding an ID that
 lasts from run to run. Every command takes `--json`.
+
+If `comitia` is unavailable in the host, tell the user to install it with
+`uv tool install comitia`, make the executable available on the host's PATH,
+and reload the session.
 
 1. Pick the recipe. `comitia recipe list` shows the user's recipes and the
    starters. If none fits the request (other participants, another job), write
@@ -19,6 +25,7 @@ lasts from run to run. Every command takes `--json`.
 2. Run `comitia check RECIPE --material FILE` (for a code review, `--pr NUMBER`
    or `--diff main...HEAD` instead) and show the user the plan it prints, whole: who takes part, which companies the material reaches, what
    each can read. If the plan is refused, say why and stop or fix the recipe.
+   Stop at the preview if the user has only requested a plan.
 3. Start the run with the exact command `check` printed
    (`comitia run RECIPE --material FILE --plan ID`), using your own background
    tool; it returns when the run ends, so do not poll. The host's own permission
