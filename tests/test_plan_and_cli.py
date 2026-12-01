@@ -442,6 +442,26 @@ def test_setup_under_host_says_it_leaves_the_asking_to_the_host(commands: Projec
     assert "ask" not in settings["permissions"]
 
 
+def test_skill_only_setup_leaves_strict_host_settings_alone(commands: Project) -> None:
+    _strict(commands)
+    options = ["setup", "--skill-only", "--host", "codex", "--json"]
+    result = runner.invoke(cli.app, options)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["skill_only"]
+    skill = commands.root / ".agents" / "skills" / "discuss" / "SKILL.md"
+    assert skill.read_text(encoding="utf-8") == host.skill_text()
+    assert not (commands.root / ".claude").exists()
+    assert not (commands.root / ".codex").exists()
+
+    skill.write_text("local edits", encoding="utf-8")
+    result = runner.invoke(cli.app, options)
+    assert result.exit_code == 0, result.output
+    assert skill.read_text(encoding="utf-8") == "local edits"
+    result = runner.invoke(cli.app, [*options, "--force"])
+    assert result.exit_code == 0, result.output
+    assert skill.read_text(encoding="utf-8") == host.skill_text()
+
+
 def test_setup_and_check_say_when_an_agent_run_would_be_refused(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:

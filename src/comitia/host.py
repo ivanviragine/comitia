@@ -58,6 +58,8 @@ from crossby.api import under_agent as under_agent
 from comitia import store
 
 SKILL_NAME = "discuss"
+_SHARED_SKILL_DIR = Path(".agents/skills")
+_CLAUDE_SKILL_DIR = Path(".claude/skills")
 # Commands only the user may approve.
 # Each a whole word after `comitia`, never one that follows a module name in code
 # (`from comitia import ...`): the hook reads those as starts.
@@ -1039,13 +1041,7 @@ def setup_codex(
 
 def _shared_skill(root: Path, host: str) -> list[str]:
     """The ``discuss`` skill in ``.agents/skills``, which Codex, Antigravity and Cursor read."""
-    skill = root / ".agents" / "skills" / SKILL_NAME / "SKILL.md"
-    text = skill_text()
-    if skill.is_file() and skill.read_text(encoding="utf-8") == text:
-        return []
-    skill.parent.mkdir(parents=True, exist_ok=True)
-    skill.write_text(text, encoding="utf-8")
-    return [f"wrote the `{SKILL_NAME}` skill for {host} to {skill.relative_to(root)}"]
+    return _install_skill(root, _SHARED_SKILL_DIR, label=f" for {host}")
 
 
 def _strict_json(path: Path) -> dict[str, Any] | None:
@@ -1955,6 +1951,40 @@ def skill_text() -> str:
     return resources.files("comitia").joinpath("skill", "SKILL.md").read_text(encoding="utf-8")
 
 
+def _install_skill(
+    root: Path, directory: Path, *, label: str = "", force: bool = True
+) -> list[str]:
+    relative = directory / SKILL_NAME / "SKILL.md"
+    skill = root / relative
+    text = skill_text()
+    if skill.is_file() and skill.read_text(encoding="utf-8") == text:
+        return []
+    if skill.exists() and not force:
+        return [f"kept existing {relative}; pass --force to replace it"]
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text(text, encoding="utf-8")
+    return [f"wrote the `{SKILL_NAME}` skill{label} to {relative}"]
+
+
+def setup_skills(root: Path, hosts: Sequence[str], *, force: bool) -> list[str]:
+    """Install the discussion skill without configuring host permissions or hooks."""
+    directories = dict.fromkeys(
+        _CLAUDE_SKILL_DIR if host == "claude" else _SHARED_SKILL_DIR for host in hosts
+    )
+    try:
+        for directory in directories:
+            skill = root / directory / SKILL_NAME / "SKILL.md"
+            if skill.is_symlink() or not skill.resolve().is_relative_to(root.resolve()):
+                raise HostError(f"Cannot write the skill through {skill}.")
+        return [
+            change
+            for directory in directories
+            for change in _install_skill(root, directory, force=force)
+        ]
+    except (OSError, RuntimeError) as exc:
+        raise HostError(f"Could not install the discussion skill: {exc}") from exc
+
+
 def _add(items: list[Any], value: str) -> bool:
     if value in items:
         return False
@@ -1970,13 +2000,7 @@ def setup_claude(root: Path, *, strict: bool) -> list[str]:
     The rules that let the read-only commands run unasked, and running comitia outside
     the sandbox, are added under every preset: neither approves anything.
     """
-    changes: list[str] = []
-    skill = root / ".claude" / "skills" / SKILL_NAME / "SKILL.md"
-    text = skill_text()
-    if not skill.is_file() or skill.read_text(encoding="utf-8") != text:
-        skill.parent.mkdir(parents=True, exist_ok=True)
-        skill.write_text(text, encoding="utf-8")
-        changes.append(f"wrote the `{SKILL_NAME}` skill to {skill.relative_to(root)}")
+    changes = _install_skill(root, _CLAUDE_SKILL_DIR)
 
     path = root / ".claude" / "settings.json"
     settings = _read(path)

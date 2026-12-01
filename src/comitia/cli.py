@@ -26,7 +26,7 @@ from comitia.settings import Approval, SettingsError, effective_approval, load_s
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Several AI models review a spec; every finding keeps its ID from run to run.",
+    help="Run repeatable AI consultations and panels with the coding agents you already use.",
 )
 recipe_app = typer.Typer(no_args_is_help=True, help="Recipes: who discusses and how.")
 app.add_typer(recipe_app, name="recipe")
@@ -830,18 +830,47 @@ def note(
 
 
 @app.command()
-def setup(as_json: bool = JSON) -> None:
-    """Install the `discuss` skill and what makes each installed host ask before a run."""
+def setup(
+    as_json: bool = JSON,
+    skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
+    target_host: str = typer.Option(
+        "all", "--host", help="Target claude, codex, antigravity, cursor, or all."
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Replace a differing skill with --skill-only."
+    ),
+) -> None:
+    """Install the discuss skill and optionally configure host approvals."""
     root = _root()
+    installers = {
+        "claude": host.setup_claude,
+        "codex": host.setup_codex,
+        "antigravity": host.setup_antigravity,
+        "cursor": host.setup_cursor,
+    }
+    if target_host != "all" and target_host not in installers:
+        _fail(
+            f"Unknown host {target_host!r}. Choose from: {', '.join(installers)}, all.",
+            as_json=as_json,
+        )
+    targets = list(installers) if target_host == "all" else [target_host]
+    if skill_only:
+        try:
+            changes = host.setup_skills(root, targets, force=force)
+        except host.HostError as exc:
+            _fail(str(exc), as_json=as_json)
+        text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
+        _out(as_json, {"project": str(root), "changes": changes, "skill_only": True}, text)
+        return
+    if force:
+        _fail("--force requires --skill-only.", as_json=as_json)
+
     approval = _preset(root, as_json=as_json)
     strict = approval == "strict"
     try:
-        changes = (
-            host.setup_claude(root, strict=strict)
-            + host.setup_codex(root, strict=strict)
-            + host.setup_antigravity(root, strict=strict)
-            + host.setup_cursor(root, strict=strict)
-        )
+        changes = [
+            change for target in targets for change in installers[target](root, strict=strict)
+        ]
     except host.HostError as exc:
         _fail(str(exc), as_json=as_json)
     text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."

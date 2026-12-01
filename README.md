@@ -22,23 +22,32 @@ discussion. Recipe reports link their findings to the turns that produced
 them. When you check revised material against an earlier run, the report shows
 which findings still apply.
 
-Comitia supports Claude Code, Codex, Antigravity CLI, and Cursor CLI as hosts.
-It runs participants through the coding-agent CLIs you already have. [Crossby](https://github.com/ivanviragine/crossby)
-
-## Install
-
-```bash
-uv tool install comitia   # `comitia` on your PATH
-comitia setup             # in your project: the `discuss` skill (and, under `approval: strict`, the approval rules)
-```
-
-The tool install puts `comitia` on your PATH. Under `approval: strict`, the
-host's approval rules expect the plain `comitia run` command. For local
-development, use `uv tool install --editable .` from the checkout.
+Use Comitia from Claude Code, Codex, Antigravity CLI, or Cursor CLI. Crossby
+powers the participants, which run through the coding-agent CLIs you already
+use. Each CLI uses its configured account and billing. [Crossby](https://github.com/ivanviragine/crossby)
 
 ## Use it from your agent
 
-Ask your host agent for the discussion you want.
+You’ll need Python 3.11+ and at least one supported coding-agent CLI signed
+in to its provider. From the project where you want to discuss material:
+
+```bash
+uv tool install comitia
+comitia setup --skill-only --host codex
+```
+
+Use `claude`, `antigravity`, or `cursor` for another host. Omit `--host` to
+install the skill for all four. This setup writes the skill files. Make sure
+`comitia` is on your host’s PATH and open or reload the project in your host.
+After upgrading Comitia, use `--force` with `--skill-only` to replace an
+existing skill file after reviewing local edits.
+
+In Codex, start with `$discuss`. In Claude Code or Antigravity CLI, use
+`/discuss`. You can also name the skill in a prompt:
+
+> Use the discuss skill to have two AI participants challenge the rollout plan in `decision.md`. Show me the plan before running it.
+
+Other things to ask:
 
 - “Have Claude and Codex check the diagnosis in `incident.md`. What evidence
   would distinguish the likely causes?”
@@ -51,11 +60,14 @@ The `discuss` skill chooses or writes a recipe and shows the plan. With the
 default `approval: host`, your host’s permission flow decides whether the run
 starts. [Approval](#approval)
 
-`comitia setup` installs the `discuss` skill and
-configures Claude Code's read-only commands and sandbox exclusions. Choose
-`approval: strict` for the additional approval rules and hooks described
-below. Start Claude Code from the project you set up and accept its workspace
-trust dialog so it loads the project's rules.
+### Configure host approvals
+
+Run `comitia setup --host claude` to configure Claude Code’s read-only commands
+and sandbox exclusion as well as installing the skill. If you choose
+`approval: strict`, run `comitia setup --host YOUR_HOST` to add the approval
+rules or hooks for that host. Strict mode expects the plain `comitia run`
+command on PATH. Claude Code may ask you to trust the project before it loads
+its settings.
 
 ### From Codex
 
