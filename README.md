@@ -622,6 +622,12 @@ Isolation (`require_blocked: [reads_outside_workspace]`) runs on Claude Code
 2.1.328 or later only, so the `message-test` starter uses two Claude Code
 personas; `comitia check` refuses any other tool there and says why.
 
+Run reports show provider-reported input, output, cache, and total token counts
+by tool. Each metric includes how many agent turns reported it, including failed
+attempts. Missing counts are shown as unavailable, and zero stays zero. Cache
+counts retain the tool's accounting semantics. The same data is available in
+`report --json` under `sessions.tokens_by_tool`.
+
 ## Contributing
 
 See [Contributing](https://github.com/ivanviragine/comitia/blob/main/CONTRIBUTING.md)

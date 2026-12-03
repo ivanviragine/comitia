@@ -232,6 +232,29 @@ def test_listing_the_points_raised_is_not_a_new_review(project: Project) -> None
         assert "Reading and searching files is fine" not in request.prompt
 
 
+def test_discussion_usage_reaches_the_run_report(project: Project) -> None:
+    project.write("recipes/review.yml", CONSULTATION)
+    panel = consultation_panel()
+
+    def counted_panel(spec: Any, **kwargs: Any) -> Any:
+        sink = kwargs["on_event"]
+
+        def counted(event: Any) -> None:
+            if event.type.value == "turn.finished":
+                event = event.model_copy(
+                    update={"data": {**event.data, "usage": {"input_tokens": 123}}}
+                )
+            sink(event)
+
+        return panel(spec, **{**kwargs, "on_event": counted})
+
+    folder, state, _ = project.run(consultation_answers, panel=counted_panel)
+    assert state["status"] == "done", state
+    counts = report.build(folder)["sessions"]["tokens_by_tool"]
+    assert counts["claude"]["input_tokens"] == 246
+    assert counts["antigravity-cli"]["input_tokens"] == 123
+
+
 def test_a_consultation_runs_read_only_and_every_point_keeps_its_turns(project: Project) -> None:
     project.write("recipes/review.yml", CONSULTATION)
     panel = consultation_panel()

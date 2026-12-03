@@ -793,6 +793,11 @@ function reportView(data, ui, reload) {
     report.failures.map((f) => h("div", { class: "fail" }, h("b", {}, `${f.who} failed`), ` (${f.phase}): ${f.cause}`)),
     bar,
     about,
+    Object.entries(report.sessions.tokens_by_tool || {}).map(([tool, group]) =>
+      h("p", { class: "small muted" }, `Reported tokens · ${tool} · `,
+        Object.entries({ input_tokens: "input", output_tokens: "output", cached_tokens: "cached", total_tokens: "total" })
+          .map(([field, label]) => `${label} ${group[field] == null ? "unavailable" : `${group[field].toLocaleString()} (${group.reported_turns[field]}/${group.turns} turns)`}`)
+          .join(", "))),
     lists,
     h("section", { class: "section" },
       h("h2", {}, "Open disagreements"),

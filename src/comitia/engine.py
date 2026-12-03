@@ -445,6 +445,7 @@ class _Execution:
                     error=data.get("error"),
                     failure_reason=data.get("failure_reason"),
                     duration_seconds=data.get("duration_seconds"),
+                    usage=data.get("usage"),
                     denials=data.get("denials") or [],
                     provenance={
                         "tool": seat.tool,
