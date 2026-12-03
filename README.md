@@ -234,6 +234,12 @@ for context, so check out the code under review first.
 Every command takes `--json`. Exit codes: 0 done (a partial result is flagged
 in the output), 1 error or failed run, 2 plan refused, 3 not approved.
 
+Run reports show provider-reported input, output, cache, and total token counts
+by tool. Each metric includes how many agent turns reported it, including failed
+attempts. Missing counts are shown as unavailable, and zero stays zero. Cache
+counts retain the tool's accounting semantics. The same data is available in
+`report --json` under `sessions.tokens_by_tool`.
+
 ## A recipe
 
 This recipe gives a diagnosis two independent readers. The investigator checks

@@ -1088,6 +1088,7 @@ def run_panel(
             session_id=session,
             duration_seconds=round(clock() - begun, 3),
             denials=list(result.denials),
+            usage=_usage_data(result.usage),
             failure_reason=result.failure_reason.value if result.failure_reason else None,
             error=failure,
         )

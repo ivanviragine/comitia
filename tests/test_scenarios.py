@@ -134,6 +134,40 @@ def test_first_run_links_every_finding_to_its_turns(project: Project) -> None:
     assert folder.material_text() == (project.root / "PRD.md").read_text()
 
 
+def test_report_counts_usage_once_per_attempt_and_keeps_missing_counts(project: Project) -> None:
+    folder, _, _ = project.run(simple_review)
+    log = store.EventLog(folder.events, "test")
+    log.emit(
+        EventType.TURN_FINISHED,
+        turn="retry",
+        participant="claude",
+        status="failed",
+        provenance={"tool": "claude"},
+        usage={"input_tokens": 100, "cached_tokens": 90},
+    )
+    log.emit(
+        EventType.TURN_FINISHED,
+        turn="retry",
+        participant="claude",
+        status="succeeded",
+        provenance={"tool": "claude"},
+        usage={"input_tokens": 200, "output_tokens": 0},
+    )
+    log.emit(EventType.MESSAGE_COMMITTED, turn="retry", usage={"input_tokens": 200})
+    data = report.build(folder)
+    counts = data["sessions"]["tokens_by_tool"]["claude"]
+    assert counts["input_tokens"] == 300
+    assert counts["output_tokens"] == 0
+    assert counts["cached_tokens"] == 90
+    assert counts["total_tokens"] is None
+    assert counts["reported_turns"] == {"input_tokens": 2, "output_tokens": 1, "cached_tokens": 1}
+    text = report.render_text(data)
+    assert "input 300 (2/4 turns)" in text
+    assert "output 0 (1/4 turns)" in text
+    assert "total unavailable" in text
+    assert "Reported tokens" in report.render_html(data, project.root)
+
+
 def test_no_finding_is_lost_when_the_writer_drops_one(project: Project) -> None:
     def answer(phase: str, tool: str, prompt: str) -> Any:
         if phase == "writer":

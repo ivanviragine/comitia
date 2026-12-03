@@ -24,6 +24,12 @@ from comitia.discussion.journal import EventType
 from comitia.plan import Inputs, Plan, PlanSeat, describe_format
 
 _MARK = {"resolved": "✓ Resolved ", "open": "○ Open     ", "dismissed": "– Dismissed"}
+_TOKEN_LABELS = {
+    "input_tokens": "input",
+    "output_tokens": "output",
+    "cached_tokens": "cached",
+    "total_tokens": "total",
+}
 
 
 def _families(seats: list[PlanSeat]) -> list[str]:
@@ -185,12 +191,23 @@ def _observed(run: store.RunFolder) -> tuple[dict[str, set[str]], dict[str, Any]
     """The models that actually answered, by seat, and what the sessions used."""
     models: dict[str, set[str]] = {}
     count, seconds, cost, cost_from = 0, 0.0, 0.0, set()
+    tokens: dict[str, dict[str, Any]] = {}
     for event in store.read_events(run.events):
         if event.type is not EventType.TURN_FINISHED or event.data.get("status") == "refused":
             continue
         count += 1
         seconds += float(event.data.get("duration_seconds") or 0)
         provenance = event.data.get("provenance") or {}
+        tool = provenance.get("tool") or "unknown"
+        group = tokens.setdefault(tool, {"turns": 0, "reported_turns": {}})
+        group["turns"] += 1
+        usage = event.data.get("usage") or {}
+        for field in _TOKEN_LABELS:
+            value = usage.get(field)
+            group.setdefault(field, None)
+            if value is not None:
+                group[field] = (group[field] or 0) + value
+                group["reported_turns"][field] = group["reported_turns"].get(field, 0) + 1
         if provenance.get("observed_model"):
             models.setdefault(str(event.data["participant"]), set()).add(
                 str(provenance["observed_model"])
@@ -208,6 +225,7 @@ def _observed(run: store.RunFolder) -> tuple[dict[str, set[str]], dict[str, Any]
         # Only what a tool itself reported; comitia keeps no prices.
         "reported_cost_usd": round(cost, 4) if cost_from else None,
         "cost_reported_by": sorted(cost_from),
+        "tokens_by_tool": tokens,
     }
 
 
@@ -282,6 +300,17 @@ def _header(data: dict[str, Any]) -> list[str]:
         if data.get("approval") and data.get("approved_via")
         else None
     )
+    token_lines = []
+    for tool, group in used.get("tokens_by_tool", {}).items():
+        metrics = []
+        for field, label in _TOKEN_LABELS.items():
+            value = group.get(field)
+            shown = "unavailable"
+            if value is not None:
+                covered = group["reported_turns"][field]
+                shown = f"{value:,} ({covered}/{group['turns']} turns)"
+            metrics.append(f"{label} {shown}")
+        token_lines.append(f"Reported tokens · {tool} · " + ", ".join(metrics))
     return [
         f"Run {data['run']} · " + " · ".join(title),
         seats,
@@ -290,6 +319,7 @@ def _header(data: dict[str, Any]) -> list[str]:
         *([looked] if looked else []),
         f"Model families taking part: {_family_names(data['families']) or 'unknown'}",
         usage,
+        *token_lines,
         counts,
     ]
 
@@ -338,9 +368,11 @@ def _finding_lines(finding: dict[str, Any], run_id: int, *, mark: str) -> list[s
 def render_text(data: dict[str, Any]) -> str:
     """The report as the agent prints it."""
     run_id = data["run"]
-    lines = _header(data)
+    header = _header(data)
+    lines = header[:1]
     for failure in data["failures"]:
         lines.append(f"! {failure['who']} failed ({failure['phase']}): {failure['cause']}")
+    lines += header[1:]
     if data.get("notes"):
         lines.append("Notes:")
         lines += [f"  - {note}" for note in data["notes"]]
