@@ -1080,3 +1080,19 @@ def test_grok_effort_requires_a_model_at_recipe_preflight(project: Project) -> N
     )
     plan, _ = project.plan()
     assert any("Choose an explicit Grok Build model" in reason for reason in plan.refusals)
+
+
+@pytest.mark.parametrize("approval", ["host", "strict"])
+def test_cli_requires_approval_outside_grok_build(
+    commands: Project, monkeypatch: pytest.MonkeyPatch, approval: str
+) -> None:
+    commands.write(".comitia.yml", f"approval: {approval}\n")
+    plan_id = _check()["plan_id"]
+    agent = AgentProcess(42, AIToolID.GROK, ("cursor-agent",), commands.root)
+    monkeypatch.setattr(host, "nearest_agent", lambda: agent)
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+
+    result = runner.invoke(cli.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    assert "cannot verify Grok Build's approval" in result.output
+    assert store.run_ids(commands.root) == []

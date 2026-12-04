@@ -525,8 +525,8 @@ How each preset approves a run, an import, a resumption, a dismissal or a post:
   describes.
 
 A resumption takes the stricter of its plan's preset and the project's current
-one. `comitia check` warns that a run would be refused only under `strict`,
-the one preset where the host's own setup can refuse it.
+one. `comitia check` warns when strict host setup would cause a refusal or when
+the current Grok Build host would require approval from the terminal or page.
 
 `comitia setup` installs approval rules and hooks only under `strict`. Under
 all presets it installs the `discuss` skill and configures Claude Code's

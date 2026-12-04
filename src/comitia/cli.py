@@ -85,6 +85,8 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
     """
     if approval == "none":
         return "approval: none (.comitia.yml)"
+    if reason := host.grok_approval_refusal(command):
+        _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
     if approval == "host":
         if _interactive():
             if not _confirm(question):
@@ -107,6 +109,14 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
     if reason is None:
         return host.approved_via()
     _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
+
+
+def _approval_warning(root: Path, approval: Approval, command: str = "run") -> str | None:
+    if approval == "strict":
+        return host.check_warning(root, command=command)
+    if approval == "host":
+        return host.grok_approval_refusal(command)
+    return None
 
 
 def _material(
@@ -205,7 +215,7 @@ def check(
     data = plan.dump()
     data["instructions"] = inputs.instructions
     # Only under `strict` does the host's own setup decide whether a run would be refused.
-    warning = host.check_warning(root) if plan.approval == "strict" else None
+    warning = _approval_warning(root, plan.approval)
     # The plan's own warnings, then whether the host would refuse the run it prints.
     data["warnings"] = [*plan.warnings, *([warning] if warning else [])]
     text = planning.render(plan, inputs.instructions)
@@ -353,11 +363,7 @@ def import_command(
         raise typer.Exit(EXIT_REFUSED)
     if check_only:
         store.record_shown(root, plan.plan_id)
-        warning = (
-            host.check_warning(root, command="import-journal")
-            if plan.approval == "strict"
-            else None
-        )
+        warning = _approval_warning(root, plan.approval, "import-journal")
         if warning:
             text += f"\n\n! {warning}"
         data["import_command"] = command
@@ -493,7 +499,7 @@ def resume(
         _out(as_json, data, text)
         raise typer.Exit(EXIT_REFUSED)
     if check_only:
-        warning = host.check_warning(root, command="resume") if approval == "strict" else None
+        warning = _approval_warning(root, approval, "resume")
         if warning:
             text += f"\n\n! {warning}"
         _out(as_json, data, f"{text}\n\nTo resume it, once the user approves:\n  {command}")

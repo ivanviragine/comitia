@@ -163,6 +163,10 @@ _ANTIGRAVITY_SHELL_TOOLS = ("run_command", "send_command_input", "shell_exec")
 CURSOR_HOOK = "comitia hook cursor"
 # Cursor's approval mode that runs every command unasked ("Run Everything").
 _CURSOR_UNRESTRICTED = "unrestricted"
+_GROK_HOST_REFUSAL = (
+    "Comitia cannot verify Grok Build's approval for `comitia {command}`. "
+    "Run the command in a terminal or approve it from the Comitia page."
+)
 # How a run approved under each host was approved, as the run records it.
 APPROVED_VIA = {
     AIToolID.CLAUDE: "Claude Code's approval prompt",
@@ -451,6 +455,14 @@ def approved_via() -> str:
     return APPROVED_VIA.get(tool, APPROVED_VIA[AIToolID.CLAUDE])
 
 
+def grok_approval_refusal(command: str) -> str | None:
+    """Refuse a host approval when the nearest agent is Grok Build."""
+    nearest = nearest_agent()
+    if nearest is not None and nearest.tool is AIToolID.GROK:
+        return _GROK_HOST_REFUSAL.format(command=command)
+    return None
+
+
 def refusal(
     root: Path,
     command: str,
@@ -480,10 +492,7 @@ def refusal(
     if nearest is not None and nearest.tool is AIToolID.CURSOR:
         return _cursor_refusal(nearest, command, home=home)
     if nearest is not None and nearest.tool is AIToolID.GROK:
-        return (
-            f"Comitia cannot verify Grok Build's approval for `comitia {command}`. "
-            "Run the command in a terminal or approve it from the Comitia page."
-        )
+        return _GROK_HOST_REFUSAL.format(command=command)
     if nearest is not None and nearest.tool is not AIToolID.CLAUDE:
         return (
             f"comitia does not yet know how to count on {nearest.tool.value}'s own approval for "

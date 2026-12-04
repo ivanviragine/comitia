@@ -228,7 +228,7 @@ def converse(
     summary_model = summarizer_model or (asker.model if same_tool else None)
     summary_effort = efforts["summarizer"] or (asker.effort if same_tool else None)
     try:
-        _approve_if_strict(project_root, "converse", "Start this consultation?", as_json=as_json)
+        _approve_if_required(project_root, "converse", "Start this consultation?", as_json=as_json)
     except BaseException:
         if journal is not None:
             journal.close()
@@ -386,14 +386,10 @@ def converse(
 # ---------------------------------------------------------------------------
 
 
-def _approve_if_strict(path: Path, command: str, question: str, *, as_json: bool) -> None:
-    """Under ``approval: strict``, the user's own approval before anything starts.
-
-    Under ``host`` and ``none`` these commands never ask: a person who types one ran it,
-    and an agent's host has already applied its own permission flow to it.
-    """
+def _approve_if_required(path: Path, command: str, question: str, *, as_json: bool) -> None:
+    """Check user approval under strict policy and refuse Grok Build host approval."""
     from comitia import cli as commands
-    from comitia import store
+    from comitia import host, store
     from comitia.settings import SettingsError, load_settings
 
     root = store.project_root(path)
@@ -402,8 +398,8 @@ def _approve_if_strict(path: Path, command: str, question: str, *, as_json: bool
     except SettingsError as exc:
         console.error(str(exc))
         raise typer.Exit(1) from None
-    if approval == "strict":
-        commands._approve(root, command, question, as_json=as_json, approval="strict")
+    if approval == "strict" or (approval == "host" and host.grok_approval_refusal(command)):
+        commands._approve(root, command, question, as_json=as_json, approval=approval)
 
 
 def _project_root(path: Path, flag: str = "--path") -> Path:
@@ -877,7 +873,7 @@ def panel(
         raise typer.Exit(1)
     goal_text = _read_text_input(goal, goal_file, what="goal", hint="--goal or --goal-file")
     # Before a persona folder is provisioned: nothing happens unless it is approved.
-    _approve_if_strict(root, "panel", f"Run the panel `{name}`?", as_json=as_json)
+    _approve_if_required(root, "panel", f"Run the panel `{name}`?", as_json=as_json)
     spec = _spec(
         recipe,
         panels.root,
