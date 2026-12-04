@@ -1052,3 +1052,31 @@ def test_an_mcp_server_must_be_defined_and_the_tool_must_take_it(project: Projec
     )
     refused = project.plan(name="served")[0]
     assert any("no verified way to take MCP servers" in reason for reason in refused.refusals)
+
+
+def test_grok_and_cursor_keep_separate_models_and_routes(project: Project) -> None:
+    project.write(
+        "recipes/review.yml",
+        """providers: [xai, cursor]
+participants:
+  - {id: grok, tool: grok, model: grok-4.7, effort: high}
+  - {id: cursor, tool: cursor, model: composer-2.5}
+""",
+    )
+    plan, _ = project.plan()
+    assert plan.refusals == []
+    assert plan.seat("grok").companies == ["xai"]
+    assert plan.seat("grok").effort == "high"
+    assert plan.seat("cursor").companies == ["cursor"]
+
+
+def test_grok_effort_requires_a_model_at_recipe_preflight(project: Project) -> None:
+    project.write(
+        "recipes/review.yml",
+        """participants:
+  - {id: grok, tool: grok, effort: high}
+  - {id: claude, tool: claude}
+""",
+    )
+    plan, _ = project.plan()
+    assert any("Choose an explicit Grok Build model" in reason for reason in plan.refusals)

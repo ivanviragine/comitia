@@ -117,7 +117,7 @@ wheels = [
 
 [[package]]
 name = "comitia"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "crossby" },
@@ -137,7 +137,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "crossby", specifier = ">=0.75.0,<0.76.0" },
+    { name = "crossby", specifier = ">=0.80.0,<0.81.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -151,7 +151,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "crossby"
-version = "0.75.0"
+version = "0.80.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jsonschema" },
@@ -166,9 +166,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/22/528fa453b5ac8c3ebcb4771a5c364acf1c213dfa85735b9dca32de2de5d3/crossby-0.75.0.tar.gz", hash = "sha256:5cdf5a9423b8e8891a827a5e62d45dfaf69f402619aa773dc927ee5a3205c832", size = 1507166, upload-time = "2026-11-30T23:07:09.268Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d4/79/e5b2e0b82a87d397b690e45d4a7d15e2f26291c3e2e3f76a07d5d77ff65d/crossby-0.80.0.tar.gz", hash = "sha256:b4d9670b5dd1baebcba57b5bfb92340aff61df513cac1bfce42d74b30a56c26a", size = 3799614, upload-time = "2026-12-04T19:13:08.55Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/49/668ef495c3773fd539a28593fbed2c0bc2aca22d49a6c2c8cc9b45dd6066/crossby-0.75.0-py3-none-any.whl", hash = "sha256:e6a9239dc893329c6b87d465db01d7c0bca976cee0b150b17bba11d01db8e007", size = 826264, upload-time = "2026-11-30T23:07:07.756Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/04/eecc12f83ea5085d5571a7e01417fdd5ed6b5eea54a4b24d220954f2b53f/crossby-0.80.0-py3-none-any.whl", hash = "sha256:a1bec5a360bf75278e4023d6a83ad2a799efa33e8a38ad50b7b6f87be1331db2", size = 845131, upload-time = "2026-12-04T19:13:06.741Z" },
 ]
 
 [[package]]

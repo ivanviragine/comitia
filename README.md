@@ -133,18 +133,25 @@ names a hook `comitia`. An Antigravity started with
 `--dangerously-skip-permissions` (which runs every command unasked, past the
 hook's question) or with `--settings` is refused.
 
-### From Cursor
+### From legacy Cursor
 
 `comitia setup` installs the `discuss` skill for Cursor CLI in
 `.agents/skills`. Under `approval: strict`, it adds a hook in
 `~/.cursor/hooks.json`, which makes Cursor ask before every `comitia run`,
 `dismiss`, `post`, `resume` and `import-journal` and stops a wrapped one. As
-under Codex, the question goes down the approval path you set: you, or Cursor's
+for Cursor, the question goes down the approval path you set: you, or Cursor's
 auto-review. A Cursor started with `--force` or `--yolo`, or set to Run
 Everything (`approvalMode: unrestricted`), runs every command not refused
 outright, past the hook's question, and is refused; so is one whose settings
 (`~/.cursor/cli-config.json`, a project's `.cursor/cli.json`) allow `comitia`
 commands.
+
+### From Grok Build
+
+`comitia setup --host grok` installs the discussion skill in `.grok/skills`.
+Grok Build can participate in recipes. For actions that require host approval,
+use a terminal or approve them from the Comitia page.
+
 
 ## Use it in the browser
 
@@ -270,6 +277,20 @@ and use the run command it prints.
 ```bash
 comitia check diagnosis --material incident.md \
   --goal "Weigh the likely causes and identify the next check."
+```
+
+Use `tool: grok` for Grok Build and `tool: cursor` for legacy Cursor. They
+can take separate seats in one recipe. The web editor shows models from the
+signed-in Grok account. Choose an explicit Grok model to set reasoning effort.
+Existing legacy Cursor recipes still use `cursor`. For a seat previously
+configured for the unified executable through `cursor`, change the tool to
+`grok` and check the model ID and provider allowlist.
+
+```yaml
+providers: [xai, cursor]
+participants:
+  - {id: grok, tool: grok, model: grok-4.7, effort: high}
+  - {id: cursor, tool: cursor, model: composer-2.5}
 ```
 
 A participant has a `tool`, and optionally a `model`, an `effort`, and either

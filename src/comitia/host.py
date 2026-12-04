@@ -45,6 +45,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from crossby.ai_tools import AbstractAITool
 from crossby.api import (
     AgentProcess,
     AIToolID,
@@ -159,7 +160,6 @@ ANTIGRAVITY_HOOK_NAME = "comitia"
 _ANTIGRAVITY_SHELL_TOOLS = ("run_command", "send_command_input", "shell_exec")
 # Cursor as the host: comitia's hook makes it ask before a command, through whatever
 # approval path the user configured (themselves, or Cursor's auto-review).
-_CURSOR_PROCESS = "cursor-agent"
 CURSOR_HOOK = "comitia hook cursor"
 # Cursor's approval mode that runs every command unasked ("Run Everything").
 _CURSOR_UNRESTRICTED = "unrestricted"
@@ -479,6 +479,11 @@ def refusal(
         return _antigravity_refusal(nearest, command, home=home)
     if nearest is not None and nearest.tool is AIToolID.CURSOR:
         return _cursor_refusal(nearest, command, home=home)
+    if nearest is not None and nearest.tool is AIToolID.GROK:
+        return (
+            f"Comitia cannot verify Grok Build's approval for `comitia {command}`. "
+            "Run the command in a terminal or approve it from the Comitia page."
+        )
     if nearest is not None and nearest.tool is not AIToolID.CLAUDE:
         return (
             f"comitia does not yet know how to count on {nearest.tool.value}'s own approval for "
@@ -1362,7 +1367,7 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
     Returns what changed; nothing without Cursor. Unless ``strict``, only the skill:
     Cursor's own approval settings decide.
     """
-    if shutil.which(_CURSOR_PROCESS) is None:
+    if not _is_installed(AIToolID.CURSOR):
         return []
     changes = _shared_skill(root, "Cursor")
     if not strict:
@@ -1386,6 +1391,17 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
         f"`import-journal`, and stops a wrapped one ({path})"
     )
     return changes
+
+
+def _is_installed(tool: AIToolID) -> bool:
+    return shutil.which(AbstractAITool.get(tool).capabilities().binary) is not None
+
+
+def setup_grok(root: Path, *, strict: bool) -> list[str]:
+    """Install the discussion skill for Grok Build."""
+    if not _is_installed(AIToolID.GROK):
+        return []
+    return setup_skills(root, ("grok",), force=False)
 
 
 # -- the hook ------------------------------------------------------------------------------
@@ -1968,9 +1984,8 @@ def _install_skill(
 
 def setup_skills(root: Path, hosts: Sequence[str], *, force: bool) -> list[str]:
     """Install the discussion skill without configuring host permissions or hooks."""
-    directories = dict.fromkeys(
-        _CLAUDE_SKILL_DIR if host == "claude" else _SHARED_SKILL_DIR for host in hosts
-    )
+    tool_directories = {"claude": _CLAUDE_SKILL_DIR, "grok": Path(".grok/skills")}
+    directories = dict.fromkeys(tool_directories.get(host, _SHARED_SKILL_DIR) for host in hosts)
     try:
         for directory in directories:
             skill = root / directory / SKILL_NAME / "SKILL.md"

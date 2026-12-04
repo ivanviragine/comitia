@@ -834,7 +834,7 @@ def setup(
     as_json: bool = JSON,
     skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
     target_host: str = typer.Option(
-        "all", "--host", help="Target claude, codex, antigravity, cursor, or all."
+        "all", "--host", help="Target claude, codex, antigravity, cursor, grok, or all."
     ),
     force: bool = typer.Option(
         False, "--force", help="Replace a differing skill with --skill-only."
@@ -847,6 +847,7 @@ def setup(
         "codex": host.setup_codex,
         "antigravity": host.setup_antigravity,
         "cursor": host.setup_cursor,
+        "grok": host.setup_grok,
     }
     if target_host != "all" and target_host not in installers:
         _fail(
@@ -879,6 +880,8 @@ def setup(
     if warning:
         text += f"\n! {warning}"
     note = None if strict else _setup_note(approval)
+    if target_host == "grok":
+        note = "For required approvals, use a terminal or the Comitia page with Grok Build."
     if note:
         text += f"\n{note}"
     data = {
