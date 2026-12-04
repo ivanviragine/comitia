@@ -1639,6 +1639,8 @@ def test_a_held_back_message_is_tracked_across_several_continuations(tmp_path: P
     ("tool", "granted"),
     [
         ("claude", True),  # takes the folders on its command line
+        ("opencode", True),  # takes scoped external-directory grants
+        ("grok", False),  # verified to read any path: nothing to grant
         ("codex", False),  # verified to read any path: nothing to grant
     ],
 )
@@ -1669,8 +1671,14 @@ def test_a_member_can_be_granted_folders_to_read(tmp_path: Path, tool: str, gran
 
 
 def test_a_member_whose_tool_cannot_be_granted_folders_fails_before_it_starts(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from crossby.api import AskUnsupportedError
+
+    def cannot_grant(*_args: object) -> None:
+        raise AskUnsupportedError("This backend cannot grant read folders.")
+
+    monkeypatch.setattr("crossby.api.read_grants", cannot_grant)
     project = tmp_path / "project"
     project.mkdir()
     spec = _spec(tmp_path)
@@ -1684,7 +1692,7 @@ def test_a_member_whose_tool_cannot_be_granted_folders_fails_before_it_starts(
     result = run_panel(spec.model_copy(update={"members": members}), runner=runner)
 
     assert result.stop_reason is StopReason.FAILED
-    assert (result.error or "").startswith("@cto: opencode has no verified way to read folders")
+    assert (result.error or "").startswith("@cto: This backend cannot grant read folders.")
     assert runner.requests["lead"] == []
 
 

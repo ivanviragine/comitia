@@ -445,3 +445,25 @@ def test_under_strict_a_page_an_agent_started_cannot_dismiss(project: Project) -
 
     assert refused.value.status == 403
     assert terminal.dismiss(run, "F1", {"note": "Not now."})["finding"]["status"] == "dismissed"
+
+
+def test_grok_catalog_has_live_models_and_separate_effort_rules(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crossby.ai_tools.grok_build import GrokBuildAdapter
+    from crossby.models.ai import AIModel
+
+    monkeypatch.setattr(
+        GrokBuildAdapter,
+        "get_models",
+        lambda self: [AIModel(id="composer-2.5"), AIModel(id="grok-4.7")],
+    )
+    tools = {tool["id"]: tool for tool in make(project).project()["tools"]}
+    assert tools["grok"]["name"] == "Grok Build"
+    assert tools["grok"]["effort_requires_model"]
+    assert tools["grok"]["models"] == [
+        {"id": "composer-2.5", "tier": None, "family": "xai"},
+        {"id": "grok-4.7", "tier": None, "family": "xai"},
+    ]
+    assert tools["cursor"]["name"] == "Cursor"
+    assert not tools["cursor"]["effort_requires_model"]

@@ -105,6 +105,7 @@ def _installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     program.write_text("#!/bin/sh\n")
     program.chmod(0o755)
     monkeypatch.setattr(host.shutil, "which", lambda name: str(folder / name))
+    monkeypatch.setattr(host, "_is_installed", lambda tool: tool is AIToolID.CURSOR)
     return folder
 
 
@@ -388,3 +389,27 @@ def test_setup_under_host_writes_only_the_skill_for_antigravity_and_cursor(
     assert (project / ".agents" / "skills" / "discuss" / "SKILL.md").is_file()
     assert not (home / ".gemini" / "config" / "hooks.json").exists()
     assert not (home / ".cursor" / "hooks.json").exists()
+
+
+def test_unified_alias_is_grok_and_setup_keeps_cursor_hooks_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    grok = bin_dir / "grok"
+    grok.write_text("#!/bin/sh\nprintf 'grok 2.0.9 [unified]\\n'\n")
+    grok.chmod(0o755)
+    (bin_dir / "agent").symlink_to(grok)
+    (bin_dir / "cursor-agent").symlink_to(grok)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    _started(monkeypatch, {"project": project}, AIToolID.GROK, [str(bin_dir / "cursor-agent")])
+
+    assert host.setup_cursor(project, home=home, strict=True) == []
+    assert not (home / ".cursor" / "hooks.json").exists()
+    assert host.setup_grok(project, strict=True)
+    assert (project / ".grok/skills/discuss/SKILL.md").is_file()
+    reason = host.refusal(project, "run", env={}, home=home)
+    assert reason is not None and "cannot verify Grok Build's approval" in reason

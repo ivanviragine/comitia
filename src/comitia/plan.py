@@ -494,6 +494,8 @@ def _seat(
     wanted = bool(getattr(seat, "search_commands", False))
     seat_required = required - {RestrictionChannel.SHELL_WRITES} if wanted else required
     try:
+        if seat.tool is AIToolID.GROK and seat.effort is not None and not seat.model:
+            raise ValueError("Choose an explicit Grok Build model to set reasoning effort.")
         with tempfile.TemporaryDirectory(prefix="comitia-check-") as scratch:
             workspace = workspace_for(
                 seat_id,

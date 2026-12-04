@@ -97,7 +97,7 @@ class Service:
             "name": self.root.name,
             "store": str(store.project_store(self.root)),
             "can_approve": self.can_approve,
-            "tools": catalog.tools(),
+            "tools": catalog.tools(self.root, env=self._env, home=self._home),
             "personas": catalog.personas(self.root),
             "skills": catalog.skills(self.root),
             "mcp": catalog.mcp(self.root),

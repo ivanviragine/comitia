@@ -1,24 +1,38 @@
 """What a recipe can choose from: the tools crossby can ask, their models and efforts.
 
 Read from crossby's adapters (``crossby.ai_tools``, a supported export), so the
-lists follow the installed crossby. The model list is crossby's bundled
-catalog: a tool may accept other names, which a recipe can still give.
+lists follow the installed adapters. Grok Build lists models from the signed-in
+account, and a recipe can supply any model ID its backend accepts.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from crossby.ai_tools import AbstractAITool
-from crossby.api import AIToolID, family_of
+from crossby.api import AIToolID, RouteError, family_of, route
 
 from comitia.plan import PERSONA_INSTRUCTIONS
 
 
-def tools() -> list[dict[str, Any]]:
+def _model_family(
+    tool: AIToolID, model: str, project: Path, env: Mapping[str, str] | None, home: Path | None
+) -> str | None:
+    if tool is not AIToolID.GROK:
+        return family_of(model)
+    try:
+        return route(tool, model, project=project, env=env, home=home).family
+    except RouteError:
+        return None
+
+
+def tools(
+    project: Path, *, env: Mapping[str, str] | None = None, home: Path | None = None
+) -> list[dict[str, Any]]:
     """Every tool that can take part, with what its form fields may hold."""
     found: list[dict[str, Any]] = []
     for tool in AIToolID:
@@ -31,7 +45,7 @@ def tools() -> list[dict[str, Any]]:
                 {
                     "id": model.id,
                     "tier": model.tier.value if model.tier else None,
-                    "family": family_of(model.id),
+                    "family": _model_family(tool, model.id, project, env, home),
                 }
                 for model in adapter.get_models()
             ]
@@ -42,6 +56,7 @@ def tools() -> list[dict[str, Any]]:
                     "installed": shutil.which(caps.binary) is not None,
                     "models": models if caps.supports_model_flag else [],
                     "takes_model": bool(caps.supports_model_flag),
+                    "effort_requires_model": tool is AIToolID.GROK,
                     "efforts": [e.value for e in caps.supported_efforts]
                     if caps.supports_effort
                     else [],

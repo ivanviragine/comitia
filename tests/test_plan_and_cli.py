@@ -1052,3 +1052,47 @@ def test_an_mcp_server_must_be_defined_and_the_tool_must_take_it(project: Projec
     )
     refused = project.plan(name="served")[0]
     assert any("no verified way to take MCP servers" in reason for reason in refused.refusals)
+
+
+def test_grok_and_cursor_keep_separate_models_and_routes(project: Project) -> None:
+    project.write(
+        "recipes/review.yml",
+        """providers: [xai, cursor]
+participants:
+  - {id: grok, tool: grok, model: grok-4.7, effort: high}
+  - {id: cursor, tool: cursor, model: composer-2.5}
+""",
+    )
+    plan, _ = project.plan()
+    assert plan.refusals == []
+    assert plan.seat("grok").companies == ["xai"]
+    assert plan.seat("grok").effort == "high"
+    assert plan.seat("cursor").companies == ["cursor"]
+
+
+def test_grok_effort_requires_a_model_at_recipe_preflight(project: Project) -> None:
+    project.write(
+        "recipes/review.yml",
+        """participants:
+  - {id: grok, tool: grok, effort: high}
+  - {id: claude, tool: claude}
+""",
+    )
+    plan, _ = project.plan()
+    assert any("Choose an explicit Grok Build model" in reason for reason in plan.refusals)
+
+
+@pytest.mark.parametrize("approval", ["host", "strict"])
+def test_cli_requires_approval_outside_grok_build(
+    commands: Project, monkeypatch: pytest.MonkeyPatch, approval: str
+) -> None:
+    commands.write(".comitia.yml", f"approval: {approval}\n")
+    plan_id = _check()["plan_id"]
+    agent = AgentProcess(42, AIToolID.GROK, ("cursor-agent",), commands.root)
+    monkeypatch.setattr(host, "nearest_agent", lambda: agent)
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+
+    result = runner.invoke(cli.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    assert "cannot verify Grok Build's approval" in result.output
+    assert store.run_ids(commands.root) == []

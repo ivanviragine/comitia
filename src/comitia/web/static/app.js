@@ -1183,6 +1183,13 @@ function recipeForm(recipe, repaint) {
   };
   const toolInfo = (id) => project.tools.find((tool) => tool.id === id);
   const TIERS = [["powerful", "Most capable"], ["balanced", "Balanced"], ["fast", "Fast"], [null, "Other"]];
+  const clearModelDependentEffort = (object) => {
+    if (toolInfo(object.tool)?.effort_requires_model && !object.model) delete object.effort;
+  };
+  const setModel = (object) => (event) => {
+    set(object, "model")(event);
+    clearModelDependentEffort(object);
+  };
 
   // Changing the tool keeps a model or effort only if the new tool has it.
   const toolSelect = (object) =>
@@ -1191,6 +1198,7 @@ function recipeForm(recipe, repaint) {
       const info = toolInfo(object.tool);
       if (info && object.model && !info.models.some((model) => model.id === object.model)) delete object.model;
       if (info && object.effort && !info.efforts.includes(object.effort)) delete object.effort;
+      clearModelDependentEffort(object);
       typed.delete(object);
       repaint();
     } },
@@ -1200,6 +1208,9 @@ function recipeForm(recipe, repaint) {
   const effortSelect = (object) => {
     const info = toolInfo(object.tool);
     const efforts = info ? info.efforts : [];
+    if (info?.effort_requires_model && !object.model) {
+      return h("select", { disabled: true }, h("option", {}, "Choose a model to set effort"));
+    }
     if (info && !efforts.length) return h("select", { disabled: true }, h("option", {}, "Not set by this tool"));
     return h("select", { value: object.effort || "", onchange: set(object, "effort") },
       h("option", { value: "" }, "Tool default"),
@@ -1214,12 +1225,13 @@ function recipeForm(recipe, repaint) {
     const known = models.some((model) => model.id === object.model);
     if (!models.length || typed.has(object) || (object.model && !known)) {
       return h("div", { class: "row nowrap" },
-        h("input", { value: object.model || "", placeholder: "A model name the tool accepts", oninput: set(object, "model") }),
-        models.length ? h("button", { class: "tiny ghost", type: "button", title: "Choose from the list", onclick: () => { typed.delete(object); if (!known) delete object.model; repaint(); } }, "List") : null);
+        h("input", { value: object.model || "", placeholder: "A model name the tool accepts", oninput: setModel(object), onchange: () => { if (info?.effort_requires_model) repaint(); } }),
+        models.length ? h("button", { class: "tiny ghost", type: "button", title: "Choose from the list", onclick: () => { typed.delete(object); if (!known) delete object.model; clearModelDependentEffort(object); repaint(); } }, "List") : null);
     }
     return h("select", { value: object.model || "", onchange: (e) => {
-      if (e.target.value === "+other") { typed.add(object); delete object.model; repaint(); return; }
-      set(object, "model")(e);
+      if (e.target.value === "+other") { typed.add(object); delete object.model; clearModelDependentEffort(object); repaint(); return; }
+      setModel(object)(e);
+      if (info?.effort_requires_model) repaint();
     } },
       h("option", { value: "" }, "Tool default"),
       TIERS.map(([tier, label]) => {
