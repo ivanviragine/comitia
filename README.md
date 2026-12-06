@@ -441,8 +441,8 @@ Moving from `crossby.api`: change the import; the names and arguments are the sa
 
 There is no approval step in the library: it runs what it is given, and the
 approval a run needs applies to comitia's commands. `comitia.api` is the
-supported contract; before 1.0 a minor release may change it, with a migration
-note, so pin a minor series.
+supported contract. Breaking changes use a major release, including before 1.0,
+with a migration note; see the [release guide](docs/releases.md).
 
 ## Quick consultations from the terminal
 

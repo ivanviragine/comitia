@@ -4,9 +4,7 @@ Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). From the checkout:
 
 ```bash
 uv sync --locked --extra dev
-uv run --no-sync pytest
-uv run --no-sync ruff check src tests
-uv run --no-sync mypy src
+./scripts/check-all.sh
 ```
 
 The tests use a stand-in for Crossby’s agent runtime. Use synthetic material
@@ -20,14 +18,17 @@ the [private security reporting route](SECURITY.md).
 
 ## Releases
 
-Merge a reviewed PR with the intended version in `pyproject.toml`,
-`src/comitia/__init__.py`, and `uv.lock`. Verify CI, then create and push one
-annotated `vX.Y.Z` tag at the merged commit. Publish a GitHub release with
-compatibility and upgrade notes for that tag. Its workflow checks the tag,
-builds the distributions, and uploads them through the tag-only `pypi`
-environment with Trusted Publishing.
+Use Conventional Commit PR titles: `fix:` for a patch, `feat:` for a minor,
+and `!` or a `BREAKING CHANGE:` footer for a major release. CI checks the title.
 
-Check the PyPI version and install it in a fresh tool environment. If
-publishing fails, check the registry before retrying that release job. Use
-a new version to correct an uploaded distribution. Release tags are
-protected from updates and deletion.
+The [release guide](docs/releases.md) covers the shared release-PR process,
+version policy, App setup, recovery and cost controls. Normal merges update one
+pending release PR. Merge that reviewed PR after CI and review are clear to
+approve shipping. Tagging, Trusted Publishing and public verification then run
+automatically; verified PyPI publication precedes public GitHub release notes.
+
+The registered publisher stays `release.yml` in the tag-only `pypi` environment.
+The package gate clean-installs both distributions and checks their installed
+metadata, module version and CLI help. `uvx twine check --strict` remains part
+of publication. Use a new version to correct an uploaded distribution; release
+tags remain protected from updates and deletion.
