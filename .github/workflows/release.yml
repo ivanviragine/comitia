@@ -1,35 +1,68 @@
 name: Publish to PyPI
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vMAJOR.MINOR.PATCH tag; dispatch this workflow at that tag ref
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   build:
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.value }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Validate the triggering tag ref
+        id: tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          echo "value=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-      - name: Verify the release tag matches the package version
-        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
-      - name: Check the release source
-        run: |
-          uv sync --locked --extra dev --python 3.11
-          uv run --no-sync pytest
-          uv run --no-sync ruff check src tests
-          uv run --no-sync mypy src
-      - run: uv build
-      - run: uvx twine check --strict dist/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          ref: refs/tags/${{ steps.tag.outputs.value }}
+          fetch-depth: 0
+      - name: Fetch the reviewed main branch explicitly
+        run: git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "latest"
+          enable-cache: false
+      - name: Check versions, changelog, tag identity and main ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.value }}
+        run: python3 scripts/release.py check --tag "$RELEASE_TAG"
+      - name: Install locked development dependencies
+        run: uv sync --all-extras --locked --python 3.11
+      - name: Run the release quality gate
+        run: ./scripts/check-all.sh
+      - name: Build once and clean-install wheel and source archive
+        run: ./scripts/check-package.sh --out-dir dist
+      - name: Validate distribution metadata and rendered documentation
+        run: uvx twine check --strict dist/*
+      - name: Reject conflicting existing PyPI artifacts
+        run: python3 scripts/release.py registry --dist-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: distributions
           path: dist/
+          retention-days: 1
           if-no-files-found: error
 
   publish:
@@ -44,3 +77,37 @@ jobs:
           name: distributions
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          # The build job rejects different bytes for existing filenames.
+          skip-existing: true
+
+  verify:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "latest"
+          enable-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: distributions
+          path: dist/
+      - name: Verify public PyPI artifact hashes
+        run: python3 scripts/release.py registry --dist-dir dist --require-all
+      - name: Clean-install the public release
+        run: python3 scripts/check_package.py --published
+
+  release-notes:
+    needs: [build, verify]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-notes.yml
+    with:
+      tag: ${{ needs.build.outputs.tag }}

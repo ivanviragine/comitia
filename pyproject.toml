@@ -37,7 +37,11 @@ Issues = "https://github.com/ivanviragine/comitia/issues"
 comitia = "comitia.cli:main"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/LICENSE*", "/README.md", "/pyproject.toml", "/uv.lock"]
+include = [
+    "/src", "/tests", "/scripts", "/LICENSE*", "/README.md", "/pyproject.toml", "/uv.lock",
+    "/CHANGELOG.md", "/CONTRIBUTING.md", "/docs/releases.md",
+    "/.release-please-manifest.json", "/release-please-config.json",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/comitia"]
