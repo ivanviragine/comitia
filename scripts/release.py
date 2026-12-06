@@ -19,6 +19,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"\d+\.\d+\.\d+")
+PROPAGATION_ATTEMPTS = 31
+PROPAGATION_DELAY = 10
 
 
 class RegistryPendingError(ValueError):
@@ -155,14 +157,14 @@ def verify_registry(
 def check_registry(directory: Path, *, require_all: bool = False) -> None:
     info = project()
     expected = distributions(directory, info)
-    for attempt in range(12 if require_all else 1):
+    for attempt in range(PROPAGATION_ATTEMPTS if require_all else 1):
         try:
             verify_registry(expected, registry(info), require_all=require_all)
             return
         except RegistryPendingError:
-            if attempt == 11:
+            if attempt == PROPAGATION_ATTEMPTS - 1:
                 raise
-            time.sleep(5)
+            time.sleep(PROPAGATION_DELAY)
 
 
 def finalize(tag: str) -> None:
