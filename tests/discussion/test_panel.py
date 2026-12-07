@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from crossby import api
 from crossby.ai_tools import (
     HeadlessEvent,
     HeadlessEventKind,
     HeadlessSessionRequest,
     HeadlessSessionResult,
     HeadlessTerminalStatus,
+    TokenUsage,
 )
 from crossby.api import AIToolID, CliBackend, ProjectWorkspace, RestrictionChannel
 
@@ -214,6 +217,45 @@ def test_a_private_panel_relays_addressed_messages_in_roster_order(tmp_path: Pat
     assert opening.startswith("Goal: Would this pricing page convert?")
     assert "@cto (CTO), @founder (FOUNDER), @buyer (BUYER)" in opening
     assert result.sessions["cto"] == "cto-session"
+
+
+def test_the_native_panel_records_each_original_attempt_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "usage"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "usage"))
+    spec = _spec(tmp_path)
+    assert spec.lead.folder is not None
+    subprocess.run(["git", "init", "-q", str(spec.lead.folder)], check=True)
+    runner = PanelRunner(
+        {
+            "lead": ["Price?\nNEXT: ASK @founder @cto", "Verdict: no.\nNEXT: DONE"],
+            "cto": [None],
+            "founder": ["Fine."],
+            "buyer": [],
+        }
+    )
+    real_run = runner.run
+
+    def reported(*args: Any, **kwargs: Any) -> HeadlessSessionResult:
+        return real_run(*args, **kwargs).model_copy(update={"usage": TokenUsage(input_tokens=0)})
+
+    monkeypatch.setattr(runner, "run", reported)
+    path = tmp_path / "discussion.jsonl"
+    journal = Journal("panel-history", path=path)
+    try:
+        result = run_panel(spec, runner=runner, journal=journal)
+    finally:
+        journal.close()
+
+    assert result.answered
+    events = [event for event in read_journal(path) if event.type is EventType.TURN_FINISHED]
+    rows = api.query_usage_attempts(project=spec.lead.folder).attempts
+    assert len(events) == len(rows) == 4
+    assert {row.attempt_id for row in rows} == {event.data["attempt_id"] for event in events}
+    failed = next(row for row in rows if row.outcome == "failed")
+    assert failed.usage is not None and failed.usage.input_tokens == 0
+    assert sum(row.usage is not None and row.usage.scope == "session" for row in rows) == 1
 
 
 def test_members_resume_and_a_shared_panel_queues_missed_replies(tmp_path: Path) -> None:

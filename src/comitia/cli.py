@@ -212,7 +212,7 @@ def check(
     material = _material(root, material, diff, pr, as_json=as_json)
     plan, inputs = _build(root, recipe_name, material, goal, prior, as_json=as_json)
     command = _run_command(recipe_name, plan, goal, prior)
-    data = plan.dump()
+    data = plan.preview()
     data["instructions"] = inputs.instructions
     # Only under `strict` does the host's own setup decide whether a run would be refused.
     warning = _approval_warning(root, plan.approval)
@@ -277,7 +277,7 @@ def run(
     material = _material(root, material, diff, pr, as_json=as_json)
     plan, inputs = _build(root, recipe_name, material, goal, prior, as_json=as_json)
     if plan.refusals:
-        _out(as_json, plan.dump(), planning.render(plan, inputs.instructions))
+        _out(as_json, plan.preview(), planning.render(plan, inputs.instructions))
         raise typer.Exit(EXIT_REFUSED)
     if plan_id is not None:
         if plan_id != plan.plan_id:

@@ -37,12 +37,26 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class CapacityCandidate(_Model):
+    tool: AIToolID
+    model: str = Field(min_length=1)
+    effort: EffortLevel | None = None
+
+    @field_validator("model")
+    @classmethod
+    def _model_is_named(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("choose an explicit model")
+        return value.strip()
+
+
 class Seat(_Model):
     """A tool with its model and effort: a participant's, or the report writer's."""
 
     tool: AIToolID
     model: str | None = None
     effort: EffortLevel | None = None
+    capacity_candidates: tuple[CapacityCandidate, ...] = Field(default=(), max_length=6)
 
 
 class Participant(Seat):
@@ -371,6 +385,11 @@ def render(recipe: Recipe) -> str:
             entry["model"] = item.model
         if item.effort:
             entry["effort"] = item.effort.value
+        if item.capacity_candidates:
+            entry["capacity_candidates"] = [
+                candidate.model_dump(mode="json", exclude_none=True)
+                for candidate in item.capacity_candidates
+            ]
         if item.instructions:
             entry["instructions"] = item.instructions
         if item.persona:
@@ -399,6 +418,11 @@ def render(recipe: Recipe) -> str:
             writer["model"] = recipe.synthesizer.model
         if recipe.synthesizer.effort:
             writer["effort"] = recipe.synthesizer.effort.value
+        if recipe.synthesizer.capacity_candidates:
+            writer["capacity_candidates"] = [
+                candidate.model_dump(mode="json", exclude_none=True)
+                for candidate in recipe.synthesizer.capacity_candidates
+            ]
         data["synthesizer"] = writer
     if recipe.providers is not None:
         data["providers"] = list(recipe.providers)

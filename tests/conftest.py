@@ -312,6 +312,15 @@ class Project:
         return folder, state, ask
 
 
+@pytest.fixture(autouse=True)
+def _isolate_usage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    state = str(tmp_path_factory.getbasetemp() / "crossby-state")
+    monkeypatch.setenv("XDG_STATE_HOME", state)
+    monkeypatch.setenv("LOCALAPPDATA", state)
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
     root = tmp_path / "proj"

@@ -16,14 +16,19 @@ import json
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from itertools import product
+from math import prod
 from pathlib import Path
 from typing import Any
 
 from crossby import api
 from crossby.api import AIToolID, AskRequest, CliBackend, MCPServerConfig, RestrictionChannel
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-from comitia import store
+from comitia import capacity, store
 from comitia.discussion import api as discussion
 from comitia.discussion.converse import ConverseError
 from comitia.recipe import MAX_ROUNDS, Limits, LoadedRecipe, Participant, Recipe, Seat
@@ -38,6 +43,7 @@ IMPORTED_FILE = "imported.jsonl"
 # Every participant only discusses: these are required of each one, always.
 READ_ONLY = frozenset({RestrictionChannel.FILE_EDITS, RestrictionChannel.SHELL_WRITES})
 ATTEMPTS_PER_TURN = 2
+MAX_CAPACITY_ALLOCATIONS = 4096
 PERSONA_INSTRUCTIONS = "instructions.md"
 SKILL_FILE = "SKILL.md"
 MCP_FILE = ".mcp.json"
@@ -132,6 +138,12 @@ class Plan(_Model):
     imported: str | None = None
     # Who approves the run: the stricter of `.comitia.yml`'s preset and the recipe's.
     approval: Approval = "host"
+    capacity_seats: list[str] = Field(default_factory=list)
+    _capacity: capacity.PanelCapacity | None = PrivateAttr(default=None)
+
+    @property
+    def capacity(self) -> capacity.PanelCapacity | None:
+        return self._capacity
 
     @property
     def discussion(self) -> bool:
@@ -149,7 +161,17 @@ class Plan(_Model):
         return next(seat for seat in self.seats if seat.id == seat_id)
 
     def dump(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        snapshot = self.model_dump(mode="json")
+        if not self.capacity_seats:
+            snapshot.pop("capacity_seats")
+        return snapshot
+
+    def preview(self) -> dict[str, Any]:
+        snapshot = self.dump()
+        if self.capacity is not None:
+            snapshot["capacity"] = self.capacity.model_dump(mode="json")
+            snapshot["capacity_lines"] = capacity.describe(self.capacity)
+        return snapshot
 
 
 class Inputs(_Model):
@@ -468,6 +490,8 @@ def _seat(
     skills: list[SkillItem] | None = None,
     mcp: list[McpItem] | None = None,
     resumed: bool = False,
+    capacity_stack: ExitStack | None = None,
+    capacity_paths: list[Path] | None = None,
 ) -> PlanSeat:
     family: str | None = None
     companies: list[str] = []
@@ -496,7 +520,9 @@ def _seat(
     try:
         if seat.tool is AIToolID.GROK and seat.effort is not None and not seat.model:
             raise ValueError("Choose an explicit Grok Build model to set reasoning effort.")
-        with tempfile.TemporaryDirectory(prefix="comitia-check-") as scratch:
+        with ExitStack() as close:
+            lifetime = capacity_stack if capacity_stack is not None else close
+            scratch = lifetime.enter_context(tempfile.TemporaryDirectory(prefix="comitia-check-"))
             workspace = workspace_for(
                 seat_id,
                 seat.tool,
@@ -513,13 +539,13 @@ def _seat(
                 readable_dirs=(root.resolve(),) if project else (),
                 allow_search_commands=wanted,
             )
-            try:
-                # A discussion seat's later turns resume its session: checked as they run,
-                # a build whose unattended resume is unverified is refused here.
-                report = preflight(probe, resumed=True) if resumed else preflight(probe)
-            finally:
-                if own:
-                    api.cleanup(workspace)
+            if own:
+                lifetime.callback(api.cleanup, workspace)
+            # A discussion seat's later turns resume its session: checked as they run,
+            # a build whose unattended resume is unverified is refused here.
+            report = preflight(probe, resumed=True) if resumed else preflight(probe)
+            if capacity_paths is not None and not report.unmet:
+                capacity_paths.append(workspace.path)
         version = report.provenance.installed_version
         restrictions = {item.channel.value: item.state.value for item in report.restrictions}
         for item in report.unmet:
@@ -530,7 +556,7 @@ def _seat(
             )
             detail = f": {item.mechanism}" if item.mechanism else ""
             refusals.append(f"{seat_id}: {seat.tool.value} {what}{detail}.")
-    except (api.AskError, api.WorkspaceError, ValueError) as exc:
+    except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
         refusals.append(f"{seat_id}: {seat.tool.value} cannot run this: {exc}")
 
     reads_blocked = restrictions.get(RestrictionChannel.READS_OUTSIDE_WORKSPACE.value) == "enforced"
@@ -575,6 +601,260 @@ def _seat(
         skills=skills or [],
         mcp=mcp or [],
     )
+
+
+def capacity_loads(
+    seat: PlanSeat,
+    working_dir: Path | None,
+    *,
+    analysis_sessions: int,
+    discussion_sessions: int,
+    continuing: bool = False,
+) -> list[capacity.Load]:
+    """A seat can make fresh review calls and start or continue a discussion."""
+    loads: list[capacity.Load] = []
+    for workflow, count in (
+        (capacity.REVIEW_WORKFLOW, analysis_sessions),
+        (capacity.DISCUSSION_WORKFLOW, discussion_sessions),
+    ):
+        if not count:
+            continue
+        discussing = workflow == capacity.DISCUSSION_WORKFLOW
+        if discussing and (seat.folder == "own" or continuing):
+            loads.append(
+                capacity.Load(
+                    seat=seat.id,
+                    sessions=count,
+                    reason="Pool is unverified for this discussion workspace or continuation.",
+                )
+            )
+        elif seat.model and working_dir:
+            loads.append(
+                capacity.Load(
+                    seat=seat.id,
+                    target=api.CapacityTarget(
+                        tool=AIToolID(seat.tool),
+                        model=seat.model,
+                        effort=api.EffortLevel(seat.effort) if seat.effort else None,
+                        working_dir=working_dir,
+                        workflow=workflow,
+                    ),
+                    sessions=count,
+                    resumed=count - 1 if discussing else 0,
+                )
+            )
+        else:
+            loads.append(
+                capacity.Load(
+                    seat=seat.id,
+                    sessions=count,
+                    reason="No explicit model or verified launch workspace.",
+                )
+            )
+    return loads
+
+
+@dataclass
+class _Option:
+    seats: list[PlanSeat] = dataclass_field(default_factory=list)
+    loads: list[capacity.Load] = dataclass_field(default_factory=list)
+    required: list[str] = dataclass_field(default_factory=list)
+    refusals: list[str] = dataclass_field(default_factory=list)
+    warnings: list[str] = dataclass_field(default_factory=list)
+
+    def eligible(self, readings: dict[api.CapacityTarget, api.CapacityPreview]) -> bool:
+        if self.refusals:
+            return False
+        for seat_id in self.required:
+            if not any(
+                load.seat == seat_id
+                and load.target is not None
+                and load.target.workflow == capacity.REVIEW_WORKFLOW
+                and capacity.eligible(readings[load.target])
+                for load in self.loads
+            ):
+                return False
+        return True
+
+
+def _own_seat(recipe: Recipe, seat: Seat) -> bool:
+    return recipe.isolated or (
+        isinstance(seat, Participant) and bool(seat.persona is not None or seat.skills or seat.mcp)
+    )
+
+
+def _capacity_seats(
+    recipe: Recipe,
+    common: dict[str, Any],
+    shipped: dict[str, list[SkillItem]],
+    servers: dict[str, list[McpItem]],
+    *,
+    prior: int | None,
+    imported: str | None,
+) -> tuple[list[PlanSeat], list[str], capacity.PanelCapacity]:
+    """Compare complete allocations using a single batch of native quota readings."""
+    refusals: list[str] = common["refusals"]
+    warnings: list[str] = common["warnings"]
+    lead = recipe.lead_participant
+    first = lead or recipe.participants[0]
+    groups: list[list[_Option]] = []
+
+    def append(
+        option: _Option, seat_id: str, authored: Seat, *, selected: bool, stack: ExitStack
+    ) -> None:
+        writer = seat_id == WRITER_ID
+        discussion = recipe.discussion and imported is None and not writer
+        paths: list[Path] = []
+        concrete = _seat(
+            seat_id,
+            "report writer" if writer else "participant",
+            authored,
+            own=_own_seat(recipe, authored),
+            skills=shipped.get(seat_id),
+            mcp=servers.get(seat_id),
+            resumed=discussion,
+            capacity_stack=stack,
+            capacity_paths=paths,
+            **{**common, "refusals": option.refusals, "warnings": option.warnings},
+        )
+        option.seats.append(concrete)
+        if selected:
+            option.required.append(seat_id)
+        allowed = recipe.providers
+        if allowed is not None and set(concrete.companies).difference(allowed):
+            option.refusals.append(
+                f"{seat_id}: its tool/model route is outside the provider allowlist."
+            )
+        path = paths[0] if paths and not option.refusals else None
+        if path is not None and concrete.companies:
+            try:
+                # The native launch and quota probe use the live context,
+                # even when callers supply a context for static plan inspection.
+                actual = api.route(authored.tool, authored.model, project=path)
+                if (
+                    set(actual.companies) != set(concrete.companies)
+                    or actual.family != concrete.family
+                ):
+                    raise ValueError("the native launch route differs from the planned route")
+            except (api.RouteError, ValueError) as exc:
+                option.refusals.append(f"{seat_id}: {exc}.")
+                path = None
+        option.loads.extend(
+            capacity_loads(
+                concrete,
+                path,
+                analysis_sessions=ATTEMPTS_PER_TURN
+                * (2 if prior is not None and not writer else 1),
+                discussion_sessions=(
+                    (
+                        (recipe.limits.max_rounds + 1) * 2
+                        if lead is not None and seat_id == lead.id
+                        else recipe.limits.max_rounds
+                    )
+                    if discussion
+                    else 0
+                ),
+            )
+        )
+
+    with ExitStack() as stack:
+
+        def variants(seat_id: str, authored: Seat) -> list[_Option]:
+            options: list[_Option] = []
+            candidates = authored.capacity_candidates
+            bindings = [(authored.tool, authored.model, authored.effort)]
+            if candidates:
+                bindings.extend((item.tool, item.model, item.effort) for item in candidates)
+                bindings = [binding for binding in dict.fromkeys(bindings) if binding[1]]
+            for tool, model, effort in bindings:
+                chosen = authored.model_copy(
+                    update={"tool": tool, "model": model, "effort": effort}
+                )
+                option = _Option()
+                append(option, seat_id, chosen, selected=bool(candidates), stack=stack)
+                if recipe.synthesizer is None and seat_id == first.id:
+                    append(
+                        option,
+                        WRITER_ID,
+                        Seat(tool=tool, model=model, effort=effort),
+                        selected=bool(candidates),
+                        stack=stack,
+                    )
+                options.append(option)
+            return options
+
+        groups = [variants(seat.id, seat) for seat in recipe.participants]
+        if recipe.synthesizer is not None:
+            groups.append(variants(WRITER_ID, recipe.synthesizer))
+        readings = capacity.observations(
+            [
+                load
+                for group in groups
+                for option in group
+                for load in option.loads
+                if not option.refusals
+            ]
+        )
+
+        # Refused options have no quota evidence. Retain their seat information so
+        # a failed preview still explains which role could not be assigned.
+        viable_groups: list[list[_Option]] = []
+        for group in groups:
+            viable = [option for option in group if option.eligible(readings)]
+            if not viable:
+                first_option = group[0]
+                seat_id = first_option.seats[0].id
+                reasons = list(
+                    dict.fromkeys(reason for option in group for reason in option.refusals)
+                )
+                refusals.extend(reasons)
+                if first_option.required:
+                    refusals.append(
+                        f"{seat_id}: no capacity candidate passed preflight with verified headroom."
+                    )
+                viable = [first_option]
+            viable_groups.append(viable)
+
+        def assess_options(combination: tuple[_Option, ...]) -> capacity.PanelCapacity:
+            loads = [
+                load
+                if load.target is None or load.target in readings
+                else load.model_copy(
+                    update={"target": None, "reason": "This binding did not pass preflight."}
+                )
+                for option in combination
+                for load in option.loads
+            ]
+            return capacity.assess(loads, readings)
+
+        total = prod(len(group) for group in viable_groups)
+        if total > MAX_CAPACITY_ALLOCATIONS:
+            refusals.append(
+                f"{total} allocations exceed the exact preview limit of "
+                f"{MAX_CAPACITY_ALLOCATIONS}. Narrow the candidate lists and check again."
+            )
+            best = tuple(group[0] for group in viable_groups)
+            searched = 0
+        else:
+            best = min(
+                product(*viable_groups),
+                key=lambda combination: capacity.rank(assess_options(combination)),
+            )
+            searched = total
+        best_evidence = assess_options(best)
+        best_evidence.total_allocations = total
+        best_evidence.searched_allocations = searched
+
+    if searched and best_evidence.exceeded:
+        refusals.append(
+            "No allocation within the estimated headroom was found for this recipe. "
+            "Review the limiting pool, candidate list and session limits."
+        )
+    for option in best:
+        warnings.extend(option.warnings)
+    seats = [seat for option in best for seat in option.seats]
+    seats.sort(key=lambda seat: seat.id == WRITER_ID)
+    return seats, [seat_id for option in best for seat_id in option.required], best_evidence
 
 
 def build(
@@ -635,25 +915,35 @@ def build(
         "warnings": warnings,
         "restricted": recipe.providers is not None,
     }
-    seats = [
-        _seat(
-            participant.id,
-            "participant",
-            participant,
-            own=(
-                recipe.isolated
-                or participant.persona is not None
-                or bool(participant.skills)
-                or bool(participant.mcp)
-            ),
-            skills=shipped.get(participant.id),
-            mcp=servers.get(participant.id),
-            resumed=recipe.discussion and imported is None,
-            **common,
+    prior_run = _resolve_prior(root, prior, loaded.name, [item.path for item in items])
+    capacity_seats: list[str] = []
+    capacity_evidence = None
+    if any(seat.capacity_candidates for seat in (*recipe.participants, recipe.writer)):
+        seats, capacity_seats, capacity_evidence = _capacity_seats(
+            recipe, common, shipped, servers, prior=prior_run, imported=imported
         )
-        for participant in recipe.participants
-    ]
-    seats.append(_seat(WRITER_ID, "report writer", recipe.writer, own=recipe.isolated, **common))
+    else:
+        seats = [
+            _seat(
+                participant.id,
+                "participant",
+                participant,
+                own=(
+                    recipe.isolated
+                    or participant.persona is not None
+                    or bool(participant.skills)
+                    or bool(participant.mcp)
+                ),
+                skills=shipped.get(participant.id),
+                mcp=servers.get(participant.id),
+                resumed=recipe.discussion and imported is None,
+                **common,
+            )
+            for participant in recipe.participants
+        ]
+        seats.append(
+            _seat(WRITER_ID, "report writer", recipe.writer, own=recipe.isolated, **common)
+        )
 
     companies = sorted({company for seat in seats for company in seat.companies})
     if recipe.providers is not None:
@@ -667,7 +957,6 @@ def build(
                     "which the recipe's `providers` does not list."
                 )
 
-    prior_run = _resolve_prior(root, prior, loaded.name, [item.path for item in items])
     # Per participant: a first view (in a discussion, the points it raised), and verdicts
     # on a prior run's findings; then the report writer. Each is tried at most twice.
     phases = 2 if prior_run is not None else 1
@@ -677,7 +966,8 @@ def build(
         # The discussion itself, never retried: each of the lead's messages, plus its final
         # one, and at most one reply from every other participant to each message.
         rounds = recipe.limits.max_rounds
-        sessions += rounds + 1 + rounds * (len(recipe.participants) - 1)
+        lead_turns = (rounds + 1) * (2 if capacity_seats else 1)
+        sessions += lead_turns + rounds * (len(recipe.participants) - 1)
     plan = Plan(
         root=str(root),
         recipe=loaded.name,
@@ -700,7 +990,9 @@ def build(
         visibility=recipe.visibility if recipe.format == "panel" else None,
         imported=imported,
         approval=approval,
+        capacity_seats=capacity_seats,
     )
+    plan._capacity = capacity_evidence
     plan.plan_id = _hash(plan)
     return plan, inputs
 
@@ -953,6 +1245,8 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
         f"Sessions: at most {plan.max_sessions}, each up to {_duration(plan.turn_timeout)}"
     )
     lines.append(f"Approval: {plan.approval} ({_APPROVAL_MEANS[plan.approval]})")
+    if plan.capacity is not None:
+        lines += ["", "Panel capacity", *capacity.describe(plan.capacity)]
     if plan.refusals:
         lines += ["", "This plan is refused, and nothing will run:"]
         lines += [f"  - {reason}" for reason in plan.refusals]

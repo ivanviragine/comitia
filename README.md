@@ -345,6 +345,39 @@ asked in the prompt alone, Gemini 4 Neon once answered in long prose instead,
 twice, and its findings were lost. Claude Code and Codex answer in the form
 the prompt asks for.
 
+### Preview the panel's quota
+
+Give a participant or `synthesizer` any extra bindings it may use:
+
+```yaml
+providers: [xai]
+participants:
+  - id: investigator
+    tool: grok
+    model: composer-2.5
+    capacity_candidates:
+      - {tool: grok, model: composer-2.5-fast}
+```
+
+`comitia check` compares the configured binding and its alternatives, then
+shows concrete seats and the report writer. The preview combines estimated
+demand for seats whose readings identify the same quota pool. It includes
+the configured rounds, review passes, and potential retries, and calls out
+unknown pools and consumption. A resumed turn's estimate is conditional
+when the provider cannot verify its pool. The preview compares every eligible
+allocation up to 4,096 combinations. For larger recipes, narrow the candidate
+lists before approving. A preview starts no model.
+
+Approve using the printed `--plan` command or the browser's approval button.
+Comitia refreshes the readings before it starts and keeps the approved
+bindings on resume. If a different binding is proposed, check and approve
+the new plan. Fixed seats also contribute to the estimate when their quota
+can be matched.
+
+`crossby stats --all-projects` includes Comitia's provider attempts. Copies
+of discussion events keep the original attempt ID. Cumulative session
+usage stays outside per-invocation totals.
+
 ## A consultation or a panel
 
 Set `lead` to the participant that should ask the questions. The first
