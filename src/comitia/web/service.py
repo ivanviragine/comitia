@@ -311,7 +311,7 @@ class Service:
         if not plan.refusals:
             store.record_shown(self.root, plan.plan_id)
         return {
-            "plan": plan.dump(),
+            "plan": plan.preview(),
             "warnings": warnings,
             # A fetched diff is not a file the user can open, so the plan shows it.
             "previews": {

@@ -557,6 +557,10 @@ function planCard(result, { onApprove }) {
     h("div", { class: "row spread" }, h("h3", {}, "The plan"), h("code", { class: "muted", title: "This approval holds for exactly this plan" }, plan.plan_id)),
     (result.warnings || []).map((warning) => h("div", { class: "notice" }, warning)),
     planDetails(plan, names, result.instructions, result.previews),
+    (plan.capacity_lines || []).length
+      ? h("section", { class: "stack" }, h("h4", {}, "Panel capacity"),
+          h("ul", {}, plan.capacity_lines.map((line) => h("li", {}, line))))
+      : null,
     (plan.warnings || []).length
       ? h("div", { class: "notice" }, "Warnings:",
           h("ul", {}, plan.warnings.map((warning) => h("li", {}, warning))))

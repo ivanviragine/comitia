@@ -18,7 +18,7 @@ from typing import Any
 
 from crossby.api import company_name
 
-from comitia import control, diffs, prompts, store
+from comitia import control, diffs, prompts, store, usage
 from comitia import findings as fd
 from comitia.discussion.journal import EventType
 from comitia.plan import Inputs, Plan, PlanSeat, describe_format
@@ -192,18 +192,18 @@ def _observed(run: store.RunFolder) -> tuple[dict[str, set[str]], dict[str, Any]
     models: dict[str, set[str]] = {}
     count, seconds, cost, cost_from = 0, 0.0, 0.0, set()
     tokens: dict[str, dict[str, Any]] = {}
-    for event in store.read_events(run.events):
-        if event.type is not EventType.TURN_FINISHED or event.data.get("status") == "refused":
-            continue
+    for event in usage.finished_attempts(store.read_events(run.events)):
         count += 1
         seconds += float(event.data.get("duration_seconds") or 0)
         provenance = event.data.get("provenance") or {}
         tool = provenance.get("tool") or "unknown"
         group = tokens.setdefault(tool, {"turns": 0, "reported_turns": {}})
         group["turns"] += 1
-        usage = event.data.get("usage") or {}
+        metrics = event.data.get("usage") or {}
+        if metrics.get("scope") == "session":
+            metrics = {}
         for field in _TOKEN_LABELS:
-            value = usage.get(field)
+            value = metrics.get(field)
             group.setdefault(field, None)
             if value is not None:
                 group[field] = (group[field] or 0) + value
@@ -212,7 +212,7 @@ def _observed(run: store.RunFolder) -> tuple[dict[str, set[str]], dict[str, Any]
             models.setdefault(str(event.data["participant"]), set()).add(
                 str(provenance["observed_model"])
             )
-        reported = (event.data.get("usage") or {}).get("reported_cost_usd")
+        reported = metrics.get("reported_cost_usd")
         if reported is not None:
             cost += float(reported)
             cost_from.add(str(provenance.get("tool")))

@@ -36,16 +36,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from uuid import uuid4
 
 from crossby.ai_tools import (
     HeadlessEvent,
+    HeadlessEventKind,
     HeadlessInteractionMode,
     HeadlessSessionRequest,
     HeadlessSessionResult,
     HeadlessTerminalStatus,
+    HeadlessTransportError,
     TokenUsage,
 )
 from crossby.api import (
+    CapacityTarget,
     CliBackend,
     OwnedWorkspace,
     ProjectWorkspace,
@@ -63,6 +67,7 @@ from pydantic import (
     model_validator,
 )
 
+from comitia import capacity, usage
 from comitia.discussion.converse import (
     EXIT_CODES,
     MIN_TURN_SECONDS,
@@ -240,6 +245,7 @@ class PanelSpec(_Frozen):
     # Channels every member must have verified blocked (see crossby.api).
     require_blocked: frozenset[RestrictionChannel] = frozenset()
     allow_project_hooks: bool = False
+    capacity_seats: frozenset[str] = frozenset()
     # Replaces the wording of the lead's opening notice; it is formatted with
     # {goal}, {roster}, {count} and {max_rounds}. The grammar never changes.
     protocol_notice: str | None = None
@@ -1046,52 +1052,116 @@ def run_panel(
         ``needs_session``: a seat's first turn, whose session its later turns resume;
         one that reports none fails, and its ``turn.finished`` says so.
         """
+        # A continued native session may return cumulative usage. Use its
+        # original bindings, and do not claim a measured per-invocation charge.
+        resumed = built.resume_id is not None
+        before = None
+        if participant in spec.capacity_seats and built.model and not resumed:
+            target = CapacityTarget(
+                tool=tool,
+                model=built.model,
+                effort=built.effort,
+                working_dir=built.working_dir,
+                workflow=capacity.DISCUSSION_WORKFLOW,
+            )
+            before = capacity.observations(
+                [capacity.Load(seat=participant, target=target, sessions=1)], estimate_runs=False
+            )[target]
+        attempt_id = f"comitia:{uuid4().hex}"
+        started_at = datetime.now(UTC)
         emit(
             EventType.TURN_STARTED,
             turn=number,
             participant=participant,
             tool=tool.value,
-            resumed=built.resume_id is not None,
+            resumed=resumed,
             session_id=built.resume_id,
+            attempt_id=attempt_id,
         )
         begun = clock()
-        failure: str | None
-        try:
-            result = active.run(tool, built, cancel, on_event=progress(participant, number))
-        except HeadlessSessionError as exc:
-            failure = str(exc)
-            emit(
-                EventType.TURN_FINISHED,
-                turn=number,
-                participant=participant,
-                status="failed",
-                error=failure,
-                duration_seconds=round(clock() - begun, 3),
-            )
-            return None, failure, clock() - begun
-        failure = None
-        text = (result.final_text or "").strip()
-        if result.status is not HeadlessTerminalStatus.SUCCEEDED:
-            from crossby.api import describe_session_status
+        failure: str | None = None
+        launched = False
+        notify = progress(participant, number)
 
-            failure = f"the session ended with status {describe_session_status(result)}"
-        elif not text:
-            failure = "the session returned no text"
-        session = result.session_id or result.thread_id or result.conversation_id
-        if failure is None and needs_session and session is None:
-            failure = f"{tool.value} reported no session to resume"
+        def on_event(event: HeadlessEvent) -> None:
+            nonlocal launched
+            if event.kind is HeadlessEventKind.STARTED:
+                launched = True
+            notify(event)
+
+        result: HeadlessSessionResult | None
+        try:
+            result = active.run(tool, built, cancel, on_event=on_event)
+            launched = True
+        except HeadlessTransportError as exc:
+            result = exc.partial_result
+            launched = launched or any(
+                event.kind is HeadlessEventKind.STARTED for event in result.events
+            )
+            failure = str(exc)
+        except HeadlessSessionError as exc:
+            result = None
+            failure = str(exc)
+        finished_at = datetime.now(UTC)
+        session = None
+        model = built.model
+        observed_model = None
+        metrics = None
+        status = "failed"
+        if result is not None:
+            text = (result.final_text or "").strip()
+            status = result.status.value
+            if failure is None and result.status is not HeadlessTerminalStatus.SUCCEEDED:
+                from crossby.api import describe_session_status
+
+                failure = f"the session ended with status {describe_session_status(result)}"
+            elif failure is None and not text:
+                failure = "the session returned no text"
+            session = result.session_id or result.thread_id or result.conversation_id
+            if failure is None and needs_session and session is None:
+                failure = f"{tool.value} reported no session to resume"
+            metrics = _usage_data(result.usage)
+            observed = (
+                {item.model for item in result.usage.model_breakdown} if result.usage else set()
+            )
+            observed_model = next(iter(observed)) if len(observed) == 1 else None
+            model = (observed_model or built.model) if len(observed) <= 1 else None
+            if metrics is not None:
+                metrics["source"] = "crossby.headless_session"
+                metrics["scope"] = "session" if resumed else "invocation"
         emit(
             EventType.TURN_FINISHED,
             turn=number,
             participant=participant,
-            status=result.status.value,
+            attempt_id=attempt_id,
+            launched=launched,
+            status=status,
             session_id=session,
             duration_seconds=round(clock() - begun, 3),
-            denials=list(result.denials),
-            usage=_usage_data(result.usage),
-            failure_reason=result.failure_reason.value if result.failure_reason else None,
+            denials=list(result.denials) if result is not None else [],
+            usage=metrics,
+            observed_model=observed_model,
+            failure_reason=result.failure_reason.value
+            if result and result.failure_reason
+            else None,
             error=failure,
         )
+        if launched:
+            usage.record(
+                attempt_id=attempt_id,
+                project=spec.lead.folder or built.working_dir,
+                working_dir=built.working_dir,
+                tool=tool,
+                model=model,
+                effort=built.effort,
+                workflow=capacity.DISCUSSION_WORKFLOW,
+                started_at=started_at,
+                finished_at=finished_at,
+                outcome=status,
+                metrics=metrics,
+                source="crossby.headless_session",
+                before=before,
+            )
         return result, failure, clock() - begun
 
     def commit(turn: PanelTurn) -> None:

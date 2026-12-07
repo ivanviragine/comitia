@@ -242,8 +242,15 @@ def test_discussion_usage_reaches_the_run_report(project: Project) -> None:
         def counted(event: Any) -> None:
             if event.type.value == "turn.finished":
                 event = event.model_copy(
-                    update={"data": {**event.data, "usage": {"input_tokens": 123}}}
+                    update={
+                        "data": {
+                            **event.data,
+                            "attempt_id": f"comitia:test-panel:{event.data['turn']}",
+                            "usage": {"input_tokens": 123},
+                        },
+                    }
                 )
+                sink(event)
             sink(event)
 
         return panel(spec, **{**kwargs, "on_event": counted})

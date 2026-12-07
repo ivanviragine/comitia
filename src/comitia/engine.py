@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
+from uuid import uuid4
 
 from crossby import api
 from crossby.api import (
@@ -40,11 +41,11 @@ from crossby.api import (
     RestrictionChannel,
 )
 
+from comitia import capacity, prompts, store, usage
 from comitia import findings as fd
-from comitia import prompts, store
 from comitia.discussion import api as discussion
 from comitia.discussion.converse import Role, StopReason
-from comitia.discussion.journal import ConversationEvent, EventType
+from comitia.discussion.journal import ConversationEvent, EventType, read_journal
 from comitia.discussion.panel import Lead, Member, PanelSpec
 from comitia.plan import (
     ATTEMPTS_PER_TURN,
@@ -53,6 +54,7 @@ from comitia.plan import (
     Inputs,
     Plan,
     PlanSeat,
+    capacity_loads,
     load_mcp,
     workspace_for,
 )
@@ -202,6 +204,57 @@ class _Execution:
             )
             self.seats[seat.id] = _Seat(plan=seat, workspace=workspace, owned=own)
 
+    def _refresh_capacity(self) -> None:
+        approved = self.plan
+        if not approved.capacity_seats:
+            return
+        left = remaining(self.run) if self.resuming else None
+        loads: list[capacity.Load] = []
+        for seat_id, seat in self.seats.items():
+            writer = seat_id == WRITER_ID
+            rounds = int(approved.max_rounds or 0) if not writer and not approved.imported else 0
+            if seat.plan.companies:
+                route = api.route(
+                    AIToolID(seat.plan.tool), seat.plan.model, project=seat.workspace.path
+                )
+                if (
+                    set(route.companies) != set(seat.plan.companies)
+                    or route.family != seat.plan.family
+                ):
+                    raise store.StoreError(f"{seat_id}: the approved provider route changed.")
+
+            discussion_sessions = (
+                (rounds + 1) * 2 if rounds and seat_id == approved.lead else rounds
+            )
+            analysis_sessions = ATTEMPTS_PER_TURN * (
+                2 if approved.prior is not None and not writer else 1
+            )
+            loads.extend(
+                capacity_loads(
+                    seat.plan,
+                    seat.workspace.path,
+                    analysis_sessions=left.analysis_sessions.get(seat_id, 0)
+                    if left
+                    else analysis_sessions,
+                    discussion_sessions=left.discussion_sessions.get(seat_id, 0)
+                    if left
+                    else discussion_sessions,
+                    continuing=bool(left and left.continuing_discussion),
+                )
+            )
+        readings = capacity.observations(loads)
+        evidence = capacity.assess(loads, readings)
+        for load in loads:
+            if (
+                load.seat in approved.capacity_seats
+                and load.target is not None
+                and not capacity.eligible(readings[load.target])
+            ):
+                raise store.StoreError(f"{load.seat}: the approved seat lost verified headroom.")
+        if evidence.exceeded:
+            names = ", ".join(dict.fromkeys(pool.name for pool in evidence.exceeded))
+            raise store.StoreError(f"The approved plan exceeds current quota in {names}.")
+
     def _close_seats(self) -> None:
         owned = [seat.workspace for seat in self.seats.values() if seat.owned]
         for workspace in [*owned, *self._discussion_folders]:
@@ -236,12 +289,23 @@ class _Execution:
             if self.cancel.is_set():
                 raise _StoppedError
             turn_id = self._next_turn()
-            self.log.emit(
+            attempt_id = f"comitia:{uuid4().hex}"
+            before = None
+            if plan.id in self.plan.capacity_seats and plan.model is not None:
+                load = capacity_loads(
+                    plan, seat.workspace.path, analysis_sessions=1, discussion_sessions=0
+                )[0]
+                if load.target is not None:
+                    before = capacity.observations([load], estimate_runs=False)[load.target]
+                if not capacity.eligible(before):
+                    return None, None, "The approved seat no longer has verified quota headroom."
+            started = self.log.emit(
                 EventType.TURN_STARTED,
                 turn=turn_id,
                 participant=seat_id,
                 phase=phase,
                 attempt=attempt,
+                attempt_id=attempt_id,
             )
             request = AskRequest(
                 backend=CliBackend(
@@ -272,6 +336,7 @@ class _Execution:
                     participant=seat_id,
                     phase=phase,
                     status="refused",
+                    attempt_id=attempt_id,
                     error=str(exc),
                 )
                 if getattr(exc, "retryable", False) and attempt < ATTEMPTS_PER_TURN:
@@ -284,49 +349,72 @@ class _Execution:
                     self._sleep(RETRY_PAUSE_SECONDS)
                     continue
                 return None, None, f"refused before it started: {exc}"
-            self.log.emit(
+            metrics = result.usage.model_dump(mode="json") if result.usage is not None else None
+            finished = self.log.emit(
                 EventType.TURN_FINISHED,
                 turn=turn_id,
                 participant=seat_id,
                 phase=phase,
+                attempt_id=attempt_id,
                 status=result.status.value,
                 error=result.error,
                 failure_reason=result.failure_reason.value if result.failure_reason else None,
                 duration_seconds=result.duration_seconds,
-                usage=result.usage.model_dump(mode="json") if result.usage else None,
+                usage=metrics,
                 provenance=result.provenance.model_dump(mode="json"),
                 restrictions=[item.model_dump(mode="json") for item in result.restrictions],
                 denials=list(result.denials),
             )
-            if result.status is AskStatus.CANCELLED or self.cancel.is_set():
-                raise _StoppedError
-            if not result.succeeded:
-                cause = result.error or f"the session ended {result.status.value}"
-                if result.status is AskStatus.TIMED_OUT:
-                    # The same turn would most likely run out of time again, doubling the wait.
-                    return None, None, f"{cause}; not tried again, as it used all its time"
-                continue
-            text = result.text
-            if text is None and isinstance(result.output, api.JsonOutput):
-                # A tool that checked the answer's form gives the object itself.
-                text = json.dumps(result.output.value, ensure_ascii=False)
-            self.log.emit(
-                EventType.MESSAGE_COMMITTED,
-                turn=turn_id,
-                participant=seat_id,
-                phase=phase,
-                text=text or "",
-                tool=plan.tool,
-                version=result.provenance.installed_version,
-                model=result.provenance.observed_model or plan.model,
-                effort=plan.effort,
-                family=plan.family,
-            )
             try:
-                return turn_id, parse(text), None
-            except AnswerError as exc:
-                cause = f"its answer could not be read: {exc}"
-                sent = prompt + prompts.repair(str(exc))
+                if result.status is AskStatus.CANCELLED or (
+                    not result.succeeded and self.cancel.is_set()
+                ):
+                    raise _StoppedError
+                if not result.succeeded:
+                    cause = result.error or f"the session ended {result.status.value}"
+                    if result.status is AskStatus.TIMED_OUT:
+                        # The same turn would most likely run out of time again, doubling the wait.
+                        return None, None, f"{cause}; not tried again, as it used all its time"
+                    continue
+                text = result.text
+                if text is None and isinstance(result.output, api.JsonOutput):
+                    # A tool that checked the answer's form gives the object itself.
+                    text = json.dumps(result.output.value, ensure_ascii=False)
+                self.log.emit(
+                    EventType.MESSAGE_COMMITTED,
+                    turn=turn_id,
+                    participant=seat_id,
+                    phase=phase,
+                    text=text or "",
+                    tool=plan.tool,
+                    version=result.provenance.installed_version,
+                    model=result.provenance.observed_model or plan.model,
+                    effort=plan.effort,
+                    family=plan.family,
+                )
+                try:
+                    return turn_id, parse(text), None
+                except AnswerError as exc:
+                    cause = f"its answer could not be read: {exc}"
+                    sent = prompt + prompts.repair(str(exc))
+            finally:
+                usage.record(
+                    attempt_id=attempt_id,
+                    project=self.root,
+                    working_dir=seat.workspace.path,
+                    tool=result.provenance.tool,
+                    model=result.provenance.observed_model
+                    or result.provenance.requested_model
+                    or plan.model,
+                    effort=plan.effort,
+                    workflow=capacity.REVIEW_WORKFLOW,
+                    started_at=started.ts,
+                    finished_at=finished.ts,
+                    outcome=result.status.value,
+                    metrics=metrics,
+                    source="crossby.ask",
+                    before=before,
+                )
         return None, None, cause
 
     def _files_for(self, seat_id: str) -> tuple[list[str], int] | None:
@@ -411,6 +499,11 @@ class _Execution:
             timeout_seconds=plan.turn_timeout * (rounds + 1 + rounds * len(others)),
             turn_timeout_seconds=plan.turn_timeout,
             require_blocked=self.required,
+            capacity_seats=frozenset(
+                _LEAD if seat_id == plan.lead else seat_id
+                for seat_id in plan.capacity_seats
+                if seat_id != WRITER_ID
+            ),
         )
 
     def _seat_of(self, participant: Any) -> str:
@@ -434,6 +527,8 @@ class _Execution:
                 "phase": "discussion",
                 "panel_turn": number,
             }
+            if isinstance(data.get("attempt_id"), str):
+                common["attempt_id"] = data["attempt_id"]
             if event.type is EventType.TURN_STARTED:
                 self.log.emit(EventType.TURN_STARTED, **common, attempt=1)
             elif event.type is EventType.TURN_FINISHED:
@@ -442,6 +537,7 @@ class _Execution:
                     EventType.TURN_FINISHED,
                     **common,
                     status=data.get("status"),
+                    launched=data.get("launched"),
                     error=data.get("error"),
                     failure_reason=data.get("failure_reason"),
                     duration_seconds=data.get("duration_seconds"),
@@ -449,6 +545,7 @@ class _Execution:
                     denials=data.get("denials") or [],
                     provenance={
                         "tool": seat.tool,
+                        "observed_model": data.get("observed_model"),
                         "installed_version": self._versions.get(seat_id),
                     },
                 )
@@ -558,6 +655,17 @@ class _Execution:
         consultation = discussion.read_conversation(self.run.path / IMPORTED_FILE)
         lead = str(self.plan.lead)
         other = next(seat.id for seat in self.plan.participants if seat.id != lead)
+        usage.record_imported(
+            self.root,
+            read_journal(self.run.path / IMPORTED_FILE),
+            {
+                role.value: (seat.tool, seat.model, seat.effort)
+                for role, seat in (
+                    (Role.ASKER, self.plan.seat(lead)),
+                    (Role.RESPONDER, self.plan.seat(other)),
+                )
+            },
+        )
         said: list[Said] = []
         for turn in consultation.turns:
             if turn.number in logged:
@@ -1028,6 +1136,7 @@ class _Execution:
                 prior_text = None
 
         self._open_seats()
+        self._refresh_capacity()
         said: list[Said] | None = None
         if plan.imported is not None:
             said = self._imported()
@@ -1108,6 +1217,9 @@ class Remaining:
     kept: list[str]
     todo: list[str]
     max_sessions: int
+    analysis_sessions: dict[str, int] = field(default_factory=dict)
+    discussion_sessions: dict[str, int] = field(default_factory=dict)
+    continuing_discussion: bool = False
 
 
 class ResumeError(Exception):
@@ -1177,9 +1289,11 @@ def remaining(run: store.RunFolder) -> Remaining:
     plan = execution.plan
     kept: list[str] = []
     todo: list[str] = []
-    sessions = 0
-    others = len(plan.participants) - 1
-    if plan.discussion:
+    analysis_sessions: dict[str, int] = {}
+    discussion_sessions: dict[str, int] = {}
+    continuing_discussion = False
+    lead_limit = 2 if plan.capacity_seats else 1
+    if plan.discussion and plan.imported is None:
         rounds = int(plan.max_rounds or 0)
         path = run.path / DISCUSSION_FILE
         spec = execution._panel_spec(provision=False)
@@ -1196,10 +1310,17 @@ def remaining(run: store.RunFolder) -> Remaining:
             todo.append(f"the discussion, from where it stopped (the lead may send {more})")
             # The lead's turns, and each other participant's reply to the message it owed
             # and to every message added.
-            sessions += added + 1 + others * (added + 1)
+            continuing_discussion = True
+            discussion_sessions = {
+                seat.id: (added + 1) * lead_limit if seat.id == plan.lead else added + 1
+                for seat in plan.participants
+            }
         else:
             todo.append("the discussion")
-            sessions += rounds + 1 + rounds * others
+            discussion_sessions = {
+                seat.id: (rounds + 1) * lead_limit if seat.id == plan.lead else rounds
+                for seat in plan.participants
+            }
     first = "points raised" if plan.discussion else "first view"
     for seat in plan.participants:
 
@@ -1218,7 +1339,14 @@ def remaining(run: store.RunFolder) -> Remaining:
                 kept.append(f"{seat.id}'s {phase}")
             else:
                 todo.append(f"{seat.id}'s {phase}")
-                sessions += ATTEMPTS_PER_TURN
+                analysis_sessions[seat.id] = analysis_sessions.get(seat.id, 0) + ATTEMPTS_PER_TURN
     todo.append("the report")
-    sessions += ATTEMPTS_PER_TURN
-    return Remaining(kept=kept, todo=todo, max_sessions=sessions)
+    analysis_sessions[WRITER_ID] = ATTEMPTS_PER_TURN
+    return Remaining(
+        kept=kept,
+        todo=todo,
+        max_sessions=sum(analysis_sessions.values()) + sum(discussion_sessions.values()),
+        analysis_sessions=analysis_sessions,
+        discussion_sessions=discussion_sessions,
+        continuing_discussion=continuing_discussion,
+    )

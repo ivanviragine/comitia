@@ -1,0 +1,230 @@
+"""Quota evidence for a bounded plan, separate from its approved bindings."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+from typing import Literal
+
+from crossby import api
+from pydantic import BaseModel, Field
+
+REVIEW_WORKFLOW = "comitia.review"
+DISCUSSION_WORKFLOW = "comitia.discussion"
+
+
+class Load(BaseModel, frozen=True):
+    seat: str
+    target: api.CapacityTarget | None = None
+    reason: str | None = None
+    sessions: int
+    # A new conversation has one verifiable launch. Its remaining sends resume
+    # a native session, for which Crossby does not verify the model-to-pool mapping.
+    resumed: int = 0
+
+
+class PoolDemand(BaseModel):
+    name: str
+    period: str | None
+    unit: Literal["requests", "percentage_points"]
+    remaining: float | None
+    remaining_percent: float | None
+    observed_at: datetime | None
+    source: str | None
+    seats: list[str]
+    sessions: int
+    estimated_sessions: int
+    demand: float | None
+    # An estimate for the continuation only if it stays on the same pool.
+    continuation_demand: float | None = None
+    confidence: Literal["low", "medium"] | None
+    fit: Literal["fits", "exceeds", "unknown"]
+    resets_at: datetime | None
+
+
+class PanelCapacity(BaseModel):
+    pools: list[PoolDemand] = Field(default_factory=list)
+    unknown: list[str] = Field(default_factory=list)
+    limiting_window: PoolDemand | None = None
+    searched_allocations: int | None = None
+    total_allocations: int | None = None
+
+    @property
+    def exceeded(self) -> list[PoolDemand]:
+        return [pool for pool in self.pools if pool.fit == "exceeds"]
+
+
+def observations(
+    loads: list[Load], *, estimate_runs: bool = True
+) -> dict[api.CapacityTarget, api.CapacityPreview]:
+    # One batch lets Crossby give the same identity to readings of one launch scope,
+    # even if it cannot identify that account across separate observations.
+    targets = tuple(dict.fromkeys(load.target for load in loads if load.target is not None))
+    if not targets:
+        return {}
+    try:
+        readings = api.preview_capacity(targets, estimate_runs=estimate_runs)
+    except (api.UsageHistoryError, OSError, ValueError):
+        readings = [
+            api.CapacityPreview(target=target, status="unknown", reason="Quota probe failed.")
+            for target in targets
+        ]
+    return dict(zip(targets, readings, strict=True))
+
+
+def eligible(reading: api.CapacityPreview | None) -> bool:
+    return (
+        reading is not None
+        and reading.status == "available"
+        and bool(reading.windows)
+        and all(
+            window.fit != "exceeds"
+            and (
+                window.reading.unlimited
+                or (window.remaining_percent or 0) > 0
+                or (window.remaining_requests or 0) > 0
+            )
+            for window in reading.windows
+        )
+    )
+
+
+def _demand(
+    rows: list[tuple[Load, api.CapacityPreview, api.CapacityWindow]],
+    unit: Literal["requests", "percentage_points"],
+) -> PoolDemand:
+    _, reading, window = rows[0]
+    remaining = window.remaining_requests if unit == "requests" else window.remaining_percent
+    sessions = sum(load.sessions for load, _, _ in rows)
+    measured = [(load, item.estimate) for load, _, item in rows if item.estimate is not None]
+    known = sum(load.sessions - load.resumed for load, _ in measured)
+    demand = sum((load.sessions - load.resumed) * item.quantity for load, item in measured)
+    continuation = sum(load.resumed * item.quantity for load, item in measured)
+    exceeds = (
+        not window.reading.unlimited
+        and remaining is not None
+        and (remaining <= 0 or demand > remaining)
+    )
+    return PoolDemand(
+        name=window.reading.name,
+        period=window.reading.period,
+        unit=unit,
+        remaining=remaining,
+        remaining_percent=window.remaining_percent,
+        observed_at=reading.observed_at,
+        source=reading.source,
+        seats=sorted({load.seat for load, _, _ in rows}),
+        sessions=sessions,
+        estimated_sessions=known,
+        demand=demand if known else None,
+        continuation_demand=continuation if any(load.resumed for load, _ in measured) else None,
+        confidence=(
+            ("low" if any(item.confidence == "low" for _, item in measured) else "medium")
+            if known
+            else None
+        ),
+        fit=(
+            "exceeds"
+            if exceeds
+            else "fits"
+            if window.reading.unlimited or (known == sessions and remaining is not None)
+            else "unknown"
+        ),
+        resets_at=window.reading.resets_at,
+    )
+
+
+def assess(
+    loads: list[Load], readings: dict[api.CapacityTarget, api.CapacityPreview]
+) -> PanelCapacity:
+    groups: dict[
+        tuple[str, str, Literal["requests", "percentage_points"]],
+        list[tuple[Load, api.CapacityPreview, api.CapacityWindow]],
+    ] = defaultdict(list)
+    unknown: list[str] = []
+    for load in loads:
+        if load.target is None:
+            unknown.append(f"{load.seat} ({load.sessions} sessions): {load.reason}")
+            continue
+        reading = readings[load.target]
+        if reading.status != "available" or not reading.windows:
+            reason = reading.reason or "Pool or current quota could not be verified."
+            unknown.append(f"{load.seat} ({load.sessions} sessions): {reason}")
+            continue
+        if load.resumed:
+            unknown.append(f"{load.seat}: pool unverified for up to {load.resumed} resumed turns.")
+        if any(
+            window.estimate is None and not window.reading.unlimited for window in reading.windows
+        ):
+            unknown.append(
+                f"{load.seat} ({load.target.workflow}): estimated consumption unavailable."
+            )
+        for window in reading.windows:
+            unit = (
+                window.estimate.unit
+                if window.estimate
+                else ("requests" if window.reading.unit == "requests" else "percentage_points")
+            )
+            groups[(window.pool_key, window.window_id, unit)].append((load, reading, window))
+    pools = [_demand(rows, unit) for (_, _, unit), rows in groups.items()]
+    return PanelCapacity(
+        pools=pools,
+        unknown=list(dict.fromkeys(unknown)),
+        limiting_window=max(pools, key=_pressure, default=None),
+    )
+
+
+def _pressure(pool: PoolDemand) -> float:
+    if pool.remaining is None:
+        return -1.0
+    if pool.remaining <= 0:
+        return float("inf")
+    if pool.demand is not None:
+        return pool.demand / pool.remaining
+    return 1.0 - pool.remaining_percent / 100 if pool.remaining_percent is not None else -1.0
+
+
+def rank(panel: PanelCapacity) -> tuple[bool, int, float]:
+    limiting = panel.limiting_window
+    return bool(panel.exceeded), len(panel.unknown), _pressure(limiting) if limiting else 0.0
+
+
+def describe(panel: PanelCapacity) -> list[str]:
+    lines: list[str] = []
+    if (
+        panel.searched_allocations is not None
+        and panel.total_allocations is not None
+        and panel.searched_allocations < panel.total_allocations
+    ):
+        lines.append(
+            f"Compared {panel.searched_allocations} of {panel.total_allocations} allocations. "
+            "Use fewer alternatives so every allocation can be compared."
+        )
+    for pool in panel.pools:
+        kind = pool.unit.replace("_", " ")
+        demand = f"{pool.demand:g} {kind}" if pool.demand is not None else "unavailable"
+        left = f"{pool.remaining:g} {kind}" if pool.remaining is not None else "unavailable"
+        freshness = (
+            pool.observed_at.isoformat(timespec="seconds") if pool.observed_at else "unknown"
+        )
+        label = "Limiting window" if pool == panel.limiting_window else "Window"
+        status = {"fits": "fits", "exceeds": "exceeds headroom", "unknown": "fit unknown"}[pool.fit]
+        lines.append(
+            f"{label} {pool.name} ({pool.period or 'period unknown'}), {', '.join(pool.seats)}. "
+            f"Demand {demand} for {pool.estimated_sessions}/{pool.sessions} sessions, "
+            f"{left} remaining, {status}. Confidence {pool.confidence or 'unknown'}."
+        )
+        if pool.continuation_demand is not None:
+            total = (pool.demand or 0) + pool.continuation_demand
+            risk = (
+                " It would exceed current headroom."
+                if pool.remaining is not None and total > pool.remaining
+                else ""
+            )
+            lines.append(
+                f"  Estimated demand reaches {total:g} {kind} if resumed turns "
+                f"draw from this pool.{risk}"
+            )
+        lines.append(f"  {pool.source or 'Provider'} reading at {freshness}.")
+    lines.extend(f"Unknown · {reason}" for reason in panel.unknown)
+    return lines
