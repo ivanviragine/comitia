@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/ivanviragine/comitia/compare/v0.4.2...v0.5.0) (2026-12-07)
+
+
+### Features
+
+* **panel:** preview shared quota and record provider usage ([#22](https://github.com/ivanviragine/comitia/issues/22)) ([fcae562](https://github.com/ivanviragine/comitia/commit/fcae5623e99255a2965c4253a583fd03dfd319b0))
+
 ## [0.4.2](https://github.com/ivanviragine/comitia/compare/v0.4.1...v0.4.2) (2026-12-06)
 
 
