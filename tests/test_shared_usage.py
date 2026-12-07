@@ -31,10 +31,11 @@ def test_imported_provider_failure_keeps_original_identity_and_explicit_zero(
         status="failed",
         usage={"input_tokens": 0, "reported_cost_usd": 0},
     )
-    journal.emit(EventType.TURN_STARTED, turn=2, role="asker", tool="grok", resumed=True)
+    # A continued consultation retries the same uncommitted turn number.
+    journal.emit(EventType.TURN_STARTED, turn=1, role="asker", tool="grok", resumed=True)
     journal.emit(
         EventType.TURN_FINISHED,
-        turn=2,
+        turn=1,
         role="asker",
         tool="grok",
         status="succeeded",
@@ -56,7 +57,8 @@ def test_imported_provider_failure_keeps_original_identity_and_explicit_zero(
     assert (
         first.usage is not None and first.usage.input_tokens == first.usage.reported_cost_usd == 0
     )
-    assert first.usage.output_tokens is None
+    assert first.usage.output_tokens is None and first.usage.scope == "invocation"
+    assert first.started_at <= first.finished_at <= second.started_at
     assert second.usage is not None and second.usage.scope == "session"
 
 

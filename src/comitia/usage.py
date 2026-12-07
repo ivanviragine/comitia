@@ -111,17 +111,22 @@ def record_imported(
     Crossby's insert is idempotent on that ID. Replaying lets a later import
     recover a write that failed without counting any prior record again.
     """
-    starts: dict[tuple[str, object], ConversationEvent] = {}
+    starts: dict[tuple[str, str | int], ConversationEvent] = {}
+    finishes = {(event.run_id, event.seq) for event in finished_attempts(events)}
     for event in events:
         turn = event.data.get("turn")
-        if event.type is EventType.TURN_STARTED and isinstance(turn, int):
-            starts[event.run_id, turn] = event
-
-    for event in finished_attempts(events):
-        turn = event.data.get("turn")
+        original = event.data.get("attempt_id")
         if not isinstance(turn, int):
             continue
-        started = starts.get((event.run_id, turn))
+        key = event.run_id, original if isinstance(original, str) else turn
+        if event.type is EventType.TURN_STARTED:
+            starts[key] = event
+            continue
+        event_id = event.run_id, event.seq
+        if event.type is not EventType.TURN_FINISHED or event_id not in finishes:
+            continue
+        finishes.remove(event_id)
+        started = starts.pop(key, None)
         raw = event.data.get("usage")
         role = event.data.get("role")
         fallback = bindings.get(role) if isinstance(role, str) else None
@@ -142,7 +147,6 @@ def record_imported(
         tool = event.data.get("tool") or (fallback[0] if fallback else None)
         if not isinstance(tool, str):
             continue
-        original = event.data.get("attempt_id")
         identity = hashlib.sha256(f"{event.run_id}:{event.seq}".encode()).hexdigest()
         started_at = (
             started.ts if started.ts.utcoffset() is not None else started.ts.replace(tzinfo=UTC)
