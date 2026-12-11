@@ -19,7 +19,7 @@ participants:
     tool: grok
     model: composer-2.5
     capacity_candidates:
-      - {tool: antigravity-cli, model: gemini-4-argon}
+      - {tool: antigravity-cli, model: gemini-4-neon}
   - {id: second, tool: grok, model: composer-2.5}
   - {id: third, tool: codex, model: gpt-6}
 limits: {max_rounds: 2}

@@ -36,7 +36,7 @@ def test_a_seat_with_search_commands_is_not_given_the_list(project: Project) -> 
         "recipes/review.yml",
         "participants:\n"
         "  - {id: claude, tool: claude, model: claude-opus-5-5, effort: high}\n"
-        "  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, search_commands: true}\n"
+        "  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, search_commands: true}\n"
         "providers: [anthropic, google]\n",
     )
 

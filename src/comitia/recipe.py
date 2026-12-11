@@ -331,7 +331,7 @@ _BLANK = """\
 format: answers
 participants:
   - {id: claude, tool: claude}
-  # - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high,
+  # - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high,
   #    instructions: personas/skeptical-pm.md}
   # - {id: security, tool: claude, skills: [skills/threat-model]}   # its own folder, with the skill
 limits: {turn_timeout: 15m}

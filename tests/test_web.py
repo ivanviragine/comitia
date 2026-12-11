@@ -259,7 +259,7 @@ def test_the_form_offers_what_each_tool_takes(project: Project) -> None:
     # The newest Gemini models are offered as soon as crossby knows them.
     gemini = {model["id"]: model for model in tools["antigravity-cli"]["models"]}
     assert gemini["gemini-4-neon"]["family"] == "google"
-    assert "gemini-4-hydrogen" in gemini and "gemini-4-argon" in gemini
+    assert "gemini-4-hydrogen" in gemini
     assert described["personas"] == ["personas/skeptic"]
     assert described["companies"]["anthropic"] == "Anthropic"
 
