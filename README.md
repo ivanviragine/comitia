@@ -208,6 +208,11 @@ comitia dismiss F4 --note "panels stay"           # the author's call
 comitia run my-review --material PRD.md --prior last   # every earlier finding gets a verdict
 ```
 
+The starters' Gemini participants use `gemini-4-carbon`. Google shuts down
+`gemini-4-argon` on December 15, 2026 and routes its requests to Gemini 4
+Carbon, so change it in any recipe you wrote from an earlier starter, to
+`gemini-4-carbon` or to `gemini-4-neon` for faster responses.
+
 To review code, use the `pr-review` starter: four reviewers read the same diff,
 each through one lens (correctness, security, design, tests), held to the same
 rules: report only what this change should change, show a blocker with an input
@@ -222,10 +227,6 @@ comitia check pr-review --diff main...HEAD  # or any Git range in the project
 The diff is saved in comitia's store, outside the working tree, and the command
 `check` prints runs that saved copy. Reviewers may read the rest of the project
 for context, so check out the code under review first.
-
-The starters' Gemini participants use `gemini-4-neon`. Google shuts down
-`gemini-4-argon` on December 15, 2026, so change it in any recipe you wrote
-from an earlier starter.
 
 | Command | What it does |
 | --- | --- |
@@ -340,7 +341,7 @@ trust, such as a pull request from outside; the `pr-review` starter leaves it
 off. Other tools ignore the setting.
 
 ```yaml
-  - {id: design, tool: antigravity-cli, model: gemini-4-neon, search_commands: true}
+  - {id: design, tool: antigravity-cli, model: gemini-4-carbon, search_commands: true}
 ```
 
 Every answer comitia reads is one JSON object in a set form. Antigravity is
@@ -394,7 +395,7 @@ format: consultation
 lead: claude                      # default: the first participant
 participants:
   - {id: claude, tool: claude, effort: high, instructions: Press on anything vague.}
-  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-carbon, effort: high}
 limits: {turn_timeout: 15m, max_rounds: 4}   # the most messages the lead may send
 providers: [anthropic, google]
 # visibility: shared   # a panel only: each also sees the others' replies (default: private)

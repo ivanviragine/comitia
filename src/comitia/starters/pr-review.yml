@@ -49,7 +49,7 @@ participants:
       its note did not answer.
   - id: design
     tool: antigravity-cli
-    model: gemini-4-neon
+    model: gemini-4-carbon
     effort: medium
     instructions: |
       You review this change as the maintainer who will own it in a year.
