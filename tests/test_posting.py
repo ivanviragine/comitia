@@ -103,7 +103,7 @@ def test_the_post_is_composed_from_the_run_and_shown_whole(
     # The placed finding is one line in the body; the other is there in full.
     assert "see the comment on `app/tokens.py` line 11" in post.body
     assert "**F2 · advice · No test covers expiry**\n\nAdd one." in post.body
-    assert "Reviewers: claude (claude-opus-5-5), gemini (gemini-4-argon)" in post.body
+    assert "Reviewers: claude (claude-opus-5-5), gemini (gemini-4-neon)" in post.body
     shown = posting.preview(post)
     assert post.digest in shown and "Comment on app/tokens.py line 11:" in shown
 

@@ -32,7 +32,7 @@ RECIPE = """\
 format: answers
 participants:
   - {id: claude, tool: claude, model: claude-opus-5-5, effort: high}
-  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high}
 report_instructions: Build blockers first.
 providers: [anthropic, google]
 """

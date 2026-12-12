@@ -16,7 +16,7 @@ CONSULTATION = """\
 format: consultation
 participants:
   - {id: claude, tool: claude, model: claude-opus-5-5, effort: high, instructions: Be exacting.}
-  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high}
 limits: {turn_timeout: 10m, max_rounds: 3}
 providers: [anthropic, google]
 """
@@ -27,7 +27,7 @@ lead: claude
 visibility: shared
 participants:
   - {id: claude, tool: claude, model: claude-opus-5-5}
-  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon}
+  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon}
   - {id: codex, tool: codex, model: gpt-6}
 limits: {max_rounds: 2}
 providers: [anthropic, google, openai]
@@ -390,8 +390,8 @@ def test_a_persona_participant_joins_from_a_folder_of_its_own(project: Project) 
     project.write(
         "recipes/review.yml",
         CONSULTATION.replace(
-            "  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high}",
-            "  - {id: gemini, tool: antigravity-cli, model: gemini-4-argon, effort: high,"
+            "  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high}",
+            "  - {id: gemini, tool: antigravity-cli, model: gemini-4-neon, effort: high,"
             " persona: personas/skeptic}",
         ),
     )
