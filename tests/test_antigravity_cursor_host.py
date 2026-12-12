@@ -405,6 +405,9 @@ def test_unified_alias_is_grok_and_setup_keeps_cursor_hooks_unchanged(
     (bin_dir / "agent").symlink_to(grok)
     (bin_dir / "cursor-agent").symlink_to(grok)
     monkeypatch.setenv("PATH", str(bin_dir))
+    # Crossby also looks for Cursor's own install under the home folder, where the
+    # unified installer leaves it, so keep a real one on this machine out of the test.
+    monkeypatch.setenv("HOME", str(home))
     _started(monkeypatch, {"project": project}, AIToolID.GROK, [str(bin_dir / "cursor-agent")])
 
     assert host.setup_cursor(project, home=home, strict=True) == []
