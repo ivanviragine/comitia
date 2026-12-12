@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/ivanviragine/comitia/compare/v0.5.0...v0.6.0) (2026-12-12)
+
+
+### Features
+
+* **starters:** adopt Crossby 0.87 and move Gemini participants to Gemini 4 Carbon ([#26](https://github.com/ivanviragine/comitia/issues/26)) ([755a1ee](https://github.com/ivanviragine/comitia/commit/755a1ee5a2485c19b575d4401b12b06d73377ffa))
+
+
+### Bug Fixes
+
+* **starters:** replace Gemini 4 Argon before its shutdown ([#24](https://github.com/ivanviragine/comitia/issues/24)) ([9f2a505](https://github.com/ivanviragine/comitia/commit/9f2a505c40d6fe87f8f93e6f0e830a66f91a78e0))
+
 ## [0.5.0](https://github.com/ivanviragine/comitia/compare/v0.4.2...v0.5.0) (2026-12-07)
 
 
