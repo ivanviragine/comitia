@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/ivanviragine/comitia/compare/v0.6.0...v0.7.0) (2026-12-19)
+
+
+### Features
+
+* adopt Crossby 0.89.0 model catalogs ([#29](https://github.com/ivanviragine/comitia/issues/29)) ([08ff009](https://github.com/ivanviragine/comitia/commit/08ff00984d2cf523ec3ce38357cd5e80bbafaa38))
+
 ## [0.6.0](https://github.com/ivanviragine/comitia/compare/v0.5.0...v0.6.0) (2026-12-12)
 
 
