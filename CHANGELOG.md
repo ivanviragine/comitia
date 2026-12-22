@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/ivanviragine/comitia/compare/v0.7.0...v0.8.0) (2026-12-22)
+
+
+### Features
+
+* **models:** use Claude 5.6 and GPT-6.2 Sol in PR reviews ([#31](https://github.com/ivanviragine/comitia/issues/31)) ([40524e5](https://github.com/ivanviragine/comitia/commit/40524e5835261d28bfa32ab6c74a06e943d6d8b4))
+
 ## [0.7.0](https://github.com/ivanviragine/comitia/compare/v0.6.0...v0.7.0) (2026-12-19)
 
 
