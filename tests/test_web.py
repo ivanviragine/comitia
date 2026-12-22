@@ -254,7 +254,11 @@ def test_the_form_offers_what_each_tool_takes(project: Project) -> None:
     tools = {tool["id"]: tool for tool in described["tools"]}
     # Only tools that can be asked a question take part; the IDEs cannot.
     assert "claude" in tools and "vscode" not in tools
-    assert tools["claude"]["models"] and tools["claude"]["efforts"]
+    assert tools["claude"]["efforts"]
+    claude = {model["id"] for model in tools["claude"]["models"]}
+    assert {"claude-sonnet-5.6", "claude-opus-5.6"} <= claude
+    opencode = {model["id"] for model in tools["opencode"]["models"]}
+    assert {"anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6"} <= opencode
     assert set(tools["antigravity-cli"]["efforts"]) == {"low", "medium", "high", "xhigh"}
     # The newest Gemini models are offered as soon as crossby knows them.
     gemini = {model["id"]: model for model in tools["antigravity-cli"]["models"]}

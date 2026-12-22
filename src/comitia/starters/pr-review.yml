@@ -5,7 +5,7 @@ format: answers
 participants:
   - id: correctness
     tool: codex
-    model: gpt-6.1-sol
+    model: gpt-6.2-sol
     effort: xhigh
     instructions: |
       You review this change for correctness only. Before you answer, open
@@ -27,7 +27,7 @@ participants:
       its note did not answer.
   - id: security
     tool: claude
-    model: claude-opus-5.5
+    model: claude-opus-5.6
     effort: high
     instructions: |
       You review this change as a security engineer. Before you answer, open
@@ -71,7 +71,7 @@ participants:
       its note did not answer.
   - id: tests
     tool: claude
-    model: claude-sonnet-5.5
+    model: claude-sonnet-5.6
     effort: high
     instructions: |
       You review this change for its tests. Before you answer, open the files
