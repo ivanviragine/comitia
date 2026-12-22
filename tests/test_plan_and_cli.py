@@ -190,6 +190,11 @@ def test_the_pr_review_starters_hold_each_reviewer_to_the_same_rules(name: str) 
 
     assert "operations" not in ids and "tests" in ids
     assert ("security" in ids) is (name == "pr-review")
+    models = {item.id: item.model for item in starter.participants}
+    assert models["correctness"] == "gpt-6.2-sol"
+    assert models["tests"] == "claude-sonnet-5.6"
+    if name == "pr-review":
+        assert models["security"] == "claude-opus-5.6"
     for item in starter.participants:
         assert "Report only what this change should change" in str(item.instructions)
         assert "a dismissed finding stays dismissed" in str(item.instructions)

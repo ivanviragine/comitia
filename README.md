@@ -170,7 +170,10 @@ unrelated runs have their findings listed apart, since the same ID names a
 different point in each.
 
 In the recipe form, the model and effort lists follow the tool you pick: they
-come from crossby's own catalog, so only what that tool takes is offered.
+come from Crossby's own catalog, so only what that tool takes is offered.
+Both PR review starters use GPT-6.2 Sol for correctness and Sonnet 5.6 for tests.
+The full review uses Opus 5.6 for security. For these Claude models, use
+[Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config).
 
 It listens on loopback only, with a fresh access token each start, and refuses
 requests from any other page. Under `approval: host` (the default) and `none`
