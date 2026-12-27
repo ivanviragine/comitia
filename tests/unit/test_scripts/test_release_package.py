@@ -26,6 +26,8 @@ def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleTy
     package.mkdir(parents=True)
     (package / "__init__.py").write_text('__version__ = "1.2.3"\n')
     (package / "models.json").write_text('{"model":"sample"}\n')
+    (source / "CONTRIBUTING.md").write_text("[Security](SECURITY.md)\n")
+    (source / "SECURITY.md").write_text("Report privately.\n")
     (source / "pyproject.toml").write_text(
         '[project]\nname="sample-cli"\nversion="1.2.3"\n'
         '[project.scripts]\nsample="sample.cli:main"\n'
@@ -38,7 +40,8 @@ def artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleTy
         for path in package.iterdir():
             archive.writestr("sample/" + path.name, path.read_bytes())
     with tarfile.open(dist / "sample_cli-1.2.3.tar.gz", "w:gz") as archive:
-        files = {"PKG-INFO": metadata, "pyproject.toml": (source / "pyproject.toml").read_bytes()}
+        files = {"PKG-INFO": metadata}
+        files.update({path.name: path.read_bytes() for path in source.iterdir() if path.is_file()})
         files.update({"src/sample/" + path.name: path.read_bytes() for path in package.iterdir()})
         for name, payload in files.items():
             entry = tarfile.TarInfo("sample_cli-1.2.3/" + name)
@@ -83,6 +86,21 @@ def test_source_archive_must_preserve_reviewed_project_metadata(
         (source / "pyproject.toml").read_text() + "\n# changed after build\n"
     )
     with pytest.raises(ValueError, match="project metadata"):
+        module.inspect(directory, root=source)
+
+
+def test_source_archive_must_include_security_policy(
+    artifacts: tuple[ModuleType, Path, Path],
+) -> None:
+    module, source, directory = artifacts
+    path = directory / "sample_cli-1.2.3.tar.gz"
+    with tarfile.open(path, "r:gz") as archive:
+        files = [member for member in archive if not member.name.endswith("/SECURITY.md")]
+        with tarfile.open(directory / "repacked.tar.gz", "w:gz") as repacked:
+            for member in files:
+                repacked.addfile(member, archive.extractfile(member))
+    (directory / "repacked.tar.gz").replace(path)
+    with pytest.raises(ValueError, match=r"SECURITY\.md"):
         module.inspect(directory, root=source)
 
 

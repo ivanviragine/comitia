@@ -6,19 +6,21 @@
 
 Comitia runs human and AI discussions from YAML recipes. Use a second opinion, a structured debate, a document review or a council with a human chair. The same checked plan drives the CLI, Python API and local browser.
 
-[Recipe reference](docs/recipes.md) · [Browser walkthrough](docs/web-experience/WALKTHROUGH.md) · [Releases](docs/releases.md)
+[Recipe concepts](docs/recipes.md) · [YAML reference](docs/recipes.md#yaml-reference) · [Browser walkthrough](docs/web-experience/WALKTHROUGH.md) · [Releases](docs/releases.md)
 
 ## First run
 
-This branch targets **2.0.0**. The published package (`uv tool install comitia`) follows the stable release channel. For v2, use Python 3.11 or later and install this branch in a separate environment.
+This branch targets **2.0.0**. The published package (`uv tool install comitia`) follows the stable release channel. Use Python 3.11 or later. If you already have a 0.x tool installation, use the checkout instructions below to keep it available and [migrate your settings](#upgrading-from-0x) before setup. For a fresh tool installation of v2, run
 
 ```sh
 uv tool install git+https://github.com/ivanviragine/comitia.git@comitia-v2
 ```
 
-From a checkout, use `uv sync --locked --extra dev` and activate the environment with `source .venv/bin/activate`. Run `comitia setup` in each project to refresh the `discuss` skill. Choose the project's approval policy in `.comitia.yml` first. The default is `host`. Setup installs approval rules and hooks for `strict`. Existing host rules still apply if you later change policies.
+From a checkout of `comitia-v2`, use `uv sync --locked --extra dev` and activate the environment with `source .venv/bin/activate`. Then change to your project root.
 
-Use `comitia setup --skill-only` to install the skill without changing permissions or hooks. Add `--host claude`, `codex`, `antigravity`, `cursor` or `grok` to target one host. Skill-only setup keeps local edits unless you add `--force`. Codex, Antigravity and Cursor use `.agents/skills`. Claude Code and Grok Build use `.claude/skills` and `.grok/skills` respectively.
+Choose the project's approval policy in `.comitia.yml` first. The default is `host`. To install the `discuss` skill in the project without changing permissions, hooks or existing skills, run `comitia setup --skill-only`. Add `--host claude`, `codex`, `antigravity`, `cursor` or `grok` to target one host. Use `--skill-only --force` only when you intend to replace a differing copy.
+
+**Back up customized skills before running plain `comitia setup`.** It can overwrite `.claude/skills/discuss/SKILL.md` and `.agents/skills/discuss/SKILL.md` without asking. Codex, Antigravity and Cursor share the latter file. Grok Build keeps a differing copy in `.grok/skills`. Full setup also updates Claude Code settings and installs supported approval rules and hooks for `strict`. Changing policies later leaves existing rules in place.
 
 See [host setup and approvals](docs/hosts.md) for host-specific instructions. Run `comitia --version` or `comitia -V` to see the installed version, including any release candidate suffix. Both work outside a project.
 
@@ -30,7 +32,7 @@ The first example needs Claude Code installed and signed in. You can also use hu
 comitia check second-opinion --goal "What assumption should we test first?"
 ```
 
-Review the plan and execute the printed command to send the question. To use the local browser instead, run `comitia ui`. See the [browser walkthrough](docs/web-experience/WALKTHROUGH.md) for screenshots, recovery and the recipe builder.
+Review the plan and execute the printed command to send the question. To use the local browser instead, run `comitia ui`. For `strict` approval, start it in your own terminal. See [browser approvals](docs/hosts.md#browser-approvals) and the [browser walkthrough](docs/web-experience/WALKTHROUGH.md).
 
 In the browser, choose **New run → I’ll lead**, enter a goal, review the resolved human-council plan and approve it. Select one or more people in **To**, or type a leading `@` and confirm a recipient. Mentions inside a question do not change who answers. Each question uses one round. **Close panel** lets you finish early. The result shows your exact decision above the published record.
 
@@ -217,11 +219,12 @@ The embedding application supplies the approval callback. It must implement the 
 
 ## Upgrading from 0.x
 
-V2 replaces the older recipe formats, standalone panel settings and journal imports. Historical runs remain on disk. Keep your old environment available for reading them. Start new review histories in v2.
+Keep a copy of your 0.x environment, recipes, settings and customized skills. Historical runs and journals stay on disk. Read them with the old environment and start new review histories in v2.
 
-1. Refresh `comitia setup` or install only the skill. Check the approval policy in `.comitia.yml`.
-2. Start from `comitia recipe new my-review --from pr-review` or a [working example](docs/examples/discussion.yml). Change the participant list to a mapping keyed by role ID. Move the exchange and round limit into `exchange`. Define the lead, any synthesizer and the outputs explicitly. See the [recipe reference](docs/recipes.md).
-3. Recheck the model assignments, provider allowlist, evidence and limits with `comitia check`. For an earlier v2 review with the same roles and inputs, use `--prior RUN`. If the original PR host cannot be verified, capture the PR again and start a fresh review.
+1. **Move `panels:` out of `.comitia.yml` before full setup or checking a recipe.** V2 accepts only `approval` in that file. A leftover `panels:` block causes both commands to fail with `Extra inputs are not permitted`. Save the old definitions separately and retain your current approval policy. If you used the default, `approval: host` is sufficient. Comitia no longer reads panels from `.crossby.yml`. Leave that file intact for Crossby.
+2. Convert each panel to `recipes/NAME.yml`. For example, copy [the pricing panel](docs/examples/pricing.yml) to `recipes/pricing.yml`. Map each member ID to a participant, choose a lead and specify its authority. Move visibility and the question limit under `exchange`. Use `consultation` for one other participant or `panel` for two or more. Replace the sample instructions with your own and review file access before running.
+3. For other recipes, start with `comitia recipe new my-review --from pr-review` or a [working example](docs/examples/discussion.yml). Replace `format` with `exchange.type`, convert the participant list to a mapping, and move `limits.turn_timeout` to a top-level number of seconds. Define [outputs and their sources](docs/recipes.md#outputs) explicitly. Add a synthesizer only for authored work or grouping.
+4. Install the [skill and host configuration](docs/hosts.md) you need. Run `comitia check pricing --goal "Should we offer annual billing?"` in place of the old `comitia panel` command. Check the participants, providers, access, limits and outputs before using the printed run command. V2 has no `import-journal` command.
 
 ## Development
 

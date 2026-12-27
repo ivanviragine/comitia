@@ -37,7 +37,7 @@ comitia = "comitia.cli:main"
 [tool.hatch.build.targets.sdist]
 include = [
     "/src", "/tests", "/scripts", "/LICENSE*", "/README.md", "/pyproject.toml", "/uv.lock",
-    "/CHANGELOG.md", "/CONTRIBUTING.md", "/docs",
+    "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/docs",
     "/.release-please-manifest.json", "/release-please-config.json",
 ]
 

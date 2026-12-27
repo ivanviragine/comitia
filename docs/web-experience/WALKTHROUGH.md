@@ -1,6 +1,6 @@
 # Use Comitia in a browser
 
-Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools under the project’s approval policy. Check the resolved tools, folders, providers and session limits before approving. A page that cannot approve tells you how to start one from your terminal.
+Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools. For a project or recipe requiring `strict` approval, start the page yourself in an interactive terminal. Under the default `host` policy, a page started by a coding agent can usually approve too. See [browser approvals](../hosts.md#browser-approvals). Check the resolved tools, folders, providers and session limits before approving.
 
 ## Chair a panel
 

@@ -79,7 +79,9 @@ When Gemini leads a panel or consultation through `antigravity-cli`, ask for the
 
 ## Choose tools and check quota
 
-Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs an explicit model. Under Grok Build, direct required approvals to the user's terminal or a page they launch there. Use `comitia setup --skill-only --host grok` to install the skill without changing hooks. Get permission before replacing a customized skill with `--force`.
+Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs an explicit model. Under Grok Build, direct required approvals to the user's terminal or a page they launch there.
+
+For skill installation alone, use `comitia setup --skill-only`, optionally with `--host grok` or another host. Full setup can overwrite customized Claude and shared `.agents` skills without prompting. Preserve edits and obtain permission before replacing them, including with `--skill-only --force`. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
 When the user allows alternative models, add up to six `capacity_candidates` with explicit tools and model IDs to an AI role. Review the selected assignment, shared quota, unknown estimates, provider routes and session bounds. If the assignment changes, present a new plan. Resume keeps approved assignments. Do not substitute a provider to evade a limit.
 
@@ -124,6 +126,7 @@ same command outside the sandbox, including `check` if affected. Keep
 `COMITIA_HOME` the same when checking and running a plan.
 
 If the host refuses a command, report the reason and stop. If Comitia reports
-that `strict` has no approval path, direct the user to `comitia setup` in the
-project or to their own terminal. If Codex turns down commands that its rules
+that `strict` has no approval path, direct the user to their own terminal
+or to configure a supported host for `strict`. A browser approving a strict plan
+must have been started from the user's own terminal. If Codex turns down commands that its rules
 would ask about, direct the user to `/permissions` and “Ask for approval”.

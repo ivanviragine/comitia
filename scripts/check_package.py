@@ -109,6 +109,13 @@ def inspect(directory: Path, *, root: Path = ROOT) -> None:
         pyproject = archive.extractfile(prefix + "/pyproject.toml")
         if pyproject is None or pyproject.read() != (root / "pyproject.toml").read_bytes():
             raise ValueError("Source archive changed the reviewed project metadata")
+        for name in ("CONTRIBUTING.md", "SECURITY.md"):
+            try:
+                member = archive.extractfile(prefix + "/" + name)
+            except KeyError:
+                raise ValueError("Source archive is missing " + name) from None
+            if member is None or member.read() != (root / name).read_bytes():
+                raise ValueError("Source archive changed " + name)
         for name, payload in required.items():
             member = archive.extractfile(prefix + "/src/" + name)
             if member is None or member.read() != payload:

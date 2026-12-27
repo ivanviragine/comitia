@@ -1,93 +1,125 @@
 # Host setup and approvals
 
-[Install Comitia](../README.md#first-run) first. Run commands in your project root.
+[Install Comitia](../README.md#first-run) and run commands in your project root.
+The **host** is the tool that starts Comitia. The **participants** are the people
+and tools named in the recipe. If Codex starts a review with Claude as a reviewer,
+Codex is the host.
+
+## Choose who approves
+
+Set `approval: host`, `approval: strict` or `approval: none` in `.comitia.yml`.
+A recipe can raise the requirement. Resuming a run or reusing its evidence
+preserves any stricter approval already applied.
+
+| Effective policy | Your interactive terminal | Command started by a coding agent |
+| --- | --- | --- |
+| `host` (default) | Comitia asks for confirmation. | Comitia accepts the host’s permission decision, which may be automatic. Grok Build is an exception. |
+| `strict` | Comitia asks for confirmation. | Comitia verifies a supported host’s explicit approval path. If it cannot verify the path, it refuses the action. |
+| `none` | Comitia skips its confirmation prompt. | Comitia allows unattended execution. The host can still block a command. |
+
+These policies apply to starting and resuming runs, dismissing findings and
+approving posts. A plan preview starts no participants. A post preview sends
+nothing. A noninteractive process outside a coding agent needs an approval
+path to execute a checked plan under `host` or `strict`.
 
 ## Configure host approvals
 
-Run `comitia setup --host claude` to configure Claude Code’s read-only commands
-and sandbox exclusion as well as installing the skill. If you choose
-`approval: strict`, run `comitia setup --host YOUR_HOST` to add the approval
-rules or hooks for that host. Strict mode expects the plain `comitia run`
-command on PATH. Claude Code may ask you to trust the project before it loads
-its settings.
+For the skill alone, use `comitia setup --skill-only --host codex`, replacing
+`codex` with your host, or omit `--host` for all hosts. This preserves existing
+edits and leaves permissions and hooks alone. Use `--skill-only --force` to
+replace an edited skill deliberately.
+
+**Back up local edits before full setup.** `comitia setup` can replace the
+Claude and shared skills without prompting. It configures Claude Code and
+checks for the other installed hosts. Limit full setup to one host with
+`--host`. Codex, Antigravity and Cursor share `.agents/skills/discuss/SKILL.md`,
+so targeting one can update the skill for all three.
+
+Full setup reads the **project** policy. If you need a host to approve a
+strict recipe, set `approval: strict` in the project before running setup.
+A later change of policy leaves installed rules and hooks in place. Under
+`strict`, put `comitia` on PATH and run the printed command on its own.
+A wrapper or an inline variable assignment can prevent a host rule from
+recognizing the command.
+
+## Browser approvals
+
+Start `comitia ui` in your own interactive terminal to approve plans under
+any policy. Keep the printed URL private. Anyone using that page can act
+through your signed-in tools within the page’s permissions.
+
+- **Host** allows approval on a page started by a coding agent, except under
+  Grok Build. The host permits launching the page. It may never see a separate
+  shell command for each run.
+- **Strict** requires a page started from your own terminal, even if only the
+  recipe or an earlier run requires it. A page started by an agent can show the
+  plan but cannot approve it. Start a fresh page yourself and check the plan again.
+- **None** permits approval from the page regardless of who started it.
+  Selecting **Show the plan** still leaves execution to **Approve and run**.
+
+## From Claude Code
+
+`comitia setup --host claude` installs `.claude/skills/discuss/SKILL.md`.
+Under every policy it updates `.claude/settings.json` to allow `check`,
+`status`, `report`, `runs` and `note` and exclude Comitia from the Claude
+Code sandbox. Claude Code may ask you to trust the project first.
+
+For `strict`, full setup also adds ask rules for `run`, `dismiss`, `post`
+and `resume` and a hook to stop wrapped commands.
 
 ## From Codex
 
-`comitia setup` installs the `discuss` skill for Codex in `.agents/skills`.
-Under `approval: strict`, it adds a rule in `~/.codex/rules/comitia.rules` that makes Codex ask
-before every `comitia run`, `dismiss`, `post` and `resume`
-(a `prompt` rule wins over any `allow`), and comitia's hook in
-`~/.codex/hooks.json`, which stops a wrapped one. Codex runs a new hook only once
-you trust it, so open `/hooks` in Codex and trust comitia's.
+With `host`, Comitia follows Codex’s permission settings. You can use the
+CLI, IDE extension or desktop app. The verified hook and dedicated CLI
+session below are specific to **strict** approval.
 
-Under Codex, a run counts as approved when it passes through Codex's own
-approval path, whoever your Codex settings send that to: you, or Codex's
-automatic reviewer if you set `approvals_reviewer = "auto_review"`. That is a
-choice you made in Codex, so comitia follows it, and the run records that it
-was approved through Codex. Before counting on it, comitia asks Codex itself
-(`codex execpolicy check`) whether the rules Codex loads (yours, and a trusted
-project's) make it ask for the command as you gave it, and asks Codex's app
-server whether it would run the hook, enabled and trusted. comitia counts on
-your Codex configuration as written, so a Codex started with configuration on
-its command line (`-c`, `--enable`, `--disable`, `--ignore-rules`,
-`--ignore-user-config`, `-a`, or a profile that changes its rules, hooks or
-approvals) is refused, as is one started with
-`--dangerously-bypass-approvals-and-sandbox`, which skips its approvals.
+1. With `approval: strict` in the project, run `comitia setup --host codex`.
+   Setup writes prompt rules for `run`, `dismiss`, `post` and `resume` in
+   `~/.codex/rules/comitia.rules` and a hook in `~/.codex/hooks.json`.
+   If you set `CODEX_HOME`, setup uses that directory instead.
+2. Start `codex --no-daemon`. Open `/hooks` and trust Comitia’s hook.
+   Comitia cannot verify how a session under the shared background server
+   was started. This includes IDE and desktop sessions. For those sessions,
+   use your own terminal to run the printed command or start the browser.
+3. Use the exact checked command. Comitia checks the loaded rules with
+   `codex execpolicy check` and checks that Codex would run the trusted hook.
+   A prompt rule takes precedence over an allow rule. Codex may send approval
+   to its automatic reviewer if you configured `approvals_reviewer = "auto_review"`.
+   The run records approval through Codex.
 
-comitia reads those from the command line of the Codex session it runs
-under, so start that session with `codex --no-daemon`. A plain `codex` runs
-its sessions in Codex's shared background server (`codex app-server`), which
-also runs the sessions of Codex's IDE extension and desktop app. Under that
-server, comitia cannot see how a session was started, so it refuses.
+Avoid command-line overrides in a strict session. Comitia refuses configuration
+flags such as `-c`, `--enable`, `--disable`, `--ignore-rules`, `--ignore-user-config`,
+`-a`, profiles that change approval settings, and permission bypasses.
+A resumed conversation can retain an earlier approval setting. If
+`codex resume --no-daemon` turns down commands without asking, check
+`/permissions` and choose **Ask for approval**.
 
-Codex keeps each conversation's approval setting with the conversation. With
-the automatic reviewer on, the background server can give a conversation a
-setting that turns down every command a rule asks about, without asking anyone,
-and `codex resume --no-daemon` carries that setting over. comitia reads the
-setting from the conversation's log and says so before the run. To change it,
-type `/permissions` in Codex and choose "Ask for approval".
-
-Inside Codex's sandbox comitia cannot write its records, and the tools it
-starts cannot reach their companies, so Codex asks to run it outside the
-sandbox, and that request takes the same approval path. A command with a
-variable set in front (`COMITIA_HOME=... comitia run`) is refused like a
-wrapped one: Codex's rules may not see the start of it.
-
-If the host keeps the command in a sandbox that blocks a child Codex process,
-that participant can fail and the report shows the partial result. Use Codex’s
-normal approval prompt for the exact previewed command, or start the same
-recipe from Claude Code or your terminal if your host policy permits it.
+A sandbox can prevent writing run records or reaching a provider. Use the
+host’s approval path for the exact command if it permits access, or run
+the checked plan in your own terminal. A blocked participant can leave a
+partial result.
 
 ## From Antigravity
 
-`comitia setup` installs the `discuss` skill for Antigravity CLI (`agy`) in
-`.agents/skills`. Under `approval: strict`, it adds a hook in
-`~/.gemini/config/hooks.json`, the hooks file Antigravity reads as it starts (a
-project's `.agents/hooks.json` loads only once a session is under way, too late
-for its first command). The hook makes Antigravity always ask you before every
-`comitia run`, `dismiss`, `post` and `resume`, in any mode
-and whatever you answered "always allow" to before, and it stops a wrapped one.
-Before counting on that prompt, comitia checks that the hook is there and on,
-for each tool Antigravity runs a shell command with, and that nothing else
-names a hook `comitia`. An Antigravity started with
-`--dangerously-skip-permissions` (which runs every command unasked, past the
-hook's question) or with `--settings` is refused.
+`comitia setup --host antigravity` targets the Antigravity CLI (`agy`).
+For `strict` it adds a hook to `~/.gemini/config/hooks.json` so the first
+command is covered when Antigravity starts. The hook requests approval for
+`run`, `dismiss`, `post` and `resume` and stops wrapped commands.
+Comitia checks that the hook is active for each shell tool and that no other
+hook uses its name. It refuses strict approval under `--dangerously-skip-permissions`
+or `--settings`.
 
-## From legacy Cursor
+## From Cursor
 
-`comitia setup` installs the `discuss` skill for Cursor CLI in
-`.agents/skills`. Under `approval: strict`, it adds a hook in
-`~/.cursor/hooks.json`, which makes Cursor ask before every `comitia run`,
-`dismiss`, `post` and `resume` and stops a wrapped one. As
-for Cursor, the question goes down the approval path you set: you, or Cursor's
-auto-review. A Cursor started with `--force` or `--yolo`, or set to Run
-Everything (`approvalMode: unrestricted`), runs every command not refused
-outright, past the hook's question, and is refused; so is one whose settings
-(`~/.cursor/cli-config.json`, a project's `.cursor/cli.json`) allow `comitia`
-commands.
+`comitia setup --host cursor` targets Cursor CLI. For `strict` it adds a hook
+in `~/.cursor/hooks.json` to request approval for `run`, `dismiss`, `post`
+and `resume` and stop wrapped commands. Cursor can route that prompt to you or
+its automatic reviewer. Comitia refuses strict approval with `--force`,
+`--yolo`, Run Everything (`approvalMode: unrestricted`), or matching allow
+rules in `~/.cursor/cli-config.json` or the project’s `.cursor/cli.json`.
 
 ## From Grok Build
 
-`comitia setup --host grok` installs the discussion skill in `.grok/skills`.
-Grok Build can participate in recipes. For actions that require host approval,
-use a terminal or approve them from a Comitia page started in your own terminal.
+`comitia setup --host grok` installs `.grok/skills/discuss/SKILL.md` and keeps
+a differing copy. Grok Build can participate in recipes. For `host` or `strict`
+approval, run the checked command or start the browser in your own terminal.
