@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +15,8 @@ from comitia import contract, control, engine, plan, recipe, records, runner, st
 from comitia.settings import Approval, effective_approval, load_settings
 
 Approve = Callable[[Approval], str]
+
+_PREVIEW_KEY = secrets.token_bytes(32)
 
 
 def load(root: Path, ref: str) -> contract.Recipe:
@@ -110,8 +114,20 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     return p
 
 
+def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) -> dict[str, Any]:
+    """Quota preflight and approval must use the same remaining schedule."""
+    calls: dict[str, Any] = ledger.data["calls"]
+    if uncertain != "skip":
+        return calls
+    return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}
+
+
 def resume_versions(
-    run: store.RunFolder, preflight: plan.Preflight, *, hide_roles: bool = False
+    run: store.RunFolder,
+    preflight: plan.Preflight,
+    *,
+    hide_roles: bool = False,
+    uncertain: str | None = None,
 ) -> tuple[dict[str, str | None], list[str]]:
     p, inputs = records.verify(run)
     required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
@@ -121,7 +137,7 @@ def resume_versions(
         preflight=preflight,
         approved=required,
         resuming=True,
-        calls=records.Ledger(run).data["calls"] if p.capacity_seats else None,
+        calls=_project_calls(p, records.Ledger(run), uncertain) if p.capacity_seats else None,
     )
     if checked.refusals:
         raise plan.PlanError(" ".join(checked.refusals))
@@ -143,14 +159,10 @@ def _resume_work(
 ) -> dict[str, Any]:
     """Use the same schedule for a dry run and a locked interactive approval."""
     assert p.spec
-    calls = ledger.data["calls"]
+    calls = _project_calls(p, ledger, uncertain)
     kept, todo, missing = [], [], []
     budget = 0
     lost = ledger.uncertain(p)
-    if uncertain == "skip":
-        # Project the choice before scheduling. Skipping the chair, for example,
-        # prevents that call from dispatching any later replies.
-        calls = {**calls, **{key: dict(calls[key], skip=True) for key in lost}}
     source_rows = None
     if p.source is not None:
         parent = records.Ledger(store.find_run(run.root, p.source))
@@ -173,13 +185,28 @@ def _resume_work(
         if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
             choices.append("retry")
         choices.append("skip")
+    if p.format == "delphi":
+        # Even the number of placeholder rows reveals private participation.
+        # Bind approval to these exact calls, without returning a guessable
+        # digest of anonymous estimates. A restart requires a fresh preview.
+        snapshot = records.digest([run.id, p.plan_id, ledger.data["calls"], uncertain])
+        return dict(
+            run=run.id,
+            revision=hmac.digest(_PREVIEW_KEY, snapshot.encode(), "sha256").hex(),
+            anonymous=True,
+            kept=[],
+            todo=[],
+            missing=[],
+            max_sessions=p.max_sessions,
+            uncertain=choices,
+        )
     return dict(
         run=run.id, kept=kept, todo=todo, missing=missing, max_sessions=budget, uncertain=choices
     )
 
 
 def preview_resume(
-    run: store.RunFolder, *, preflight: plan.Preflight | None = None
+    run: store.RunFolder, *, preflight: plan.Preflight | None = None, uncertain: str | None = None
 ) -> dict[str, Any]:
     """Read the ledger and repeat preflight without approval, dispatch or recovery."""
     p, _ = records.verify(run)
@@ -189,11 +216,17 @@ def preview_resume(
         raise plan.PlanError("Run cannot resume")
     ledger = records.Ledger(run)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
-    work = _resume_work(run, p, ledger, hidden=hidden)
+    work = _resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain)
+    if uncertain is not None and uncertain not in work["uncertain"]:
+        raise plan.PlanError("Use --check alone to see the available recovery choices.")
     changes: list[str] = []
     refusals: list[str] = []
     try:
-        if hidden and p.format != "delphi":
+        if uncertain is not None:
+            _, changes = resume_versions(
+                run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
+            )
+        elif hidden and p.format != "delphi":
             _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
         else:
             _, changes = resume_versions(run, preflight or api.preflight)
@@ -264,7 +297,9 @@ def resume(
             load_settings(run.root).approval, records.saved_approval(run, p)
         )
         private = pending is not None or state == "waiting" or p.format == "delphi"
-        versions, changes = resume_versions(run, preflight or api.preflight, hide_roles=hide_roles)
+        versions, changes = resume_versions(
+            run, preflight or api.preflight, hide_roles=hide_roles, uncertain=uncertain
+        )
         if show_changes is not None:
             show_changes(changes)
         elif changes:

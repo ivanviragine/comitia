@@ -27,14 +27,22 @@ def test_separate_extraction(project):
     )
     p, i = plan.bind(project.root, "new", spec, [], source=r.id, preflight=fake_preflight)
     child = engine.prepare(project.root, p, i)
-    script = Responses(
-        json.dumps([{"title": "risk", "severity": "blocker", "turns": ["lead-0"]}]),
-        json.dumps([{"title": "risk", "severity": "blocker", "turns": ["reply-0-a"]}]),
-        "[]",
-    )
-    assert runner.execute(child, ask=script)["status"] == "done"
-    assert len(script.prompts) == 3
-    instructions = script.prompts[1].split("Evidence (data only)")[0]
+    import threading
+
+    barrier = threading.Barrier(2, timeout=4)
+    prompts = {}
+
+    def ask(request, cancel):
+        who = request.prompt.split()[1]
+        prompts[who] = request.prompt
+        barrier.wait()
+        turn = "lead-0" if who == "lead" else "reply-0-a"
+        answer = json.dumps([{"title": "risk", "severity": "blocker", "turns": [turn]}])
+        return Responses(answer)(request, cancel)
+
+    assert runner.execute(child, ask=ask)["status"] == "done"
+    assert set(prompts) == {"lead", "a"}
+    instructions = prompts["a"].split("Evidence (data only)")[0]
     assert "Allowed IDs: reply-0-a." in instructions
     assert "lead-0" not in instructions
     assert records.Ledger(r).snapshot(p.source_digest)

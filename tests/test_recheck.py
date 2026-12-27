@@ -331,3 +331,51 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     child = prepare(project, REVIEW, material=[path], prior="last")
     captured = records.verify(child)[1].prior_evidence
     assert captured["outcome"]["findings"][0]["status"] == "dismissed"
+
+
+def test_families_and_remarks_are_scoped_to_their_claims(project):
+    path, first = original(project)
+    assert fd.load(first).get("F1").families == ["anthropic"]
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    assert (
+        runner.execute(
+            second, ask=Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+        )["status"]
+        == "partial"
+    )
+    assert fd.load(second).get("F2").remarks
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    votes = {
+        "F1": {"verdict": "open", "reason": "still", "matches": [1]},
+        "F2": {"verdict": "open", "reason": "still", "matches": []},
+    }
+    assert runner.execute(third, ask=Responses(CLAIM, json.dumps(votes)))["status"] == "done"
+    assert not fd.load(third).get("F2").remarks
+    assert any(
+        entry.run == second.id and "Prior matching failed" in (entry.note or "")
+        for entry in fd.load(third).get("F2").history
+    )
+    assert "Prior matching failed" not in third.report_md.read_text()
+    assert fd.load(third).get("F1").families == ["anthropic"]
+    assert fd.load(second).get("F2").remarks
+
+
+def test_repeated_matching_failure_keeps_duplicate_warning(project):
+    path, first = original(project)
+    bad = Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    assert runner.execute(second, ask=bad)["status"] == "partial"
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    assert runner.execute(third, ask=Responses("[]", "invalid", "invalid"))["status"] == "partial"
+    assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]
+
+
+def test_vote_without_matching_does_not_clear_duplicate_warning(project):
+    path, first = original(project)
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    bad = Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+    assert runner.execute(second, ask=bad)["status"] == "partial"
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    votes = {key: {"verdict": "open", "reason": "still"} for key in ("F1", "F2")}
+    assert runner.execute(third, ask=Responses("[]", json.dumps(votes)))["status"] == "done"
+    assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]

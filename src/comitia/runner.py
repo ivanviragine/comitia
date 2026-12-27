@@ -126,6 +126,8 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
                 f"Unknown outcome for {names}. {available} of {len(uncertain)} can retry "
                 "within budget. Retrying could duplicate work. Exhausted calls stay missing."
             )
+            if plan.format == "delphi":
+                recovery = "Private estimates have unknown outcomes. Retrying could duplicate work."
             if available:
                 actions.append("retry_uncertain")
             actions.append("skip_uncertain")
@@ -611,15 +613,20 @@ class Runner:
         self.failures.append(key)
         return None
 
-    def batch(
-        self, tasks: Mapping[str, Callable[[], Any]], *, dispatch: bool = False
-    ) -> Iterator[tuple[str, Any]]:
+    def batch(self, tasks: Mapping[str, Callable[[], Any]]) -> Iterator[tuple[str, Any]]:
         """Commit agent calls as they finish and publish results in recipe order."""
 
+        metered = {self.plan.seat(who).tool: threading.Lock() for who in self.plan.capacity_seats}
+
         def parallel(who: str) -> bool:
-            return (dispatch or self.plan.format == "independent") and self.plan.seat(
-                who
-            ).tool != "human"
+            # A human request is a barrier. Never run a later wave past it.
+            return self.plan.seat(who).tool != "human"
+
+        def perform(who: str) -> Any:
+            # Serialize only samples that can share a quota-managed tool.
+            lock = metered.get(self.plan.seat(who).tool)
+            with lock if lock is not None else contextlib.nullcontext():
+                return tasks[who]()
 
         for concurrent, group in groupby(tasks, parallel):
             members = list(group)
@@ -629,7 +636,7 @@ class Runner:
                 continue
             # Finish the entire wave before applying results or prompting a human.
             with ThreadPoolExecutor(max_workers=len(members)) as pool:
-                jobs = {who: pool.submit(tasks[who]) for who in members}
+                jobs = {who: pool.submit(perform, who) for who in members}
             error: Exception | None = None
             for who, job in jobs.items():
                 try:
@@ -794,7 +801,7 @@ class Runner:
                 )
                 for who in targets
             }
-            for who, answer in self.batch(tasks, dispatch=True):
+            for who, answer in self.batch(tasks):
                 reply_key = f"reply-{number}-{who}"
                 if answer is not None:
                     self.rows.append(

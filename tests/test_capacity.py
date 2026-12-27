@@ -204,3 +204,55 @@ def test_missing_alternative_quota_is_explained(project, quota):
     )
     assert p.refusals
     assert "first · codex · gpt-6 · No verified model mapping" in plan.render(p)
+
+
+def test_skip_releases_quota_before_browser_approval(project, quota):
+    text = """participants:
+  analyst: {tool: grok, model: grok-4.7,
+            capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}
+exchange: {type: independent}
+outputs: {views: {type: responses, source: participants}}
+"""
+    p, inputs = check(project, text)
+    run = engine.prepare(project.root, p, inputs)
+    ledger = records.Ledger(run)
+    ledger.begin("response-analyst", "analyst", "response", 2)
+    run.update_state(status="stopped")
+    quota["grok"] = 0
+    page = web.Service(project.root, can_approve=True, preflight=enforced, spawn=lambda _: None)
+    ref = str(run.id)
+    with pytest.raises(web.ApiError, match="quota"):
+        page.resumption(ref, "retry")
+    from comitia import service
+
+    preview = page.resumption(ref, "skip")
+    dry = service.preview_resume(run, preflight=enforced, uncertain="skip")
+    assert not dry["refusals"] and dry["max_sessions"] == 0
+    work = preview["resume_work"]
+    assert work["max_sessions"] == 0 and work["missing"] == ["response-analyst"]
+    assert not records.Ledger(run).data["calls"]["response-analyst"].get("skip")
+    page.resume(ref, {"uncertain": "skip", "resume_work": work})
+    assert records.Ledger(run).data["calls"]["response-analyst"]["skip"]
+
+
+def test_shared_samples_do_not_serialize_other_providers(project, quota):
+    import threading
+
+    p, inputs = check(project)
+    run = engine.prepare(project.root, p, inputs)
+    worker = runner.Runner(run, Responses(), threading.Event())
+    available = threading.Barrier(2, timeout=5)
+    sample = threading.Lock()
+    seen = []
+
+    def shared():
+        assert sample.acquire(blocking=False)
+        try:
+            if not seen:
+                available.wait()
+            seen.append(True)
+        finally:
+            sample.release()
+
+    answers = dict(worker.batch({"first": shared, "second": shared, "third": available.wait}))
+    assert list(answers) == ["first", "second", "third"] and len(seen) == 2

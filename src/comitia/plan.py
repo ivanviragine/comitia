@@ -770,6 +770,7 @@ def recheck(
         approved_plan=plan,
         approved_inputs=inputs,
         previous_calls=calls,
+        captured_only=resuming and bool(plan.seats) and all(s.tool == "human" for s in plan.seats),
     )
     errors = list(fresh.refusals)
     current = effective_approval(plan.approval, approved)
@@ -887,6 +888,7 @@ def bind(
     approved_plan: Plan | None = None,
     approved_inputs: Inputs | None = None,
     previous_calls: dict[str, Any] | None = None,
+    captured_only: bool = False,
 ) -> tuple[Plan, Inputs]:
     """Resolve a v2 recipe without contacting a model."""
     # Rechecks and the run store use the canonical project, even through aliases.
@@ -1025,19 +1027,28 @@ def bind(
         approval = effective_approval(load_settings(root).approval, spec.approval)
     except (ValueError, SettingsError) as exc:
         raise PlanError(str(exc)) from exc
-    items, texts = _read_material(root, material) if material else ([], {})
+    if captured_only:
+        # A human-only resume has no live workspace consumer. The run's plan,
+        # inputs and material copies were verified before this recheck.
+        assert approved_plan is not None and approved_inputs is not None
+        items, texts = approved_plan.material, approved_inputs.material
+        revisions = (
+            [approved_plan.destination] if approved_plan.destination else approved_plan.pr_revisions
+        )
+    else:
+        items, texts = _read_material(root, material) if material else ([], {})
+        revisions = []
+        for item in items:
+            origin = diffs.source(root, item.path)
+            if origin and "pr" in origin:
+                try:
+                    revisions.append(
+                        diffs.captured_revision(root, item.path, origin, texts[item.copy_name])
+                    )
+                except diffs.DiffError as exc:
+                    raise PlanError(str(exc)) from exc
     if spec.exchange.type == "critique" and source is None and len(items) != 1:
         raise PlanError("Critique requires one initial artifact")
-    revisions = []
-    for item in items:
-        origin = diffs.source(root, item.path)
-        if origin and "pr" in origin:
-            try:
-                revisions.append(
-                    diffs.captured_revision(root, item.path, origin, texts[item.copy_name])
-                )
-            except diffs.DiffError as exc:
-                raise PlanError(str(exc)) from exc
     inputs = Inputs(material=texts, source_findings=regroup)
     if prior is not None:
         from comitia.revisions import load_prior_evidence, resolve_prior
@@ -1052,6 +1063,7 @@ def bind(
             items,
             revisions,
             captured=approved_inputs.prior_evidence if approved_inputs else None,
+            captured_only=captured_only,
         )
     required = READ_ONLY.union(spec.require_blocked)
     if parent is not None:
@@ -1084,7 +1096,11 @@ def bind(
             is_synthesizer = who == contract.SYNTHESIZER_ID
             label = "synthesizer" if is_synthesizer else "participant"
             if role.instructions:
-                inputs.instructions[who] = _instructions(root, role.instructions)
+                if captured_only:
+                    assert approved_inputs is not None
+                    inputs.instructions[who] = approved_inputs.instructions[who]
+                else:
+                    inputs.instructions[who] = _instructions(root, role.instructions)
             if role.tool is None:
                 groups.append(
                     [

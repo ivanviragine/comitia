@@ -80,7 +80,11 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
     ("GET", re.compile(r"/api/runs/(\d+)/material"), lambda s, a, p: s.material(a[0])),
     ("GET", re.compile(r"/api/runs/(\d+)/turns/([^/]+)"), lambda s, a, p: s.turn(a[0], a[1])),
     ("POST", re.compile(r"/api/runs/(\d+)/stop"), lambda s, a, p: s.stop(a[0])),
-    ("GET", re.compile(r"/api/runs/(\d+)/resume"), lambda s, a, p: s.resumption(a[0])),
+    (
+        "GET",
+        re.compile(r"/api/runs/(\d+)/resume"),
+        lambda s, a, p: s.resumption(a[0], _query(p, "uncertain")),
+    ),
     ("GET", re.compile(r"/api/compare/(\d+)/(\d+)"), lambda s, a, p: s.compare(a[0], a[1])),
     ("POST", re.compile(r"/api/runs/(\d+)/resume"), lambda s, a, p: s.resume(a[0], p)),
     ("POST", re.compile(r"/api/runs/(\d+)/post/preview"), lambda s, a, p: s.post_preview(a[0], p)),

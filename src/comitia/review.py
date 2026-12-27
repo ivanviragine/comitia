@@ -144,6 +144,7 @@ def collect(work: Runner) -> None:
                 fd.TurnRef(run=work.plan.source or work.run.id, turn=k, participant=who)
                 for k in item["turns"]
             ] + [fd.TurnRef(run=work.run.id, turn=key, participant=who)]
+            family = work.plan.seat(who).family
             finding = fd.Finding(
                 id=f"F{sequence + 1}",
                 title=item["title"],
@@ -152,6 +153,7 @@ def collect(work: Runner) -> None:
                 quotes=[item["quote"]] if item["quote"] else [],
                 first_run=work.run.id,
                 raised_by=[who],
+                families=[family] if family else [],
                 turns=refs,
                 history=[fd.HistoryEntry(run=work.run.id, status="open", note="raised")],
             )
@@ -168,6 +170,8 @@ def collect(work: Runner) -> None:
             )
             if earlier:
                 earlier.turns.extend(refs)
+                if earlier.status != "dismissed" and family and family not in earlier.families:
+                    earlier.families.append(family)
                 if earlier.status == "dismissed":
                     earlier.objections.append(
                         fd.Objection(
@@ -188,12 +192,22 @@ def collect(work: Runner) -> None:
             else:
                 if blind and permitted and f"judge-{who}" in work.failures:
                     finding.remarks.append(
-                        "Prior matching failed. Check for a repeat of an earlier or dismissed "
+                        f"Prior matching failed in run {work.run.id}. "
+                        "Check for a repeat of an earlier or dismissed "
                         "finding before acting on this claim."
                     )
                 sequence += 1
                 outcome.findings.append(finding)
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
+    saved: dict[str, Any] = {}
+    if work.data.get("sealed"):
+        # A paused synthesis must see precisely the claims it approved, even
+        # when a newer build knows how to add more attribution metadata.
+        saved = {
+            row["id"]: row["value"]
+            for row in work.ledger.snapshot()["records"]
+            if row["kind"] == "claims"
+        }
     for finding in outcome.findings:
         audience = list(finding.raised_by)
         if not interactive_private(work):
@@ -203,7 +217,7 @@ def collect(work: Runner) -> None:
                 finding.id,
                 finding.raised_by[0],
                 "claims",
-                finding.model_dump(mode="json"),
+                saved.get(finding.id, finding.model_dump(mode="json")),
                 audience=audience,
             )
         )

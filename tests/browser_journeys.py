@@ -919,3 +919,31 @@ def test_build_and_check_panel(browser_page, project):
     page.get_by_text("Approve decision", exact=True).click()
     expect(page.locator(".outcome .prose")).to_have_text("Stay internal")
     expect(page.locator(".exchange")).to_contain_text("Separate summary")
+
+
+def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
+    from test_runner import prepare
+
+    page, _service, ask = browser_page
+    run = prepare(project)
+    run.update_state(status="stopped")
+    ask.scripts["reader"] = Responses("resumed")
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    seen = []
+
+    def decline(dialog):
+        seen.append(dialog.message)
+        dialog.dismiss()
+
+    page.once("dialog", decline)
+    resume = page.get_by_text("Approve and resume", exact=True)
+    resume.click()
+    expect(resume).to_be_enabled()
+    assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
+    assert run.read_state()["status"] == "stopped"
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(
+        lambda r: r.url.endswith("/resume") and r.request.method == "POST"
+    ) as saved:
+        resume.click()
+    assert saved.value.ok and run.read_state()["status"] == "done"

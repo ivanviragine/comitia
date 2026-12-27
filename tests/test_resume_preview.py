@@ -20,6 +20,11 @@ def test_check_keeps_turns_and_counts_attempts_without_mutating(project):
         return {p: p.read_bytes() for p in run.path.rglob("*") if p.is_file()}
 
     before = snapshot()
+    skipped = CliRunner().invoke(
+        commands.app, ["resume", str(run.id), "--check", "--uncertain", "skip", "--json"]
+    )
+    assert skipped.exit_code == 0 and json.loads(skipped.output)["max_sessions"] == 0
+    assert before == snapshot()
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
@@ -66,6 +71,12 @@ def test_anonymous_preview(project):
     run.update_state(status="stopped")
     out = service.preview_resume(run, preflight=enforced)
     assert out["max_sessions"] == 6 and "secret" not in json.dumps(out)
+    from comitia import web
+
+    page = web.Service(project.root, can_approve=True, preflight=enforced)
+    work = page.resumption(str(run.id))["resume_work"]
+    assert work["anonymous"] and work["max_sessions"] == 6
+    assert not (work["kept"] or work["todo"] or work["missing"])
 
 
 def test_anonymous_preview_redacts_preflight_refusal(project, monkeypatch):
@@ -259,3 +270,81 @@ def test_terminal_skip_prunes_unreachable_chair_dispatches(project, monkeypatch)
     assert "Missing   lead-0" in result.output
     assert "May run   nothing" in result.output and "at most 0 more" in result.output
     assert "reply-0" not in result.output
+
+
+def test_human_only_recovery_reads_verified_copies(project):
+    import pytest
+
+    from comitia import plan
+
+    spec = DIRECT.replace(
+        "  reader: {tool: claude}",
+        "  reader: {human: true}\n  peer: {human: true, instructions: private.md}",
+    )
+    instructions = project.write("private.md", "Check the approved copy")
+    path = project.root / "PRD.md"
+    run = prepare(project, spec, material=[path])
+    assert runner.execute(run)["status"] == "waiting"
+
+    def reply():
+        req = runner.report(run)["pending"]
+        service.resume(
+            run, lambda _: "terminal", role=req["role"], request_id=req["id"], reply="fixture"
+        )
+
+    reply()
+    assert runner.execute(run)["status"] == "waiting"
+    path.unlink()
+    instructions.unlink()
+    assert not service.preview_resume(run)["refusals"]
+    reply()
+    service.revalidate(run)
+    assert runner.execute(run)["status"] == "done"
+    item = records.verify_plan(run).material[0]
+    (run.material / item.copy_name).write_text("changed copy")
+    with pytest.raises(plan.PlanError, match="Captured material changed"):
+        records.verify(run)
+
+
+def test_browser_recovers_queued_wait_without_private_schedule(project):
+    from conftest import fake_preflight
+
+    from comitia import web
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run)["status"] == "waiting"
+    ledger = records.Ledger(run)
+    ledger.data["pending"]["reply"] = "accepted"
+    ledger.save()
+    page = web.Service(
+        project.root, can_approve=True, preflight=fake_preflight, spawn=runner.execute
+    )
+    for status in ("failed", "waiting"):
+        run.update_state(status=status)
+        preview = page.resumption(str(run.id))
+        assert preview["turn_state"] == "queued" and "resume_work" not in preview
+    page.resume(str(run.id), {})
+    assert run.read_state()["status"] == "done"
+
+
+def test_anonymous_approval_expires_when_another_estimate_is_interrupted(project):
+    import pytest
+
+    from comitia import web
+
+    run = build(project, DELPHI)
+    run.update_state(status="stopped")
+    ledger = records.Ledger(run)
+    ledger.begin("estimate-1-secret", "secret", "estimate", 1)
+    page = web.Service(project.root, can_approve=True, preflight=enforced, spawn=lambda _: None)
+    ref = str(run.id)
+    before = page.resumption(ref, "skip")["resume_work"]
+    ledger.finish("estimate-1-secret", error="interrupted", skip=True)
+    ledger.begin("estimate-1-second", "second", "estimate", 1)
+    after = page.resumption(ref, "skip")["resume_work"]
+    assert before != after and dict(before, revision=after["revision"]) == after
+    with pytest.raises(web.ApiError, match="Remaining work changed"):
+        page.resume(ref, {"resume_work": before, "uncertain": "skip"})
+    assert records.Ledger(run).data["calls"]["estimate-1-second"]["state"] == "started"
+    page.resume(ref, {"resume_work": after, "uncertain": "skip"})
+    assert records.Ledger(run).data["calls"]["estimate-1-second"]["skip"]

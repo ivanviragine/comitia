@@ -481,7 +481,10 @@ def test_version_preview_required_before_resuming(project):
         page.resume(ref, {})
     changes = page.resumption(ref)["version_changes"]
     assert changes and "1.0.2" in changes[0]
-    page.resume(ref, {"version_changes": changes})
+    work = page.resumption(ref)["resume_work"]
+    with pytest.raises(web.ApiError, match="Remaining work changed"):
+        page.resume(ref, {"version_changes": changes, "resume_work": dict(work, max_sessions=10)})
+    page.resume(ref, {"version_changes": changes, "resume_work": work})
     assert run.read_state()["approved_versions"] == {"reader": "1.0.2"}
 
 

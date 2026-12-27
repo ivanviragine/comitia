@@ -142,14 +142,27 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
           await reload(true);
         } else if (payload !== null && current()) {
           if (path === "/resume") {
-            const preview = await api("GET", base + path);
+            const choice = payload.uncertain ? "?uncertain=" + encodeURIComponent(payload.uncertain) : "";
+            const preview = await api("GET", base + path + choice);
             if (!current()) return;
             if (preview.pending?.id !== data.pending?.id || preview.pending?.role !== data.pending?.role || preview.turn_state !== data.turn_state) {
               await reload();
               return;
             }
             const changes = preview.version_changes;
-            if (changes.length && !confirm(changes.join("\n") + "\nApprove these versions and resume?")) return;
+            const work = preview.resume_work;
+            const summary = [...changes];
+            if (work) {
+              const list = items => items.join(", ") || "none";
+              if (work.anonymous) {
+                summary.push("Delphi progress stays private. Original session limit: " + work.max_sessions + ".");
+              } else summary.push("Keeps: " + list(work.kept), "May run: " + list(work.todo),
+                "Missing: " + list(work.missing), "At most " + work.max_sessions + " more provider sessions.");
+              if (payload.uncertain === "retry") summary.push("Retrying may duplicate earlier work.");
+              if (payload.uncertain === "skip") summary.push("Skipped calls will stay missing.");
+              payload.resume_work = work;
+            }
+            if (summary.length && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
             payload.version_changes = changes;
           }
           if (current()) await mutate(path, payload, draft.accepted);

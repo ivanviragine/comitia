@@ -549,7 +549,7 @@ class Service:
                 )
         return {"runs": sides, "related": related, "rows": rows}
 
-    def resumption(self, reference: str) -> dict[str, Any]:
+    def resumption(self, reference: str, uncertain: str | None = None) -> dict[str, Any]:
         data = self.run(reference)
         folder = self._run(str(data["run"]))
         before = (data["turn_state"], (data["pending"] or {}).get("id"))
@@ -558,8 +558,19 @@ class Service:
         private = before[0] != "owner" or data["format"] == "delphi"
         try:
             _, data["version_changes"] = service.resume_versions(
-                folder, self._preflight, hide_roles=private
+                folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
+            if before[0] == "owner" and data["status"] in {"interrupted", "stopped", "failed"}:
+                work = service._resume_work(
+                    folder,
+                    records.verify_plan(folder),
+                    records.Ledger(folder),
+                    hidden=private,
+                    uncertain=uncertain,
+                )
+                if uncertain is not None and uncertain not in work["uncertain"]:
+                    raise ApiError(409, "Recovery choices changed. Refresh the run.")
+                data["resume_work"] = work
         except (
             planning.PlanError,
             store.StoreError,
@@ -592,6 +603,10 @@ class Service:
             if changes != payload.get("version_changes", []):
                 raise ApiError(409, "Tool versions changed. Review them before approval.")
 
+        def confirm_work(work: dict[str, Any]) -> None:
+            if before[0] == "owner" and work != payload.get("resume_work"):
+                raise ApiError(409, "Remaining work changed. Review the run before resuming.")
+
         private = before[0] != "owner"
         try:
             approved = records.verify_plan(folder)
@@ -610,6 +625,7 @@ class Service:
                 uncertain=payload.get("uncertain"),
                 preflight=self._preflight,
                 show_changes=confirm_versions,
+                show_work=confirm_work,
                 hide_roles=private,
             )
         except (
