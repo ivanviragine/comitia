@@ -244,7 +244,18 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
             entry = json.loads(line.decode("utf-8")) if line.strip() else None
         except ValueError:
             continue
-        if isinstance(entry, dict) and "text" in entry and "at" in entry:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") == "dismiss_many":
+            batch = entry.get("entries")
+            if isinstance(batch, list) and all(
+                isinstance(item, dict)
+                and item.get("kind") == "dismiss"
+                and all(k in item for k in ("finding", "text", "at"))
+                for item in batch
+            ):
+                entries.extend(batch)
+        elif "text" in entry and "at" in entry:
             entries.append(entry)
     return entries
 
@@ -270,6 +281,9 @@ def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Fin
 
     with records.lease(run):
         current = load(run)
+        if not pairs or len({key.strip().upper() for key, _ in pairs}) != len(pairs):
+            raise FindingError("Choose one or more distinct findings.")
+        entries = []
         for finding_id, note in pairs:
             if not note.strip():
                 raise FindingError("A dismissal needs a note saying why.")
@@ -278,16 +292,13 @@ def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Fin
                 raise FindingError(
                     f"{finding.id} is {finding.status}; only an open finding is dismissed."
                 )
-        for finding_id, note in pairs:
-            _append(
-                run,
-                {
-                    "kind": "dismiss",
-                    "finding": current.get(finding_id).id,
-                    "text": note.strip(),
-                    "at": store.now(),
-                },
+            entries.append(
+                {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
             )
+        # One JSON line per approval. A torn append cannot apply a prefix of a batch.
+        _append(
+            run, entries[0] if len(entries) == 1 else {"kind": "dismiss_many", "entries": entries}
+        )
         updated = load(run)
         return [updated.get(finding_id) for finding_id, _ in pairs]
 

@@ -421,3 +421,19 @@ def test_dismiss_batch_revalidates_all_findings_under_one_lease(reviewed):
     with pytest.raises(findings.FindingError, match="dismissed"):
         findings.dismiss_many(folder, pairs)
     assert findings.load(folder).get("F1").status == "open"
+
+
+def test_dismiss_batch_is_a_single_recoverable_record(reviewed):
+    from comitia import findings
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    with pytest.raises(findings.FindingError, match="distinct"):
+        findings.dismiss_many(folder, [("F1", "one"), (" f1 ", "two")])
+    assert not folder.author.exists()
+    saved = findings.dismiss_many(folder, [("F1", "one"), ("F2", "two")])
+    assert [item.dismissal.note for item in saved] == ["one", "two"]
+    raw = folder.author.read_bytes()
+    assert len(raw.splitlines()) == 1
+    folder.author.write_bytes(raw[:-4])
+    assert [item.status for item in findings.load(folder).findings] == ["open", "open"]

@@ -285,12 +285,16 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
                 # An editor can also race the rollback. Keep moving the latest
                 # observed save back into place, without spinning indefinitely.
                 ours = (text.encode("utf-8"), mode)
-                for _ in range(3):
+                for retry in range(2):
                     if directory.contents(target.name) != ours:
                         break
                     saved = directory.swap(saved, target.name)
                     newer = directory.contents(saved)
                     if newer == ours:
+                        # Only the first rollback can displace our own draft.
+                        # Later swaps return an independent editor's revision.
+                        if retry:
+                            break
                         directory.remove(saved)
                         raise Conflict("Recipe changed. Reload or save a copy.")
                     ours, displaced = displaced, newer

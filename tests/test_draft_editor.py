@@ -286,3 +286,5 @@ def test_interleaved_writes_during_rollback(project, monkeypatch, updates):
             "# edit\n" + DIRECT,
         )
     assert original.read_bytes() == updates[-1]
+    backups = list(original.parent.glob(".notes.yml.*.saved"))
+    assert [file.read_bytes() for file in backups] == updates[:-1]
