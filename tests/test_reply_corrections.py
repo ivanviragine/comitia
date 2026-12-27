@@ -15,7 +15,7 @@ def test_malformed_chair_answers_are_correctable(project):
             run, lambda _: "user", role=request["role"], request_id=request["id"], reply=value
         )
 
-    for text in ["prose", "{}", '{"final":""}']:
+    for text in ["prose", "{}", '{"final":""}', r'{"final":"\ud800"}']:
         pending = runner.report(run)["pending"]
         submit(pending, text)
         assert runner.execute(run, ask=Responses())["status"] == "waiting"

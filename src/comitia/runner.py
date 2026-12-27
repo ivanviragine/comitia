@@ -495,7 +495,8 @@ class Runner:
                 try:
                     raw = text_answer(pending["reply"])
                     if parse_json:
-                        json.loads(raw)
+                        if not store.exportable(json.loads(raw)):
+                            raise ValueError("Invalid JSON text")
                         if phase in {"dispatch", "revise", "estimate"}:
                             parse_json(raw)
                 except ValueError as exc:

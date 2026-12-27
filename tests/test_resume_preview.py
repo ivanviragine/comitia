@@ -217,6 +217,7 @@ def test_terminal_displays_locked_work_before_approval(project, monkeypatch):
     for choice, remaining in [("retry", 1), ("skip", 0)]:
         result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--uncertain", choice])
         assert result.exit_code == cli.EXIT_NOT_APPROVED
+        assert "Approve resume?" in result.output
         shown = result.output.split("Approve resume?")[0]
         assert "Keeps     response-reader" in shown
         assert f"at most {remaining} more" in shown and "PRIVATE" not in shown
@@ -242,3 +243,19 @@ def test_interactive_resume_does_not_reveal_private_schedule(project, monkeypatc
     assert "private turn" in result.stderr
     assert "analyst" not in result.output and "PRIVATE" not in result.output
     assert json.loads(result.stdout)["error"]
+
+
+def test_terminal_skip_prunes_unreachable_chair_dispatches(project, monkeypatch):
+    from comitia import cli
+
+    run = prepare(project, PANEL)
+    ledger = records.Ledger(run)
+    ledger.begin("lead-0", "lead", "dispatch", 2)
+    run.update_state(status="stopped")
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_confirm", lambda _: False)
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--uncertain", "skip"])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    assert "Missing   lead-0" in result.output
+    assert "May run   nothing" in result.output and "at most 0 more" in result.output
+    assert "reply-0" not in result.output

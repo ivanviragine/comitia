@@ -147,6 +147,10 @@ def _resume_work(
     kept, todo, missing = [], [], []
     budget = 0
     lost = ledger.uncertain(p)
+    if uncertain == "skip":
+        # Project the choice before scheduling. Skipping the chair, for example,
+        # prevents that call from dispatching any later replies.
+        calls = {**calls, **{key: dict(calls[key], skip=True) for key in lost}}
     source_rows = None
     if p.source is not None:
         parent = records.Ledger(store.find_run(run.root, p.source))
@@ -158,11 +162,7 @@ def _resume_work(
         human = p.seat(who).tool == "human"
         if call.get("state") == "committed":
             kept.append(name)
-        elif (
-            (key in lost and uncertain == "skip")
-            or call.get("skip")
-            or (left <= 0 and not (human and call.get("state") == "started"))
-        ):
+        elif call.get("skip") or (left <= 0 and not (human and call.get("state") == "started")):
             missing.append(name)
         else:
             todo.append(name)
