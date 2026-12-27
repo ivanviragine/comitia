@@ -101,7 +101,11 @@ class Ledger:
     def save(self) -> None:
         # Serialize publication of human requests against the terminal's
         # final audience check and write. Never hold this over a provider call.
-        with locking.exclusive(self.run.path / ".handoff"):
+        gate = self.run.path / ".handoff"
+        if self.data["pending"] is not None or not gate.exists():
+            with locking.exclusive(gate):
+                store.write_json(self.path, self.data)
+        else:
             store.write_json(self.path, self.data)
         with self.path.open("rb") as f:
             os.fsync(f.fileno())

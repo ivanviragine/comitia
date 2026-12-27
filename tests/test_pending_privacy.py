@@ -417,7 +417,7 @@ def test_cli_output_holds_the_publication_lock(project, monkeypatch):
     from comitia import commands, locking, store
 
     run = prepare(project)
-    assert runner.execute(run, ask=Responses("accepted"))["status"] == "done"
+    run.update_state(status="stopped")
     previous = commands.typer.echo
     seen = []
 

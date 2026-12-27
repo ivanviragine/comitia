@@ -82,6 +82,10 @@ def report(run: store.RunFolder) -> dict[str, Any]:
         or (pending.get("id") if pending else None) != audience[1]
     ):
         raise store.StoreError("The active request changed. Refresh the run.")
+    if audience[0] in {"queued", "actionable"}:
+        data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
+        if data["status"] != "waiting":
+            data["reason"] = None
     return data
 
 
@@ -372,8 +376,8 @@ class Runner:
             before = None
             if who in self.plan.capacity_seats:
                 before = capacity.before_launch(seat, workspace.path, workflow)
-            else:
-                capacity.verify_launch(seat, workspace.path)
+            # Quota lookups can take time. Check the actual route after them.
+            capacity.verify_launch(seat, workspace.path)
             started = datetime.now(UTC)
             result = self.ask(request, cancel=self.cancel)
             finished = datetime.now(UTC)

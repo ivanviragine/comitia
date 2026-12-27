@@ -7,6 +7,7 @@ import shlex
 import signal
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -325,19 +326,25 @@ def resume(
 
 
 def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = False) -> None:
+    stamp = control.ledger_stamp(folder)
     audience = control.turn_state(folder)
     try:
         data = runner.report(folder)
-        if audience[0] != "owner":
-            # Keep the request, without disclosing activity from other seats.
-            data.update(roster=[], sessions=None, failures=[], diagnostics=[])
+        if audience[0] != "owner" and (data["goal"] is not None or data["outputs"]):
+            cli._fail("The active request changed. Refresh the run.", as_json=as_json)
         if progress:
             data["seats"] = control.progress(folder) if audience[0] == "owner" else []
         text = json.dumps(data, indent=2, ensure_ascii=False) if as_json else runner.render(data)
     except store.StoreError as exc:
         cli._fail(str(exc), as_json=as_json)
-    with locking.exclusive(folder.path / ".handoff"):
-        if control.turn_state(folder) != audience:
+    # Completed runs are immutable with respect to audience. Keep read-only
+    # archives readable and avoid tying ordinary ledger commits to stdout.
+    gate = folder.path / ".handoff"
+    mutable = data["status"] not in {"done", "partial"} and gate.exists()
+    with locking.exclusive(gate, wait=False) if mutable else nullcontext():
+        if control.turn_state(folder) != audience or (
+            audience[0] != "owner" and control.ledger_stamp(folder) != stamp
+        ):
             cli._fail("The active request changed. Refresh the run.", as_json=as_json)
         typer.echo(text)
 
