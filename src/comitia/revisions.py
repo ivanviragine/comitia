@@ -359,6 +359,8 @@ def recheck(
         # Preserve the approved prompt and retain the warning when the new
         # matching pass also failed. A status vote alone cannot resolve a duplicate.
         if f.id in validated and f.id not in unmatched:
+            for remark in f.remarks:
+                f.history.append(fd.HistoryEntry(run=f.first_run, status="open", note=remark))
             f.remarks.clear()
         if f.id in votes and f.id not in disputed:
             f.evidence = votes[f.id][0]

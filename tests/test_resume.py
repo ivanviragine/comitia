@@ -174,6 +174,7 @@ def test_recovery_hides_delphi_respondents(project):
     records.Ledger(folder).begin("estimate-1-secret", "secret", "estimate", 1)
     folder.update_state(status="running", pid=None)
     data = runner.report(folder)
+    assert not any(c.isdigit() for c in data["recovery"])
     assert "secret" not in data["recovery"] and "retry_uncertain" not in data["actions"]
 
 

@@ -106,6 +106,8 @@ def report(run: store.RunFolder) -> dict[str, Any]:
                 f"Unknown outcome for {names}. {available} of {len(uncertain)} can retry "
                 "within budget. Retrying could duplicate work. Exhausted calls stay missing."
             )
+            if plan.format == "delphi":
+                recovery = "Private estimates have unknown outcomes. Retrying could duplicate work."
             if available:
                 actions.append("retry_uncertain")
             actions.append("skip_uncertain")
@@ -592,14 +594,17 @@ class Runner:
     def batch(self, tasks: Mapping[str, Callable[[], Any]]) -> Iterator[tuple[str, Any]]:
         """Commit agent calls as they finish and publish results in recipe order."""
 
-        metered = {self.plan.seat(who).tool for who in tasks if who in self.plan.capacity_seats}
+        metered = {self.plan.seat(who).tool: threading.Lock() for who in self.plan.capacity_seats}
 
         def parallel(who: str) -> bool:
-            # Callers have already fixed the evidence shared by this wave.
             # A human request is a barrier. Never run a later wave past it.
-            # Do not overlap samples from the same provider account.
-            tool = self.plan.seat(who).tool
-            return tool != "human" and tool not in metered
+            return self.plan.seat(who).tool != "human"
+
+        def perform(who: str) -> Any:
+            # Serialize only samples that can share a quota-managed tool.
+            lock = metered.get(self.plan.seat(who).tool)
+            with lock if lock is not None else contextlib.nullcontext():
+                return tasks[who]()
 
         for concurrent, group in groupby(tasks, parallel):
             members = list(group)
@@ -609,7 +614,7 @@ class Runner:
                 continue
             # Finish the entire wave before applying results or prompting a human.
             with ThreadPoolExecutor(max_workers=len(members)) as pool:
-                jobs = {who: pool.submit(tasks[who]) for who in members}
+                jobs = {who: pool.submit(perform, who) for who in members}
             error: Exception | None = None
             for who, job in jobs.items():
                 try:

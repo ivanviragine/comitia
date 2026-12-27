@@ -192,7 +192,8 @@ def collect(work: Runner) -> None:
             else:
                 if blind and permitted and f"judge-{who}" in work.failures:
                     finding.remarks.append(
-                        "Prior matching failed. Check for a repeat of an earlier or dismissed "
+                        f"Prior matching failed in run {work.run.id}. "
+                        "Check for a repeat of an earlier or dismissed "
                         "finding before acting on this claim."
                     )
                 sequence += 1

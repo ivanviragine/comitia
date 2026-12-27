@@ -351,6 +351,10 @@ def test_families_and_remarks_are_scoped_to_their_claims(project):
     }
     assert runner.execute(third, ask=Responses(CLAIM, json.dumps(votes)))["status"] == "done"
     assert not fd.load(third).get("F2").remarks
+    assert any(
+        entry.run == second.id and "Prior matching failed" in (entry.note or "")
+        for entry in fd.load(third).get("F2").history
+    )
     assert "Prior matching failed" not in third.report_md.read_text()
     assert fd.load(third).get("F1").families == ["anthropic"]
     assert fd.load(second).get("F2").remarks

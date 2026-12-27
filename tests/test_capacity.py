@@ -233,3 +233,26 @@ outputs: {views: {type: responses, source: participants}}
     assert not records.Ledger(run).data["calls"]["response-analyst"].get("skip")
     page.resume(ref, {"uncertain": "skip", "resume_work": work})
     assert records.Ledger(run).data["calls"]["response-analyst"]["skip"]
+
+
+def test_shared_samples_do_not_serialize_other_providers(project, quota):
+    import threading
+
+    p, inputs = check(project)
+    run = engine.prepare(project.root, p, inputs)
+    worker = runner.Runner(run, Responses(), threading.Event())
+    available = threading.Barrier(2, timeout=5)
+    sample = threading.Lock()
+    seen = []
+
+    def shared():
+        assert sample.acquire(blocking=False)
+        try:
+            if not seen:
+                available.wait()
+            seen.append(True)
+        finally:
+            sample.release()
+
+    answers = dict(worker.batch({"first": shared, "second": shared, "third": available.wait}))
+    assert list(answers) == ["first", "second", "third"] and len(seen) == 2

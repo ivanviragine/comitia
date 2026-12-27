@@ -246,7 +246,10 @@ def resume(
         if background or any(
             arg is not None for arg in (role, request_id, reply, confirm_versions)
         ):
-            cli._fail("Use --check alone or with --json.", as_json=as_json)
+            cli._fail(
+                "Use --check alone or with --uncertain retry|skip and optional --json.",
+                as_json=as_json,
+            )
         try:
             data = service.preview_resume(folder, uncertain=uncertain)
         except plan.PlanError as exc:
