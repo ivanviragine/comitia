@@ -583,6 +583,9 @@ class Service:
         if before[0] == "restricted":
             raise ApiError(409, "No verified request. Refresh the run.")
 
+        if "reply" in payload and not isinstance(payload["reply"], str):
+            raise ApiError(400, "A human reply must be text.")
+
         def confirm_versions(changes: list[str]) -> None:
             if control.turn_state(folder) != before:
                 raise ApiError(409, "The active request changed. Refresh the run.")

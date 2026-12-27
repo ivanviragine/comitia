@@ -72,13 +72,33 @@ class PauseError(Exception):
 
 
 def report(run: store.RunFolder) -> dict[str, Any]:
+    # A worker may hand control to a different reader while a report is built.
+    # Discard the whole projection if its audience changes before publication.
+    audience = control.turn_state(run)
+    data = _report(run, audience[0])
+    pending = data["pending"]
+    if (
+        control.turn_state(run) != audience
+        or (pending.get("id") if pending else None) != audience[1]
+    ):
+        raise store.StoreError("The active request changed. Refresh the run.")
+    if audience[0] != "owner":
+        data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
+        if data["status"] != "waiting":
+            data["reason"] = None
+    return data
+
+
+def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
     plan, _ = records.verify(run)
     ledger = records.Ledger(run)
     assert plan.spec
     state = run.read_state()
     # The pending prompt is the complete projection for this human. A direct
     # result can contain other replies even before a synthesizer is called.
-    private_turn = ledger.data["pending"] is not None or state["status"] == "waiting"
+    private_turn = (
+        audience != "owner" or ledger.data["pending"] is not None or state["status"] == "waiting"
+    )
     if private_turn:
         ledger.data["outputs"] = {}
     else:
@@ -148,7 +168,7 @@ def report(run: store.RunFolder) -> dict[str, Any]:
         source=plan.source,
         source_digest=plan.source_digest,
         html=str(run.report_html),
-        pending=ledger.pending_request,
+        pending=ledger.pending_request if audience == "actionable" else None,
         termination=None if private_turn else ledger.data.get("termination"),
         failures=ledger.data.get("failures", []),
         diagnostics=(
@@ -256,7 +276,7 @@ def write(run: store.RunFolder) -> Row:
 
 
 def text_answer(text: str) -> str:
-    if not text.strip():
+    if not isinstance(text, str) or not text.strip():
         raise ValueError("empty response")
     return text
 
@@ -356,6 +376,8 @@ class Runner:
             before = None
             if who in self.plan.capacity_seats:
                 before = capacity.before_launch(seat, workspace.path, workflow)
+            # Quota lookups can take time. Check the actual route after them.
+            capacity.verify_launch(seat, workspace.path)
             started = datetime.now(UTC)
             result = self.ask(request, cancel=self.cancel)
             finished = datetime.now(UTC)
@@ -489,7 +511,7 @@ class Runner:
                 raise PauseError("Waiting for a human response")
             if human and (pending["key"] != key or pending["prompt"] != prompt):
                 raise planning.PlanError("Request no longer matches")
-            if human and call.get("state") != "started":
+            if human:
                 # Correct entry mistakes before starting an attempt. For authored
                 # sections, keep the approved budget for substantive validation.
                 try:
@@ -499,7 +521,7 @@ class Runner:
                             raise ValueError("Invalid JSON text")
                         if phase in {"dispatch", "revise", "estimate"}:
                             parse_json(raw)
-                except ValueError as exc:
+                except (ValueError, RecursionError) as exc:
                     pending.pop("reply")
                     pending.update(
                         id=secrets.token_hex(16),
@@ -544,7 +566,7 @@ class Runner:
                         del self.data["calls"][key]
                     self.ledger.save()
                 raise planning.PlanError(str(exc)) from exc
-            except (ValueError, api.AskError, api.WorkspaceError) as exc:
+            except (ValueError, RecursionError, api.AskError, api.WorkspaceError) as exc:
                 if isinstance(exc, SessionError):
                     code = exc.code
                 elif isinstance(exc, api.WorkspaceError):

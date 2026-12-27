@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from comitia import store
+from comitia import locking, store
 from comitia.plan import Inputs, Plan, PlanError, _hash
 from comitia.settings import Approval, effective_approval
 
@@ -99,7 +99,14 @@ class Ledger:
         return request if request and "reply" not in request else None
 
     def save(self) -> None:
-        store.write_json(self.path, self.data)
+        # Serialize publication of human requests against the terminal's
+        # final audience check and write. Never hold this over a provider call.
+        gate = self.run.path / ".handoff"
+        if self.data["pending"] is not None or not gate.exists():
+            with locking.exclusive(gate):
+                store.write_json(self.path, self.data)
+        else:
+            store.write_json(self.path, self.data)
         with self.path.open("rb") as f:
             os.fsync(f.fileno())
         parent = os.open(self.path.parent, os.O_RDONLY)
