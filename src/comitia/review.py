@@ -255,7 +255,7 @@ def restore(work: Runner) -> None:
 def carry_dismissals(work: Runner) -> None:
     """Respect late dismissals in the published findings, never in approved prompts."""
     captured = work.inputs.prior_evidence or work.inputs.source_findings
-    if not captured or not work.run.findings.is_file():
+    if not captured or "outcome" not in captured or not work.run.findings.is_file():
         return
     original = fd.Outcome.model_validate(captured["outcome"])
     parent = store.RunFolder(work.run.root, original.run)
