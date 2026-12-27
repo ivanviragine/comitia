@@ -46,3 +46,11 @@ def test_historical_browser_detail_reports_permanent_format_error(project):
         Service(project.root, can_approve=False).run(str(folder.id))
     assert exc.value.status == 410
     assert not (folder.path / "records.json").exists()
+
+
+def test_historical_annotation_reports_unsupported_format(project):
+    folder = store.create_run(project.root)
+    store.write_json(folder.plan, {"version": 1})
+    folder.update_state(status="done")
+    result = CliRunner().invoke(commands.app, ["note", "F1", "--text", "testing"])
+    assert result.exit_code != 0 and "Unsupported run format" in result.output

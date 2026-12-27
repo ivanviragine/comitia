@@ -904,6 +904,7 @@ def bind(
     regroup = None
     extract = source is not None and spec.kinds == {"findings"} and not spec.synthesizer
     if source is not None:
+        from comitia import control
         from comitia.records import Ledger, digest, verify
 
         if (
@@ -926,6 +927,8 @@ def bind(
             )
         folder = store.find_run(root, source)
         parent, _ = verify(folder)
+        if not control.finished(folder):
+            raise PlanError("Wait until the source run finishes to reuse it.")
         assert parent.spec
         ledger = Ledger(folder)
         snapshot = ledger.snapshot()

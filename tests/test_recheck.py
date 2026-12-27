@@ -323,4 +323,8 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     script = Responses("[]", '{"F1":{"verdict":"open","reason":"unchanged"}}')
     assert runner.execute(run, ask=script)["status"] == "done"
     assert "original note" in script.prompts[-1] and "added later" not in script.prompts[-1]
-    assert fd.load(run).get("F1").status == "open"
+    assert "later dismissal" not in script.prompts[-1]
+    assert fd.load(run).get("F1").status == "dismissed"
+    child = prepare(project, REVIEW, material=[path], prior="last")
+    captured = records.verify(child)[1].prior_evidence
+    assert captured["outcome"]["findings"][0]["status"] == "dismissed"

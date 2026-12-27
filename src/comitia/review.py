@@ -252,6 +252,36 @@ def restore(work: Runner) -> None:
     work.ledger.save()
 
 
+def carry_dismissals(work: Runner) -> None:
+    """Respect late dismissals in the published findings, never in approved prompts."""
+    captured = work.inputs.prior_evidence or work.inputs.source_findings
+    if not captured or not work.run.findings.is_file():
+        return
+    original = fd.Outcome.model_validate(captured["outcome"])
+    parent = store.find_run(work.run.root, original.run)
+    if not parent.author.is_file():
+        return
+    current = fd.load(parent)
+    published = fd.load(work.run)
+    linked = {(f.id, f.first_run) for f in original.findings if f.status == "open"}
+    dismissed = {
+        (f.id, f.first_run): f.dismissal for f in current.findings if f.status == "dismissed"
+    }
+    changed = False
+    for finding in published.findings:
+        key = finding.id, finding.first_run
+        decision = dismissed.get(key)
+        if key not in linked or finding.status != "open" or not decision:
+            continue
+        finding.status = "dismissed"
+        # Do not copy newly authored free text into another run.
+        finding.dismissal = fd.Dismissal(note=f"Dismissed in run {parent.id}", at=decision.at)
+        finding.history.append(fd.HistoryEntry(run=parent.id, status="dismissed"))
+        changed = True
+    if changed:
+        store.write_json(work.run.findings, published.model_dump(mode="json"))
+
+
 def interactive_private(work: Runner) -> bool:
     return work.plan.format != "independent" and work.plan.visibility == "private"
 

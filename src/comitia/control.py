@@ -193,16 +193,33 @@ def _list_state(root: Path, run_id: int, stamps: tuple[tuple[int, ...], ...]) ->
     return audience
 
 
+def _stamp(path: Path) -> tuple[int, ...]:
+    s = path.stat()
+    return s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns
+
+
+def ledger_stamp(folder: store.RunFolder) -> list[int] | None:
+    """Cache the identity of a finalized ledger. Moved or changed files need a fresh read."""
+    try:
+        return list(_stamp(folder.path / "records.json"))
+    except OSError:
+        return None
+
+
+def _list_stamps(folder: store.RunFolder) -> tuple[tuple[int, ...], ...]:
+    return _stamp(folder.state), _stamp(folder.path / "records.json")
+
+
 def _listed_audience(folder: store.RunFolder) -> str:
     try:
-        stamps = tuple(
-            (s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
-            for s in (folder.state.stat(), (folder.path / "records.json").stat())
-        )
+        stamps = _list_stamps(folder)
+        audience = _list_state(folder.root, folder.id, stamps)
+        if audience == "owner" and stamps != _list_stamps(folder):
+            # Do not serve an owner cache hit across a handoff.
+            return "restricted"
+        return audience
     except OSError:
         return turn_state(folder)[0]
-    try:
-        return _list_state(folder.root, folder.id, stamps)
     except store.StoreError:
         return "restricted"
 
@@ -210,13 +227,14 @@ def _listed_audience(folder: store.RunFolder) -> str:
 def finished(folder: store.RunFolder) -> bool:
     """Only owners of finished runs may annotate or export findings."""
     return (
-        folder.read_state().get("status") in {"done", "partial"}
+        folder.read_state().get("status") in ("done", "partial")
         and turn_state(folder)[0] == "owner"
     )
 
 
 def list_runs(root: Path) -> list[dict[str, Any]]:
     rows = []
+    finished_ledgers = {}
     for run_id in store.run_ids(root):
         folder = store.RunFolder(root, run_id)
         if not folder.exists():
@@ -265,7 +283,16 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
                 row["counts"] = counts(fd.load(folder), plan.get("prior"))
             except (fd.FindingError, store.StoreError, ValueError):
                 row["counts"] = None
-        # Check the audience last, in case a turn arrived while reading the row.
+        if complete and state.get("finished_ledger"):
+            finished_ledgers[run_id] = state["finished_ledger"]
+        rows.append(row)
+    # Do this after reading the entire history. An earlier run may have changed
+    # audience while a later row's findings were being read.
+    for row in rows:
+        run_id = row["run"]
+        folder = store.RunFolder(root, run_id)
+        if run_id in finished_ledgers and finished_ledgers[run_id] == ledger_stamp(folder):
+            continue
         audience = _listed_audience(folder)
         if audience != "owner":
             if audience == "restricted":
@@ -278,7 +305,6 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
                 prior=None,
                 reusable=False,
             )
-        rows.append(row)
     return rows
 
 

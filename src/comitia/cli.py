@@ -225,11 +225,11 @@ def _targets(
 ) -> list[tuple[fd.Finding, str]]:
     """Each finding with its text, all checked before anything is written."""
     try:
+        records.verify(folder)
         if not control.finished(folder):
             _fail("Wait until the run finishes to annotate findings.", as_json=as_json)
-        records.verify(folder)
         outcome = fd.load(folder)
-    except (store.StoreError, fd.FindingError) as exc:
+    except (store.StoreError, fd.FindingError, records.HistoricalRunError) as exc:
         _fail(str(exc), as_json=as_json)
     found: list[tuple[fd.Finding, str]] = []
     unknown: list[str] = []

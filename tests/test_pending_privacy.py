@@ -315,3 +315,57 @@ def test_cli_history_and_annotations_respect_pending_and_queued_turns(project):
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert "PRIVATE GOAL" in terminal.invoke(commands.app, ["runs"]).output
     assert terminal.invoke(commands.app, ["note", "F1", "--text", "done"]).exit_code == 0
+
+
+def test_history_drops_owner_cache_hit_during_handoff(project, monkeypatch):
+    from comitia import control, records
+
+    run = prepare(project, goal="PRIVATE")
+    assert control.list_runs(project.root)[0]["goal"] == "PRIVATE"
+    cached = control._list_state
+
+    def handoff(root, run_id, stamps):
+        ledger = records.Ledger(run)
+        ledger.data["pending"] = dict(
+            id="q", role="lead", prompt="hello", key="k", phase="reply", expires=1
+        )
+        ledger.save()
+        return cached(root, run_id, stamps)
+
+    monkeypatch.setattr(control, "_list_state", handoff)
+    assert "PRIVATE" not in json.dumps(control.list_runs(project.root))
+
+
+def test_cannot_reuse_sealed_exchange_while_synthesis_is_private(project):
+    from test_reuse import MINUTES
+    from test_synthesis import BUNDLE
+
+    from comitia import plan
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
+    with pytest.raises(plan.PlanError, match="source run finishes"):
+        prepare(project, MINUTES, goal=None, source=run.id)
+
+
+def test_history_skips_unchanged_final_ledgers_but_rechecks_replacements(project, monkeypatch):
+    from comitia import control, records, store
+
+    run = prepare(project, goal="PRIVATE")
+    assert runner.execute(run, ask=Responses("done"))["status"] == "done"
+    ledger = records.Ledger(run)
+    reads = []
+    read = store.read_json
+
+    def tracked(path):
+        if path == ledger.path:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(store, "read_json", tracked)
+    assert control.list_runs(project.root)[0]["goal"] == "PRIVATE"
+    assert not reads
+    ledger.data["pending"] = {}
+    ledger.save()
+    assert "PRIVATE" not in json.dumps(control.list_runs(project.root))
+    assert reads

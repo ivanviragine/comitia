@@ -121,5 +121,10 @@ def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
     assert not service.preview_resume(run)["refusals"]
     reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
     assert runner.execute(run, ask=Responses())["status"] == "done"
-    assert fd.load(run).get("F1").status == "open"
+    from comitia import posting
+
+    assert fd.load(run).get("F1").status == "dismissed"
     assert fd.load(first).get("F1").status == "dismissed"
+    assert "later change" not in run.report_md.read_text()
+    with pytest.raises(posting.PostError, match="no open finding"):
+        posting.compose(project.root, run, local=True)

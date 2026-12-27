@@ -917,6 +917,7 @@ def execute(
         try:
             runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
             runner.execute()
+            review.carry_dismissals(runner)
             status = "partial" if runner.failures else "done"
             if runner.failures:
                 if runner.plan.format == "delphi":
@@ -944,6 +945,9 @@ def execute(
             ended=store.now(),
             reason=reason,
             reusable=runner.plan.source is None and runner.ledger.reusable,
+            finished_ledger=control.ledger_stamp(run)
+            if status in ("done", "partial") and runner.data["pending"] is None
+            else None,
         )
         write(run)
         return result
