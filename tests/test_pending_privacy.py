@@ -257,6 +257,7 @@ def test_missing_or_malformed_ledger_stays_restricted(project):
     run.update_state(status="waiting")
     ledger = records.Ledger(run)
     ledger.path.unlink()
+    assert runner.report(run)["roster"] == []
     page = web.Service(project.root, can_approve=False)
     assert page.runs()["runs"][0]["status"] == "unavailable"
     assert page.run(str(run.id))["turn_state"] == "restricted"
@@ -369,3 +370,68 @@ def test_history_skips_unchanged_final_ledgers_but_rechecks_replacements(project
     ledger.save()
     assert "PRIVATE" not in json.dumps(control.list_runs(project.root))
     assert reads
+
+
+@pytest.mark.parametrize("command", ["report", "status"])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_cli_drops_inflight_owner_report_on_private_handoff(project, monkeypatch, command, as_json):
+    from typer.testing import CliRunner
+
+    from comitia import commands, records
+
+    spec = PANEL.replace(
+        "outputs:",
+        "synthesizer: {human: true, inputs: [verdict]}\noutputs:\n"
+        "  notes: {source: synthesizer, type: summary, primary: true}",
+    )
+    run = prepare(project, spec, goal="HIDDEN_GOAL")
+    responses = Responses('{"to":["a"],"question":"check"}', "HIDDEN_ANSWER", '{"final":"allowed"}')
+    save = records.Ledger.save
+    outputs = []
+
+    def handoff(ledger):
+        if not ledger.data["pending"] or outputs:
+            return save(ledger)
+        report = runner.report
+
+        def after_read(folder):
+            result = report(folder)
+            assert result["goal"] == "HIDDEN_GOAL" and result["outputs"]
+            save(ledger)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "report", after_read)
+            args = [command, str(run.id)] + (["--json"] if as_json else [])
+            outputs.append(CliRunner().invoke(commands.app, args))
+
+    monkeypatch.setattr(records.Ledger, "save", handoff)
+    assert runner.execute(run, ask=responses)["status"] == "waiting"
+    assert outputs[0].exit_code != 0
+    assert "active request changed" in outputs[0].output
+    assert "HIDDEN" not in outputs[0].output
+
+
+def test_cli_output_holds_the_publication_lock(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from comitia import commands, locking, store
+
+    run = prepare(project)
+    run.update_state(status="stopped")
+    (run.path / ".handoff").unlink()  # older run
+    previous = commands.typer.echo
+    seen = []
+
+    def checked(*args, **kwargs):
+        with (
+            pytest.raises(store.StoreError, match="already owned"),
+            locking.exclusive(run.path / ".handoff", wait=False),
+        ):
+            pytest.fail("handoff could interleave with CLI publication")
+        seen.append(True)
+        return previous(*args, **kwargs)
+
+    monkeypatch.setattr(commands.typer, "echo", checked)
+    result = CliRunner().invoke(commands.app, ["report", str(run.id)])
+    assert result.exit_code == 0 and seen

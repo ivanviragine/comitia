@@ -94,7 +94,14 @@ class Ledger:
         return request if request and "reply" not in request else None
 
     def save(self) -> None:
-        store.write_json(self.path, self.data)
+        # Serialize publication of human requests against the terminal's
+        # final audience check and write. Never hold this over a provider call.
+        gate = self.run.path / ".handoff"
+        if self.data["pending"] is not None or not gate.exists():
+            with locking.exclusive(gate):
+                store.write_json(self.path, self.data)
+        else:
+            store.write_json(self.path, self.data)
         with self.path.open("r+b") as f:
             os.fsync(f.fileno())
         if os.name == "nt":

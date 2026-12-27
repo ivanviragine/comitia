@@ -27,3 +27,21 @@ def exclusive(path: Path, *, wait: bool = True) -> Iterator[None]:
         except (BlockingIOError, PermissionError) as exc:
             raise store.StoreError("Execution already owned") from exc
         yield
+
+
+@contextmanager
+def publication(path: Path) -> Iterator[None]:
+    """Allow concurrent readers but exclude writers during a private handoff."""
+    if sys.platform == "win32":
+        with exclusive(path):
+            yield
+    else:
+        import fcntl
+
+        # Mutable runs created before this lock was introduced have no marker.
+        # Open an existing marker read-only so inspection also works on archives.
+        if not path.exists():
+            path.open("ab").close()
+        with path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            yield

@@ -229,6 +229,8 @@ def resume(
         p, _ = records.verify(run)
         ledger = records.Ledger(run)
         pending = ledger.data["pending"]
+        if reply is not None and (not isinstance(reply, str) or not store.exportable(reply)):
+            raise plan.PlanError("A human reply must be UTF-8 text.")
         if reply is not None and (
             not pending
             or role != pending["role"]

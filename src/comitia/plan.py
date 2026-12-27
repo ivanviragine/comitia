@@ -478,19 +478,6 @@ def _seat(
     family: str | None = None
     companies: list[str] = []
     source: str | None = None
-    try:
-        found = api.route(seat.tool, seat.model, project=root, env=env, home=home)
-        family, companies, source = found.family, list(found.companies), found.source
-    except api.RouteError as exc:
-        if restricted:
-            # The recipe limits the companies: an unknown route might break that limit.
-            refusals.append(f"{seat_id}: its route cannot be determined: {exc}.")
-        else:
-            warnings.append(
-                f"{seat_id}: its route cannot be determined ({exc}), so this plan cannot say "
-                "which companies it reaches."
-            )
-
     version: str | None = None
     restrictions: dict[str, str] = {}
     # A folder of its own is where a tool finds a persona or skills, not a wall: unless
@@ -514,6 +501,21 @@ def _seat(
             )
             if own:
                 lifetime.callback(api.cleanup, workspace)
+            # Provider settings can depend on the launch directory. An isolated
+            # seat does not inherit the project's local provider overrides.
+            try:
+                found = api.route(seat.tool, seat.model, project=workspace.path, env=env, home=home)
+                family, companies, source = found.family, list(found.companies), found.source
+            except api.RouteError as exc:
+                if restricted:
+                    # The recipe limits the companies: an unknown route might break that limit.
+                    refusals.append(f"{seat_id}: its route cannot be determined: {exc}.")
+                else:
+                    warnings.append(
+                        f"{seat_id}: its route cannot be determined ({exc}), so this plan "
+                        "cannot say which companies it reaches."
+                    )
+
             probe = AskRequest(
                 backend=CliBackend(tool=seat.tool, model=seat.model, effort=seat.effort),
                 prompt="preflight",
