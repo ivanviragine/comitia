@@ -409,3 +409,27 @@ def test_cli_drops_inflight_owner_report_on_private_handoff(project, monkeypatch
     assert outputs[0].exit_code != 0
     assert "active request changed" in outputs[0].output
     assert "HIDDEN" not in outputs[0].output
+
+
+def test_cli_output_holds_the_publication_lock(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from comitia import commands, locking, store
+
+    run = prepare(project)
+    assert runner.execute(run, ask=Responses("accepted"))["status"] == "done"
+    previous = commands.typer.echo
+    seen = []
+
+    def checked(*args, **kwargs):
+        with (
+            pytest.raises(store.StoreError, match="already owned"),
+            locking.exclusive(run.path / ".handoff", wait=False),
+        ):
+            pytest.fail("handoff could interleave with CLI publication")
+        seen.append(True)
+        return previous(*args, **kwargs)
+
+    monkeypatch.setattr(commands.typer, "echo", checked)
+    result = CliRunner().invoke(commands.app, ["report", str(run.id)])
+    assert result.exit_code == 0 and seen

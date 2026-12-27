@@ -13,7 +13,19 @@ from typing import Any
 import typer
 import yaml
 
-from comitia import __version__, cli, control, findings, host, plan, records, runner, service, store
+from comitia import (
+    __version__,
+    cli,
+    control,
+    findings,
+    host,
+    locking,
+    plan,
+    records,
+    runner,
+    service,
+    store,
+)
 from comitia.settings import Approval, SettingsError
 
 app = typer.Typer(no_args_is_help=True)
@@ -316,14 +328,18 @@ def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = Fal
     audience = control.turn_state(folder)
     try:
         data = runner.report(folder)
+        if audience[0] != "owner":
+            # Keep the request, without disclosing activity from other seats.
+            data.update(roster=[], sessions=None, failures=[], diagnostics=[])
         if progress:
-            data["seats"] = control.progress(folder) if audience[0] != "restricted" else []
+            data["seats"] = control.progress(folder) if audience[0] == "owner" else []
         text = json.dumps(data, indent=2, ensure_ascii=False) if as_json else runner.render(data)
     except store.StoreError as exc:
         cli._fail(str(exc), as_json=as_json)
-    if control.turn_state(folder) != audience:
-        cli._fail("The active request changed. Refresh the run.", as_json=as_json)
-    typer.echo(text)
+    with locking.exclusive(folder.path / ".handoff"):
+        if control.turn_state(folder) != audience:
+            cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+        typer.echo(text)
 
 
 @app.command()

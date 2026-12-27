@@ -30,7 +30,7 @@ def test_malformed_chair_answers_are_correctable(project):
     assert runner.report(run)["outputs"]["result"]["value"] == "go"
 
 
-@pytest.mark.parametrize("value", [42, {"final": "go"}, ["yes"], "\ud800"])
+@pytest.mark.parametrize("value", [None, 42, {"final": "go"}, ["yes"], "\ud800"])
 def test_invalid_reply_cannot_enter_the_queue(project, value):
     run = prepare(project, BASE.replace("tool: claude", "human: true"))
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
@@ -59,3 +59,30 @@ def test_already_saved_bad_reply_is_correctable(project, value):
         run, lambda _: "terminal", role=req["role"], request_id=req["id"], reply='{"final":"go"}'
     )
     assert runner.execute(run, ask=Responses())["status"] == "done"
+
+
+def test_service_rejects_non_text_before_approval_and_recovers_a_started_turn(project):
+    run = prepare(project, BASE.replace("tool: claude", "human: true"))
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    ledger = records.Ledger(run)
+    req = ledger.pending_request
+    with pytest.raises(plan.PlanError, match="UTF-8"):
+        service.resume(
+            run, lambda _: pytest.fail("approved"), role=req["role"], request_id=req["id"], reply=23
+        )
+    req["reply"] = 23
+    ledger.begin(req["key"], req["role"], req["phase"], 2)
+    run.update_state(status="failed")
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    updated = runner.report(run)["pending"]
+    assert updated["id"] != req["id"]
+    service.resume(
+        run,
+        lambda _: "terminal",
+        role=updated["role"],
+        request_id=updated["id"],
+        reply='{"final":"ship"}',
+    )
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert records.Ledger(run).data["calls"][req["key"]]["attempts"] == 1
