@@ -290,3 +290,24 @@ def test_human_only_recovery_reads_verified_copies(project):
     (run.material / item.copy_name).write_text("changed copy")
     with pytest.raises(plan.PlanError, match="Captured material changed"):
         records.verify(run)
+
+
+def test_browser_recovers_queued_wait_without_private_schedule(project):
+    from conftest import fake_preflight
+
+    from comitia import web
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run)["status"] == "waiting"
+    ledger = records.Ledger(run)
+    ledger.data["pending"]["reply"] = "accepted"
+    ledger.save()
+    page = web.Service(
+        project.root, can_approve=True, preflight=fake_preflight, spawn=runner.execute
+    )
+    for status in ("failed", "waiting"):
+        run.update_state(status=status)
+        preview = page.resumption(str(run.id))
+        assert preview["turn_state"] == "queued" and "resume_work" not in preview
+    page.resume(str(run.id), {})
+    assert run.read_state()["status"] == "done"

@@ -170,7 +170,7 @@ def collect(work: Runner) -> None:
             )
             if earlier:
                 earlier.turns.extend(refs)
-                if family and family not in earlier.families:
+                if earlier.status != "dismissed" and family and family not in earlier.families:
                     earlier.families.append(family)
                 if earlier.status == "dismissed":
                     earlier.objections.append(
@@ -197,6 +197,18 @@ def collect(work: Runner) -> None:
                     )
                 sequence += 1
                 outcome.findings.append(finding)
+    if work.data.get("sealed"):
+        # A paused synthesis must see precisely the claims it approved, even
+        # when a newer build knows how to add more attribution metadata.
+        saved = {
+            row["id"]: row["value"]
+            for row in work.ledger.snapshot()["records"]
+            if row["kind"] == "claims"
+        }
+        for finding in outcome.findings:
+            if finding.id in saved:
+                finding.families = saved[finding.id]["families"]
+                finding.remarks = saved[finding.id]["remarks"]
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     for finding in outcome.findings:
         audience = list(finding.raised_by)

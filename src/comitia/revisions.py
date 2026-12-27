@@ -26,7 +26,7 @@ def _compatible(
     folder: store.RunFolder,
     old: plan.Plan,
     spec: contract.Recipe,
-    wanted: list[dict[str, Any] | str],
+    wanted: list[dict[str, Any] | str] | None,
     revisions: list[dict[str, Any]],
 ) -> bool:
     # Heads change between revisions. A PR number is scoped to its base repository.
@@ -36,13 +36,13 @@ def _compatible(
     ]:
         return False
     return bool(
-        wanted
+        (wanted is None or wanted)
         and old.spec
         and "findings" in old.spec.kinds
         and "findings" in spec.kinds
         and old.spec.roles == spec.roles
         and old.spec.exchange == spec.exchange
-        and _origins(folder.root, old.material) == wanted
+        and (wanted is None or _origins(folder.root, old.material) == wanted)
         and folder.read_state().get("status") in {"partial", "done"}
     )
 
@@ -107,12 +107,16 @@ def load_prior_evidence(
     revisions: list[dict[str, Any]],
     *,
     captured: dict[str, Any] | None = None,
+    captured_only: bool = False,
 ) -> tuple[plan.Plan, dict[str, Any]]:
     root, prior = folder.root, folder.id
     old, inputs = records.verify(folder)
     if revisions and not (old.destination or old.pr_revisions):
         raise plan.PlanError("Earlier review lacks PR repository identities. Start a fresh review.")
-    if not _compatible(folder, old, spec, _origins(root, items), revisions):
+    # A verified human-only recheck already pinned both runs and the parent's
+    # seal. Do not try to rediscover their identities from mutable diff sidecars.
+    wanted = None if captured_only and captured is not None else _origins(root, items)
+    if not _compatible(folder, old, spec, wanted, revisions):
         raise plan.PlanError("Incompatible prior run for these findings")
     sealed = records.Ledger(folder).snapshot()
     # Recheck sealed evidence and origins, freezing only the approved author overlay.
@@ -211,7 +215,6 @@ def recheck(
     disputed: set[str] = set()
     for f in outcome.findings:
         f.new = False
-        f.remarks.clear()
     tasks = {}
     targets = {}
     for who in work.spec.roles:
@@ -316,16 +319,21 @@ def recheck(
                 "additionalProperties": False,
             },
         )
+    validated: set[str] = set()
+    unmatched: set[str] = set()
     for who, answers in work.batch(tasks):
         key = "judge-" + who
         earlier = targets[who]
         if answers is None:
             disputed.update(earlier)
+            unmatched.update(earlier)
             continue
         for fid, item in answers.items():
             vote = Vote.model_validate(item)
             turn = fd.TurnRef(run=work.run.id, turn=key, participant=who)
             target = earlier[fid]
+            if who in target.raised_by:
+                validated.add(fid)
             for index in vote.matches:
                 links[who, index] = fid
             if target.status != "open":
@@ -348,6 +356,10 @@ def recheck(
                     fd.Objection(run=work.run.id, participant=who, text=reason, turn=turn)
                 )
     for f in outcome.findings:
+        # Preserve the approved prompt and retain the warning when the new
+        # matching pass also failed. Only successful judgments supersede it.
+        if f.id in validated and f.id not in unmatched:
+            f.remarks.clear()
         if f.id in votes and f.id not in disputed:
             f.evidence = votes[f.id][0]
             f.status = "resolved"

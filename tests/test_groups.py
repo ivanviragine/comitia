@@ -194,3 +194,21 @@ def test_reused_claims_capture_dismissal_without_forwarding_new_author_text(proj
         reply(run, {"minutes": "Reviewed"})
         assert runner.execute(run, ask=Responses())["status"] == "done"
     assert records.Ledger(first).snapshot() == original
+
+
+def test_paused_synthesis_honors_previously_sealed_attribution(project):
+    from comitia import records
+
+    run = prepare(project, GROUP)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "waiting"
+    ledger = records.Ledger(run)
+    sealed = ledger.data["sealed"]
+    [claim] = [r for r in sealed["body"]["records"] if r["kind"] == "claims"]
+    claim["value"]["families"] = []
+    sealed["digest"] = records.digest(sealed["body"])
+    req = ledger.data["pending"]
+    req["prompt"] = req["prompt"].replace('"families": ["anthropic"]', '"families": []')
+    ledger.save()
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert records.Ledger(run).snapshot(sealed["digest"]) == sealed["body"]

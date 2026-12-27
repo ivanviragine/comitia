@@ -560,7 +560,7 @@ class Service:
             _, data["version_changes"] = service.resume_versions(
                 folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
-            if before[0] != "actionable" and data["status"] in {"interrupted", "stopped", "failed"}:
+            if before[0] == "owner" and data["status"] in {"interrupted", "stopped", "failed"}:
                 work = service._resume_work(
                     folder,
                     records.verify_plan(folder),
@@ -601,7 +601,7 @@ class Service:
                 raise ApiError(409, "Tool versions changed. Review them before approval.")
 
         def confirm_work(work: dict[str, Any]) -> None:
-            if before[0] != "actionable" and work != payload.get("resume_work"):
+            if before[0] == "owner" and work != payload.get("resume_work"):
                 raise ApiError(409, "Remaining work changed. Review the run before resuming.")
 
         private = before[0] != "owner"

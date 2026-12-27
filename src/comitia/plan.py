@@ -1061,6 +1061,7 @@ def bind(
             items,
             revisions,
             captured=approved_inputs.prior_evidence if approved_inputs else None,
+            captured_only=captured_only,
         )
     required = READ_ONLY.union(spec.require_blocked)
     if parent is not None:

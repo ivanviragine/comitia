@@ -354,3 +354,13 @@ def test_families_and_remarks_are_scoped_to_their_claims(project):
     assert "Prior matching failed" not in third.report_md.read_text()
     assert fd.load(third).get("F1").families == ["anthropic"]
     assert fd.load(second).get("F2").remarks
+
+
+def test_repeated_matching_failure_keeps_duplicate_warning(project):
+    path, first = original(project)
+    bad = Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    assert runner.execute(second, ask=bad)["status"] == "partial"
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    assert runner.execute(third, ask=Responses("[]", "invalid", "invalid"))["status"] == "partial"
+    assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]
