@@ -162,7 +162,7 @@ For Delphi, select only `goal`, `material` and `aggregate`. Choose inputs that s
 
 Run `comitia check docs/examples/summary.yml --source RUN` from the checkout with the ID of a completed [shared discussion](examples/discussion.yml). The [summary recipe](examples/summary.yml) still declares participants and an exchange, but only the new synthesizer runs.
 
-Use the original sealed run as the source. A derived run cannot itself be a source. Omit new goals, materials, parameters and parameter declarations. Each requested input must appear in the original `reuse_inputs` and pass audience checks. To allow a later summary to see the original question, explicitly include `goal` in `reuse_inputs` **before** the first run.
+Use the original sealed run as the source. Ungrouped synthesis uses the original claims with dismissal status captured at check time. It receives no later author text. Grouped findings use the approved findings snapshot. A pending or queued human turn blocks reuse. A derived run cannot itself be a source. Omit new goals, materials, parameters and parameter declarations. Each requested input must appear in the original `reuse_inputs` and pass audience checks. To allow a later summary to see the original question, explicitly include `goal` in `reuse_inputs` **before** the first run.
 
 For a different grouping, request grouped findings from an eligible review that allows reuse of `claims`. For extraction from a discussion without findings, keep the original roles, lead and exchange and request only ungrouped findings. Use [`--prior`](../README.md#recovery-and-reuse) for a review of revised material.
 

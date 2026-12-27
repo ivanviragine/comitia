@@ -927,8 +927,8 @@ def bind(
             )
         folder = store.find_run(root, source)
         parent, _ = verify(folder)
-        if not control.finished(folder):
-            raise PlanError("Wait until the source run finishes to reuse it.")
+        if control.turn_state(folder)[0] != "owner":
+            raise PlanError("Cannot reuse a source during a private turn.")
         assert parent.spec
         ledger = Ledger(folder)
         snapshot = ledger.snapshot()
@@ -993,6 +993,27 @@ def bind(
                 if approved_inputs is not None
                 else {"outcome": fd.load(folder).model_dump(mode="json")}
             )
+        elif visible and "claims" in visible:
+            # Bind only dismissal status for visible claims. New author text is
+            # outside the sealed exchange and is not a synthesis input.
+            if approved_inputs is not None:
+                regroup = approved_inputs.source_findings
+            else:
+                from comitia import findings as fd
+
+                claims = {
+                    row["id"]
+                    for row in visibility.synthesizer_view(spec, source_rows)
+                    if row["kind"] == "claims"
+                }
+                if claims:
+                    dismissed = [
+                        f.id
+                        for f in fd.load(folder).findings
+                        if f.id in claims and f.status == "dismissed"
+                    ]
+                    if dismissed:
+                        regroup = {"dismissed": dismissed}
         parent_digest = digest(snapshot)
     if source is None and not goal and not material:
         raise PlanError("Supply a goal or material.")

@@ -202,3 +202,11 @@ def test_reuse_minutes_checked_against_actual_source(project):
     reply(child, {"minutes": "notes"})
     runner.execute(child, ask=Responses())
     assert "no exchange evidence" in runner.report(child)["outputs"]["minutes"]["diagnostic"]
+
+
+def test_stopped_source_can_reuse_completed_exchange(project):
+    first = prepare(project, DIRECT)
+    runner.execute(first, ask=Responses("complete"))
+    first.update_state(status="stopped")
+    second = prepare(project, MINUTES, goal=None, source=first.id)
+    assert runner.execute(second, ask=Responses())["status"] == "waiting"

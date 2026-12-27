@@ -258,10 +258,12 @@ def carry_dismissals(work: Runner) -> None:
     if not captured or not work.run.findings.is_file():
         return
     original = fd.Outcome.model_validate(captured["outcome"])
-    parent = store.find_run(work.run.root, original.run)
+    parent = store.RunFolder(work.run.root, original.run)
     if not parent.author.is_file():
         return
-    current = fd.load(parent)
+    # The verified snapshot supplies the finding identities. Only consult
+    # dismissal markers in the author log, never mutable parent findings.
+    current = fd.apply_annotations(parent, original.model_copy(deep=True))
     published = fd.load(work.run)
     linked = {(f.id, f.first_run) for f in original.findings if f.status == "open"}
     dismissed = {

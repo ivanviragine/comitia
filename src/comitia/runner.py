@@ -867,7 +867,14 @@ class Runner:
             if empty_claims:
                 origin, _ = records.verify(folder)
                 empty_claims = origin.format == "independent" or origin.visibility == "shared"
-            if self.inputs.source_findings:
+            captured = self.inputs.source_findings or {}
+            if "dismissed" in captured:
+                # snapshot() returned a deep copy. Never edit the source ledger.
+                dismissed = set(captured["dismissed"])
+                for item in self.rows:
+                    if item["kind"] == "claims" and item["id"] in dismissed:
+                        item["value"]["status"] = "dismissed"
+            if "outcome" in captured:
                 review.restore(self)
                 self.synthesize(empty_claims=empty_claims)
             elif self.spec.kinds == {"findings"}:

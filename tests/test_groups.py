@@ -128,3 +128,24 @@ def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
     assert "later change" not in run.report_md.read_text()
     with pytest.raises(posting.PostError, match="no open finding"):
         posting.compose(project.root, run, local=True)
+
+
+def test_reused_claims_capture_dismissal_without_forwarding_new_author_text(project):
+    from test_reuse import MINUTES
+
+    from comitia import records
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    runner.execute(first, ask=Responses(CLAIM))
+    original = records.Ledger(first).snapshot()
+    summary = MINUTES.replace("[responses]", "[claims]")
+    before = prepare(project, summary, goal=None, source=first.id)
+    fd.dismiss(first, "F1", "private late dismissal")
+    after = prepare(project, summary, goal=None, source=first.id)
+    for run, expected in [(before, "open"), (after, "dismissed")]:
+        assert runner.execute(run, ask=Responses())["status"] == "waiting"
+        prompt = runner.report(run)["pending"]["prompt"]
+        assert expected in prompt and "private late dismissal" not in prompt
+        reply(run, {"minutes": "Reviewed"})
+        assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert records.Ledger(first).snapshot() == original

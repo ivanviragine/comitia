@@ -212,6 +212,11 @@ def load(run: store.RunFolder) -> Outcome:
         reason = state.get("reason") or f"its status is {state.get('status', 'unknown')}"
         raise FindingError(f"Run {run.id} has no findings: {reason}.")
     outcome = Outcome.model_validate(store.read_json(run.findings))
+    return apply_annotations(run, outcome)
+
+
+def apply_annotations(run: store.RunFolder, outcome: Outcome) -> Outcome:
+    """Apply local notes and dismissals to the supplied findings."""
     for entry in _author_entries(run.author):
         try:
             finding = outcome.get(str(entry.get("finding", "")))
@@ -232,10 +237,11 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Split bytes first so a torn UTF-8 sequence cannot invalidate earlier lines.
+    for line in path.read_bytes().splitlines():
         # A line cut short by a crash is skipped, not a reason to lose the report.
         try:
-            entry = json.loads(line) if line.strip() else None
+            entry = json.loads(line.decode("utf-8")) if line.strip() else None
         except ValueError:
             continue
         if isinstance(entry, dict) and "text" in entry and "at" in entry:

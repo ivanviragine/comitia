@@ -344,7 +344,7 @@ def test_cannot_reuse_sealed_exchange_while_synthesis_is_private(project):
 
     run = prepare(project, BUNDLE)
     assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
-    with pytest.raises(plan.PlanError, match="source run finishes"):
+    with pytest.raises(plan.PlanError, match="during a private turn"):
         prepare(project, MINUTES, goal=None, source=run.id)
 
 
