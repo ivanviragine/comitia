@@ -11,11 +11,9 @@ them. Under ``host`` and ``none`` the host's own permission flow already let
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from difflib import unified_diff
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -62,83 +60,6 @@ class ApiError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
-
-
-def _turn_state(folder: store.RunFolder) -> tuple[str, str | None]:
-    """A queued answer is private even after the public request disappears."""
-    try:
-        status = folder.read_state()["status"]
-        ledger = records.Ledger(folder)
-        if not ledger.path.exists():
-            # A worker stopped before writing its first call can still resume.
-            if status in ("starting", "running", "stopped", "failed", "interrupted"):
-                # Older workers could fail before the first ledger save. A verified
-                # all-agent plan cannot be waiting for a private human turn.
-                try:
-                    approved = records.verify_plan(folder)
-                except (ValueError, planning.PlanError):
-                    return "restricted", None
-                if approved.seats and not any(seat.tool == "human" for seat in approved.seats):
-                    return "owner", None
-                return "unstarted", None
-            return "restricted", None
-        if status not in {
-            "running",
-            "waiting",
-            "starting",
-            "stopped",
-            "interrupted",
-            "failed",
-            "done",
-            "partial",
-        }:
-            return "restricted", None
-        request = ledger.data["pending"]
-        if request is not None:
-            if (
-                status in ("done", "partial")
-                or not isinstance(request, dict)
-                or not all(
-                    isinstance(request.get(k), str) and request[k]
-                    for k in ("id", "role", "prompt", "phase", "key")
-                )
-                or isinstance(request.get("expires"), bool)
-                or not isinstance(request.get("expires"), (int, float))
-                or not math.isfinite(request["expires"])
-            ):
-                return "restricted", None
-            if "reply" in request:
-                return "queued", None
-            return "actionable", request["id"]
-        if status == "waiting":
-            return "restricted", None
-    except (store.StoreError, KeyError, TypeError, OSError, OverflowError):
-        return "restricted", None
-    return "owner", None
-
-
-@lru_cache(maxsize=256)
-def _list_state(root: Path, run_id: int, stamps: tuple[tuple[int, ...], ...]) -> str:
-    # Cache only the audience, never the prompt. Writes replace the files atomically.
-    audience = _turn_state(store.RunFolder(root, run_id))[0]
-    if audience == "restricted":
-        # A transient read failure should be checked again even when stamps match.
-        raise store.StoreError("Run unavailable")
-    return audience
-
-
-def _listed_audience(folder: store.RunFolder) -> str:
-    try:
-        stamps = tuple(
-            (s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
-            for s in (folder.state.stat(), (folder.path / "records.json").stat())
-        )
-    except OSError:
-        return _turn_state(folder)[0]
-    try:
-        return _list_state(folder.root, folder.id, stamps)
-    except store.StoreError:
-        return "restricted"
 
 
 class Service:
@@ -647,23 +568,23 @@ class Service:
             TypeError,
             KeyError,
         ) as exc:
-            if private or _turn_state(folder) != before:
+            if private or control.turn_state(folder) != before:
                 raise ApiError(
                     409, "Resume checks failed. Ask the owner to check the run."
                 ) from None
             raise ApiError(409, str(exc)) from exc
-        if _turn_state(folder) != before:
+        if control.turn_state(folder) != before:
             raise ApiError(409, "The active request changed. Refresh the run.")
         return data
 
     def resume(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
         folder = self._run(reference)
-        before = _turn_state(folder)
+        before = control.turn_state(folder)
         if before[0] == "restricted":
             raise ApiError(409, "No verified request. Refresh the run.")
 
         def confirm_versions(changes: list[str]) -> None:
-            if _turn_state(folder) != before:
+            if control.turn_state(folder) != before:
                 raise ApiError(409, "The active request changed. Refresh the run.")
             if changes != payload.get("version_changes", []):
                 raise ApiError(409, "Tool versions changed. Review them before approval.")
@@ -696,45 +617,14 @@ class Service:
             TypeError,
             KeyError,
         ) as exc:
-            if private or _turn_state(folder) != before:
+            if private or control.turn_state(folder) != before:
                 raise ApiError(409, "Could not resume. Refresh and check the request.") from None
             raise ApiError(409, str(exc)) from exc
         self._spawn(folder)
         return {"run": folder.id}
 
     def runs(self) -> dict[str, Any]:
-        rows = list(reversed(control.list_runs(self.root)))
-        for i, row in enumerate(rows):
-            folder = store.RunFolder(self.root, row["run"])
-            audience = _listed_audience(folder)
-            if audience != "owner":
-                rows[i] = dict(
-                    run=folder.id,
-                    recipe=row["recipe"],
-                    status=row["status"]
-                    if audience != "restricted"
-                    and row["status"]
-                    in {
-                        "done",
-                        "partial",
-                        "interrupted",
-                        "running",
-                        "starting",
-                        "waiting",
-                        "stopped",
-                        "failed",
-                    }
-                    else "unavailable",
-                    started=row["started"],
-                    ended=row["ended"],
-                    label=f"Run {folder.id}",
-                    goal=None,
-                    material=[],
-                    counts=None,
-                    prior=None,
-                    reusable=False,
-                )
-        return {"runs": rows}
+        return {"runs": list(reversed(control.list_runs(self.root)))}
 
     def _run(self, reference: str) -> store.RunFolder:
         try:
@@ -778,7 +668,7 @@ class Service:
 
     def run(self, reference: str) -> dict[str, Any]:
         folder = self._run(reference)
-        before = _turn_state(folder)
+        before = control.turn_state(folder)
         try:
             if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
@@ -788,6 +678,8 @@ class Service:
                 effective_approval(self._project_approval(), records.saved_approval(folder, p))
             )
             seats = control.progress(folder) if before[0] == "owner" else []
+        except records.HistoricalRunError as exc:
+            raise ApiError(410, str(exc)) from exc
         except (
             planning.PlanError,
             store.StoreError,
@@ -797,11 +689,11 @@ class Service:
             TypeError,
             OSError,
         ) as exc:
-            if before[0] != "owner" or _turn_state(folder) != before:
+            if before[0] != "owner" or control.turn_state(folder) != before:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.") from None
             raise ApiError(409, str(exc)) from exc
         data["seats"] = seats
-        state, request_id = _turn_state(folder)
+        state, request_id = control.turn_state(folder)
         pending = data["pending"]
         if (
             before != (state, request_id)
@@ -932,7 +824,7 @@ class Service:
 
     @staticmethod
     def _require_no_pending(folder: store.RunFolder) -> None:
-        if _turn_state(folder)[0] != "owner":
+        if control.turn_state(folder)[0] != "owner":
             raise ApiError(409, "Only the pending request is available during a human turn")
 
     def material(self, reference: str) -> dict[str, Any]:

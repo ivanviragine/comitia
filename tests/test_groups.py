@@ -150,3 +150,47 @@ def test_foreground_exit_requires_a_committed_answer(
     data = json.loads(result.stdout)
     assert data["status"] == expected_status
     assert bool(data["failures"]) == (expected_status == "partial")
+
+
+def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
+    from comitia import service
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    runner.execute(first, ask=Responses(CLAIM))
+    run = prepare(project, GROUP, goal=None, source=first.id)
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    # Older clients permitted annotations while a human turn was pending.
+    fd.note(run, "F1", "existing note")
+    fd.dismiss(first, "F1", "later change")
+    assert not service.preview_resume(run)["refusals"]
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    from comitia import posting
+
+    assert fd.load(run).get("F1").status == "dismissed"
+    assert fd.load(first).get("F1").status == "dismissed"
+    assert "later change" not in run.report_md.read_text()
+    assert [n.text for n in fd.load(run).get("F1").notes] == ["existing note"]
+    with pytest.raises(posting.PostError, match="no open finding"):
+        posting.compose(project.root, run, local=True)
+
+
+def test_reused_claims_capture_dismissal_without_forwarding_new_author_text(project):
+    from test_reuse import MINUTES
+
+    from comitia import records
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    runner.execute(first, ask=Responses(CLAIM))
+    original = records.Ledger(first).snapshot()
+    summary = MINUTES.replace("[responses]", "[claims]")
+    before = prepare(project, summary, goal=None, source=first.id)
+    fd.dismiss(first, "F1", "private late dismissal")
+    after = prepare(project, summary, goal=None, source=first.id)
+    for run, expected in [(before, "open"), (after, "dismissed")]:
+        assert runner.execute(run, ask=Responses())["status"] == "waiting"
+        prompt = runner.report(run)["pending"]["prompt"]
+        assert expected in prompt and "private late dismissal" not in prompt
+        reply(run, {"minutes": "Reviewed"})
+        assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert records.Ledger(first).snapshot() == original

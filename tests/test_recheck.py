@@ -296,3 +296,38 @@ def test_omitted_match_list_cannot_silently_republish_dismissal(project):
     assert runner.execute(run, ask=script)["status"] == "partial"
     assert fd.load(run).get("F1").status == "dismissed"
     assert "Prior matching failed" in fd.load(run).get("F2").remarks[0]
+
+
+def test_resume_uses_bound_annotations_and_revalidates_material(project):
+    import threading
+
+    from conftest import fake_preflight
+
+    from comitia import service
+
+    path, first = original(project)
+    fd.note(first, "F1", "original note")
+    run = prepare(project, REVIEW, material=[path], prior=first.id)
+    cancel = threading.Event()
+    cancel.set()
+    assert runner.execute(run, ask=Responses(), cancel=cancel)["status"] == "stopped"
+    fd.note(first, "F1", "added later")
+    fd.dismiss(first, "F1", "later dismissal")
+    with first.author.open("ab") as log:
+        log.write(b'{"text":"broken \xc3')
+    assert fd.note(first, "F1", "after recovery").notes[-1].text == "after recovery"
+    saved = path.read_text()
+    path.write_text("changed")
+    assert service.preview_resume(run)["refusals"]
+    path.write_text(saved)
+    assert not service.preview_resume(run)["refusals"]
+    service.resume(run, lambda _: "user")
+    service.revalidate(run, fake_preflight)
+    script = Responses("[]", '{"F1":{"verdict":"open","reason":"unchanged"}}')
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert "original note" in script.prompts[-1] and "added later" not in script.prompts[-1]
+    assert "later dismissal" not in script.prompts[-1]
+    assert fd.load(run).get("F1").status == "dismissed"
+    child = prepare(project, REVIEW, material=[path], prior="last")
+    captured = records.verify(child)[1].prior_evidence
+    assert captured["outcome"]["findings"][0]["status"] == "dismissed"

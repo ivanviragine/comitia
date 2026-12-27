@@ -766,6 +766,7 @@ def recheck(
         params=plan.parameters,
         preflight=preflight,
         approved_plan=plan,
+        approved_inputs=inputs,
         previous_calls=calls,
     )
     errors = list(fresh.refusals)
@@ -882,6 +883,7 @@ def bind(
     params: dict[str, Any] | None = None,
     preflight: Preflight = api.preflight,
     approved_plan: Plan | None = None,
+    approved_inputs: Inputs | None = None,
     previous_calls: dict[str, Any] | None = None,
 ) -> tuple[Plan, Inputs]:
     """Resolve a v2 recipe without contacting a model."""
@@ -902,6 +904,7 @@ def bind(
     regroup = None
     extract = source is not None and spec.kinds == {"findings"} and not spec.synthesizer
     if source is not None:
+        from comitia import control
         from comitia.records import Ledger, digest, verify
 
         if (
@@ -924,6 +927,8 @@ def bind(
             )
         folder = store.find_run(root, source)
         parent, _ = verify(folder)
+        if control.turn_state(folder)[0] != "owner":
+            raise PlanError("Cannot reuse a source during a private turn.")
         assert parent.spec
         ledger = Ledger(folder)
         snapshot = ledger.snapshot()
@@ -982,7 +987,33 @@ def bind(
                 parent.format != "independent" and parent.visibility == "private"
             ):
                 raise PlanError("No shareable findings")
-            regroup = {"outcome": fd.load(folder).model_dump(mode="json")}
+            # The exchange stays sealed. Later author annotations belong to new plans.
+            regroup = (
+                approved_inputs.source_findings
+                if approved_inputs is not None
+                else {"outcome": fd.load(folder).model_dump(mode="json")}
+            )
+        elif visible and "claims" in visible:
+            # Bind only dismissal status for visible claims. New author text is
+            # outside the sealed exchange and is not a synthesis input.
+            if approved_inputs is not None:
+                regroup = approved_inputs.source_findings
+            else:
+                from comitia import findings as fd
+
+                claims = {
+                    row["id"]
+                    for row in visibility.synthesizer_view(spec, source_rows)
+                    if row["kind"] == "claims"
+                }
+                if claims:
+                    dismissed = [
+                        f.id
+                        for f in fd.load(folder).findings
+                        if f.id in claims and f.status == "dismissed"
+                    ]
+                    if dismissed:
+                        regroup = {"dismissed": dismissed}
         parent_digest = digest(snapshot)
     if source is None and not goal and not material:
         raise PlanError("Supply a goal or material.")
@@ -1013,7 +1044,13 @@ def bind(
             raise PlanError("Choose source or prior")
         folder = resolve_prior(root, prior, name, spec, items, revisions)
         prior = folder.id
-        parent, inputs.prior_evidence = load_prior_evidence(folder, spec, items, revisions)
+        parent, inputs.prior_evidence = load_prior_evidence(
+            folder,
+            spec,
+            items,
+            revisions,
+            captured=approved_inputs.prior_evidence if approved_inputs else None,
+        )
     required = READ_ONLY.union(spec.require_blocked)
     if parent is not None:
         from comitia.records import saved_approval

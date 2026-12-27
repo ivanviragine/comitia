@@ -118,7 +118,8 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
         return;
       }
       failures = 0;
-      stage.append(h("p", {class:"error", role:"alert"}, error.message), h("button", {onclick:load}, "Retry"));
+      stage.append(h("p", {class:"error", role:"alert"}, error.message));
+      if (error.status !== 410) stage.append(h("button", {onclick:load}, "Retry"));
     }
   }
   load();

@@ -19,7 +19,7 @@ from typing import Any
 
 from crossby.api import company_name
 
-from comitia import diffs, records, store
+from comitia import control, diffs, records, store
 from comitia import findings as fd
 from comitia.plan import Plan
 
@@ -175,6 +175,9 @@ def compose(
     root: Path, folder: store.RunFolder, wanted: list[str] | None = None, *, local: bool = False
 ) -> Post:
     """What posting this run would send: the review body and its line comments."""
+
+    if not control.finished(folder):
+        raise PostError("Expected completed findings")
     try:
         outcome = fd.load(folder)
     except fd.FindingError as exc:
@@ -182,11 +185,7 @@ def compose(
     plan, _ = records.verify(folder)
     chosen = choose(outcome, wanted)
     target = destination(root, plan)
-    if (
-        not plan.spec
-        or "findings" not in plan.spec.kinds
-        or folder.read_state()["status"] not in ("done", "partial")
-    ):
+    if not plan.spec or "findings" not in plan.spec.kinds:
         raise PostError("Expected completed findings")
     if plan.format != "independent" and plan.visibility == "private":
         raise PostError("Cannot post private claims")

@@ -272,3 +272,100 @@ def test_startup_failure_before_first_ledger(project):
     page = web.Service(project.root, can_approve=False)
     assert page.run(str(run.id))["goal"] == "Release check"
     assert page.runs()["runs"][0]["goal"] == "Release check"
+
+
+def test_cli_history_and_annotations_respect_pending_and_queued_turns(project):
+    from test_claims import CLAIM, REVIEW
+    from typer.testing import CliRunner
+
+    from comitia import commands
+
+    spec = REVIEW.replace(
+        "outputs:",
+        "synthesizer: {human: true, inputs: [goal]}\noutputs:\n"
+        "  summary: {source: synthesizer, type: summary, primary: true}",
+    )
+    run = prepare(project, spec, goal="PRIVATE GOAL")
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "waiting"
+    request = runner.report(run)["pending"]
+    terminal = CliRunner()
+    for queued in (False, True):
+        if queued:
+            service.resume(
+                run,
+                lambda _: "user",
+                role=request["role"],
+                request_id=request["id"],
+                reply='{"summary":"OK"}',
+            )
+        rows = terminal.invoke(commands.app, ["runs", "--json"])
+        assert json.loads(rows.output) == web.Service(project.root, can_approve=False).runs()
+        row = json.loads(rows.output)["runs"][0]
+        assert row["counts"] is row["goal"] is None and row["label"] == f"Run {run.id}"
+        assert "PRIVATE" not in terminal.invoke(commands.app, ["runs"]).output
+        for args in (
+            ["note", "F1", "--text", "extra"],
+            ["dismiss", "F1", "--note", "reason"],
+            ["post", "--markdown"],
+        ):
+            result = terminal.invoke(commands.app, [*args, "--json"])
+            assert result.exit_code != 0 and "error" in json.loads(result.output)
+            assert "risk" not in result.output
+        assert not run.author.exists()
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert "PRIVATE GOAL" in terminal.invoke(commands.app, ["runs"]).output
+    assert terminal.invoke(commands.app, ["note", "F1", "--text", "done"]).exit_code == 0
+
+
+def test_history_drops_owner_cache_hit_during_handoff(project, monkeypatch):
+    from comitia import control, records
+
+    run = prepare(project, goal="PRIVATE")
+    assert control.list_runs(project.root)[0]["goal"] == "PRIVATE"
+    cached = control._list_state
+
+    def handoff(root, run_id, stamps):
+        ledger = records.Ledger(run)
+        ledger.data["pending"] = dict(
+            id="q", role="lead", prompt="hello", key="k", phase="reply", expires=1
+        )
+        ledger.save()
+        return cached(root, run_id, stamps)
+
+    monkeypatch.setattr(control, "_list_state", handoff)
+    assert "PRIVATE" not in json.dumps(control.list_runs(project.root))
+
+
+def test_cannot_reuse_sealed_exchange_while_synthesis_is_private(project):
+    from test_reuse import MINUTES
+    from test_synthesis import BUNDLE
+
+    from comitia import plan
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
+    with pytest.raises(plan.PlanError, match="during a private turn"):
+        prepare(project, MINUTES, goal=None, source=run.id)
+
+
+def test_history_skips_unchanged_final_ledgers_but_rechecks_replacements(project, monkeypatch):
+    from comitia import control, records, store
+
+    run = prepare(project, goal="PRIVATE")
+    assert runner.execute(run, ask=Responses("done"))["status"] == "done"
+    ledger = records.Ledger(run)
+    reads = []
+    read = store.read_json
+
+    def tracked(path):
+        if path == ledger.path:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(store, "read_json", tracked)
+    assert control.list_runs(project.root)[0]["goal"] == "PRIVATE"
+    assert not reads
+    ledger.data["pending"] = {}
+    ledger.save()
+    assert "PRIVATE" not in json.dumps(control.list_runs(project.root))
+    assert reads

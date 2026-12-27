@@ -874,7 +874,14 @@ class Runner:
             if empty_claims:
                 origin, _ = records.verify(folder)
                 empty_claims = origin.format == "independent" or origin.visibility == "shared"
-            if self.inputs.source_findings:
+            captured = self.inputs.source_findings or {}
+            if "dismissed" in captured:
+                # snapshot() returned a deep copy. Never edit the source ledger.
+                dismissed = set(captured["dismissed"])
+                for item in self.rows:
+                    if item["kind"] == "claims" and item["id"] in dismissed:
+                        item["value"]["status"] = "dismissed"
+            if "outcome" in captured:
                 review.restore(self)
                 self.synthesize(empty_claims=empty_claims)
             elif self.spec.kinds == {"findings"}:
@@ -924,6 +931,7 @@ def execute(
         try:
             runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
             runner.execute()
+            review.carry_dismissals(runner)
             status = "partial" if runner.failures else "done"
             if runner.failures:
                 if runner.plan.format == "delphi":
@@ -951,6 +959,9 @@ def execute(
             ended=store.now(),
             reason=reason,
             reusable=runner.plan.source is None and runner.ledger.reusable,
+            finished_ledger=control.ledger_stamp(run)
+            if status in ("done", "partial") and runner.data["pending"] is None
+            else None,
         )
         write(run)
         return result
