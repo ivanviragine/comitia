@@ -199,6 +199,7 @@ def collect(work: Runner) -> None:
                 sequence += 1
                 outcome.findings.append(finding)
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
+    saved: dict[str, Any] = {}
     if work.data.get("sealed"):
         # A paused synthesis must see precisely the claims it approved, even
         # when a newer build knows how to add more attribution metadata.
@@ -207,10 +208,6 @@ def collect(work: Runner) -> None:
             for row in work.ledger.snapshot()["records"]
             if row["kind"] == "claims"
         }
-        for finding in outcome.findings:
-            if finding.id in saved:
-                finding.families = saved[finding.id]["families"]
-                finding.remarks = saved[finding.id]["remarks"]
     for finding in outcome.findings:
         audience = list(finding.raised_by)
         if not interactive_private(work):
@@ -220,7 +217,7 @@ def collect(work: Runner) -> None:
                 finding.id,
                 finding.raised_by[0],
                 "claims",
-                finding.model_dump(mode="json"),
+                saved.get(finding.id, finding.model_dump(mode="json")),
                 audience=audience,
             )
         )

@@ -325,3 +325,26 @@ def test_browser_recovers_queued_wait_without_private_schedule(project):
         assert preview["turn_state"] == "queued" and "resume_work" not in preview
     page.resume(str(run.id), {})
     assert run.read_state()["status"] == "done"
+
+
+def test_anonymous_approval_expires_when_another_estimate_is_interrupted(project):
+    import pytest
+
+    from comitia import web
+
+    run = build(project, DELPHI)
+    run.update_state(status="stopped")
+    ledger = records.Ledger(run)
+    ledger.begin("estimate-1-secret", "secret", "estimate", 1)
+    page = web.Service(project.root, can_approve=True, preflight=enforced, spawn=lambda _: None)
+    ref = str(run.id)
+    before = page.resumption(ref, "skip")["resume_work"]
+    ledger.finish("estimate-1-secret", error="interrupted", skip=True)
+    ledger.begin("estimate-1-second", "second", "estimate", 1)
+    after = page.resumption(ref, "skip")["resume_work"]
+    assert before != after and dict(before, revision=after["revision"]) == after
+    with pytest.raises(web.ApiError, match="Remaining work changed"):
+        page.resume(ref, {"resume_work": before, "uncertain": "skip"})
+    assert records.Ledger(run).data["calls"]["estimate-1-second"]["state"] == "started"
+    page.resume(ref, {"resume_work": after, "uncertain": "skip"})
+    assert records.Ledger(run).data["calls"]["estimate-1-second"]["skip"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +15,8 @@ from comitia import contract, control, engine, plan, recipe, records, runner, st
 from comitia.settings import Approval, effective_approval, load_settings
 
 Approve = Callable[[Approval], str]
+
+_PREVIEW_KEY = secrets.token_bytes(32)
 
 
 def load(root: Path, ref: str) -> contract.Recipe:
@@ -183,8 +187,12 @@ def _resume_work(
         choices.append("skip")
     if p.format == "delphi":
         # Even the number of placeholder rows reveals private participation.
+        # Bind approval to these exact calls, without returning a guessable
+        # digest of anonymous estimates. A restart requires a fresh preview.
+        snapshot = records.digest([run.id, p.plan_id, ledger.data["calls"], uncertain])
         return dict(
             run=run.id,
+            revision=hmac.digest(_PREVIEW_KEY, snapshot.encode(), "sha256").hex(),
             anonymous=True,
             kept=[],
             todo=[],
