@@ -933,6 +933,8 @@ class Service:
         )
         try:
             updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
+        except store.StoreError as exc:
+            raise ApiError(409, str(exc)) from None
         except fd.FindingError as exc:
             raise ApiError(400, str(exc)) from None
         runner.write(folder)

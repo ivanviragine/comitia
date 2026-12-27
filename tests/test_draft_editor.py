@@ -205,13 +205,15 @@ def test_external_writer_before_claim_keeps_its_new_revision(project, monkeypatc
 
     original = project.write("recipes/notes.yml", DIRECT)
     newer = "# external\n" + DIRECT
-    rename = drafts.os.rename
+    owner, method = (drafts.os, "rename") if update is None else (drafts._Directory, "swap")
+    rename = getattr(owner, method)
 
     def interleave(*args, **kwargs):
-        original.write_text(newer)
+        if original.read_text() == DIRECT:
+            original.write_text(newer)
         return rename(*args, **kwargs)
 
-    monkeypatch.setattr(drafts.os, "rename", interleave)
+    monkeypatch.setattr(owner, method, interleave)
     with pytest.raises(drafts.Conflict):
         drafts.edit(project.root, "notes", {"expected_revision": drafts.revision(DIRECT)}, update)
     assert original.read_text() == newer
@@ -222,21 +224,41 @@ def test_external_writer_after_claim_never_gets_replaced(project, monkeypatch):
 
     original = project.write("recipes/notes.yml", DIRECT)
     newer = "# external\n" + DIRECT
-    link = drafts._Directory.link
+    swap = drafts._Directory.swap
 
     def interleave(directory, source, target):
-        if not original.exists():
-            original.write_text(newer)
-        return link(directory, source, target)
+        assert original.read_text() == DIRECT
+        saved = swap(directory, source, target)
+        assert original.read_text() == "# web\n" + DIRECT
+        original.write_text(newer)
+        return saved
 
-    monkeypatch.setattr(drafts._Directory, "link", interleave)
-    with pytest.raises(drafts.Conflict, match="Recover"):
+    monkeypatch.setattr(drafts._Directory, "swap", interleave)
+    drafts.edit(
+        project.root, "notes", {"expected_revision": drafts.revision(DIRECT)}, "# web\n" + DIRECT
+    )
+    assert original.read_text() == newer
+
+
+def test_interruption_never_removes_live_recipe(project, monkeypatch):
+    from comitia.web import drafts
+
+    original = project.write("recipes/notes.yml", DIRECT)
+    swap = drafts._Directory.swap
+
+    def interrupt(directory, source, target):
+        swap(directory, source, target)
+        assert original.read_text() == "# web\n" + DIRECT
+        raise InterruptedError
+
+    monkeypatch.setattr(drafts._Directory, "swap", interrupt)
+    with pytest.raises(InterruptedError):
         drafts.edit(
             project.root,
             "notes",
             {"expected_revision": drafts.revision(DIRECT)},
             "# web\n" + DIRECT,
         )
-    assert original.read_text() == newer
-    [saved] = original.parent.glob(".notes.yml.*.saved")
-    assert saved.read_text() == DIRECT
+    assert original.is_file()
+    [backup] = original.parent.glob(".notes.yml.*.saved")
+    assert backup.read_text() == DIRECT

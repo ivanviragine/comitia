@@ -370,6 +370,9 @@ def test_browser_preview_expires_on_dismissal(reviewed, monkeypatch):
     with pytest.raises(posting.PostError, match="changed"):
         posting.send(project.root, folder, post, approved_via="user")
     assert page.post_preview("1", {})["findings"] == ["F1"]
+    refreshed = posting.compose(project.root, folder, ["F2"])
+    with pytest.raises(posting.PostError, match="changed"):
+        posting.send(project.root, folder, refreshed, approved_via="user")
 
 
 def test_journal_recovers_success_from_receipt_without_reposting(reviewed, monkeypatch):
@@ -385,6 +388,7 @@ def test_journal_recovers_success_from_receipt_without_reposting(reviewed, monke
         return {"html_url": "https://example.invalid/review"}
 
     monkeypatch.setattr(posting, "_gh", fake)
+    (folder.path / "posts.jsonl").write_bytes(b'{"url":"\xc3')
     deliver = posting._deliver
 
     def interrupt(*args):

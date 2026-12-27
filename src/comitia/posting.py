@@ -408,7 +408,8 @@ def send(root: Path, folder: store.RunFolder, post: Post, *, approved_via: str) 
             not approved_via
             or post.digest != actual.digest
             or post.run != folder.id
-            or post.closed != actual.closed
+            or actual.closed
+            or post.closed
         ):
             raise PostError("Post changed or not approved")
         journal = records.Ledger(folder)
@@ -476,10 +477,21 @@ def _deliver(root: Path, folder: store.RunFolder, post: Post, approved_via: str)
         "digest": post.digest,
         "approved_via": approved_via,
     }
-    with (folder.path / "posts.jsonl").open("a", encoding="utf-8") as out:
-        out.write(json.dumps(entry) + "\n")
+    line = json.dumps(entry).encode("utf-8") + b"\n"
+    with (folder.path / "posts.jsonl").open("a+b") as out:
+        if out.tell():
+            out.seek(-1, 2)
+            if out.read(1) != b"\n":
+                line = b"\n" + line
+        out.write(line)
         out.flush()
         os.fsync(out.fileno())
+    if os.name != "nt":
+        parent = os.open(folder.path, os.O_RDONLY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
     return url
 
 
@@ -489,7 +501,7 @@ def posts(folder: store.RunFolder) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     found = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_bytes().splitlines():
         try:
             entry = json.loads(line)
         except ValueError:

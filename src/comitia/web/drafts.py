@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import secrets
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -35,6 +37,10 @@ class _Directory:
     def link(self, source: str, target: str) -> None:
         # Publish only into an absent name, including when an external writer
         # has created a new revision while the previous one was being checked.
+        if sys.platform == "win32":
+            # Windows rename refuses an existing destination, even on FAT.
+            os.rename(self.child(source), self.child(target))
+            return
         os.link(
             self.child(source),
             self.child(target),
@@ -42,6 +48,33 @@ class _Directory:
             dst_dir_fd=self.fd,
             follow_symlinks=False,
         )
+
+    def swap(self, source: str, target: str) -> str:
+        """Publish without a missing-file interval. Return the displaced file."""
+        if sys.platform == "win32":
+            # ReplaceFile preserves the destination ACL and supports a backup.
+            saved = f".{target}.{secrets.token_hex(12)}.saved"
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            if not kernel.ReplaceFileW(
+                str(self.child(target)),
+                str(self.child(source)),
+                str(self.child(saved)),
+                0,
+                None,
+                None,
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return saved
+        libc = ctypes.CDLL(None, use_errno=True)
+        # RENAME_SWAP on macOS and RENAME_EXCHANGE on Linux both use flag 2.
+        symbol = {"darwin": "renameatx_np", "linux": "renameat2"}.get(sys.platform)
+        exchange = getattr(libc, symbol, None) if symbol else None
+        if exchange is None:
+            raise recipe.RecipeError("Atomic replacement unavailable. Save a copy instead.")
+        if exchange(self.fd, os.fsencode(source), self.fd, os.fsencode(target), 2):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        return source
 
     def remove(self, name: str) -> None:
         os.unlink(self.child(name), dir_fd=self.fd)
@@ -71,8 +104,23 @@ def _directory(path: Path) -> Iterator[_Directory]:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or _reparse(info):
         raise recipe.RecipeError("Choose a regular recipes directory.")
-    if os.name == "nt":
-        yield _Directory(path, None)
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        # Open the directory itself, never a junction target. Denying delete
+        # sharing prevents renaming it under subsequent pathname operations.
+        handle = kernel.CreateFileW(str(path), 0, 3, None, 3, 0x02200000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            current = path.lstat()
+            if _reparse(current) or not os.path.samestat(info, current):
+                raise Conflict("Recipes directory changed. Reload the project.")
+            yield _Directory(path, None)
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
         return
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -84,7 +132,10 @@ def _directory(path: Path) -> Iterator[_Directory]:
 @contextmanager
 def _project_lock(root: Path) -> Iterator[None]:
     if os.name == "nt":
-        with locking.exclusive(store.prepare_project_store(root) / ".recipes.lock"):
+        with (
+            _directory(root),
+            locking.exclusive(store.prepare_project_store(root) / ".recipes.lock"),
+        ):
             yield
     else:
         import fcntl
@@ -118,11 +169,8 @@ def read(path: Path) -> str:
 
 
 @contextmanager
-def _claim(directory: _Directory, name: str, old: str | None) -> Iterator[None]:
+def _claim(directory: _Directory, name: str, old: str) -> Iterator[None]:
     """Validate the bytes actually displaced, including non-cooperating writers."""
-    if old is None:
-        yield
-        return
     saved = f".{name}.{secrets.token_hex(12)}.saved"
     try:
         os.rename(
@@ -142,7 +190,8 @@ def _claim(directory: _Directory, name: str, old: str | None) -> Iterator[None]:
             directory.link(saved, name)
         except OSError as exc:
             raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.") from exc
-        directory.remove(saved)
+        with suppress(FileNotFoundError):
+            directory.remove(saved)
         raise
     directory.remove(saved)
 
@@ -168,6 +217,8 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
                 old, mode = directory.read(current.name)
                 if payload.get("new") or revision(old) != expected:
                     raise Conflict("Recipe already exists or changed. Reload or save a copy.")
+                if sys.platform == "win32" and not mode & stat.S_IWRITE:
+                    raise Conflict("Recipe is read-only. Save a copy instead.")
                 if text is None:
                     with _claim(directory, current.name, old):
                         return current
@@ -179,23 +230,53 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
                 raise Conflict("Confirm that this copy should shadow the built-in.")
 
             target = current or path / f"{name}.yml"
-            temp = f".comitia-{secrets.token_hex(12)}"
+            temp = f".{target.name}.{secrets.token_hex(12)}.saved"
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             fd = os.open(directory.child(temp), flags, 0o600, dir_fd=directory.fd)
+            initial = os.fstat(fd)
+            saved = None
             try:
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(text.encode("utf-8"))
                     if mode is not None and directory.fd is not None:
                         os.fchmod(fd, mode)
-                with _claim(directory, target.name, old):
+                    stream.flush()
+                    os.fsync(fd)
+                if old is None:
                     try:
                         directory.link(temp, target.name)
                     except FileExistsError:
                         raise Conflict("Recipe already exists. Reload or save a copy.") from None
-                return target
+                    return target
+                try:
+                    saved = directory.swap(temp, target.name)
+                except FileNotFoundError:
+                    raise Conflict("Recipe removed. Reload or save a copy.") from None
             finally:
-                with suppress(FileNotFoundError):
-                    directory.remove(temp)
+                # Once exchanged, temp may contain someone else's save.
+                if saved is None:
+                    with suppress(FileNotFoundError):
+                        current_file = os.stat(
+                            directory.child(temp), dir_fd=directory.fd, follow_symlinks=False
+                        )
+                        if os.path.samestat(initial, current_file):
+                            directory.remove(temp)
+            try:
+                if directory.read(saved)[0] == old:
+                    directory.remove(saved)
+                    return target
+                # Restore a competing edit if our version is still live. Check
+                # the second displaced file too, in case a third writer won.
+                if directory.read(target.name)[0] == text:
+                    saved = directory.swap(saved, target.name)
+                    if directory.read(saved)[0] == text:
+                        directory.remove(saved)
+                        raise Conflict("Recipe changed. Reload or save a copy.")
+            except Conflict:
+                raise
+            except (OSError, UnicodeError, recipe.RecipeError) as exc:
+                raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.") from exc
+            raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.")
 
 
 def flow(spec: contract.Recipe) -> list[dict[str, str]]:

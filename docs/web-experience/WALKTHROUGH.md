@@ -35,6 +35,6 @@ Open **Recipes → human-council**, name your copy and use the draft flow to jum
 
 ![A draft of a project copy with selectable steps and a two-question limit](builder.png)
 
-New project copies start with owner-only file permissions. Editing an existing file keeps its permissions. Use **YAML** to review the recipe. The form preserves unchanged text and offers a diff when it needs to rewrite YAML. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
+New copies start with owner-only permissions on POSIX and inherit folder permissions on Windows. Saving over an existing file keeps its POSIX mode or Windows access control list. If a concurrent edit prevents automatic recovery, the editor identifies a hidden `.saved` file in `recipes/`. Compare its contents before saving again. Use **YAML** to review the recipe. The form preserves unchanged text and offers a diff when it needs to rewrite YAML. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
 
 Enter run-only inputs under **Check a run**. **Save and check** saves the recipe and checks that revision against the project. Resolve any tool or policy refusals and check again. Only **Approve and run** launches sessions. A failed writer leaves the direct record and decision available. Use `comitia report RUN --json` to verify the same saved result.
