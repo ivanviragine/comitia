@@ -1,0 +1,325 @@
+"""The v2 command line."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import signal
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import typer
+import yaml
+
+from comitia import __version__, cli, control, findings, host, plan, records, runner, service, store
+from comitia.settings import Approval, SettingsError
+
+app = typer.Typer(no_args_is_help=True)
+app.command()(cli.ui)
+app.command()(cli.setup)
+app.command(hidden=True)(cli.hook)
+app.command()(cli.runs)
+app.command()(cli.stop)
+app.command()(cli.note)
+app.command()(cli.dismiss)
+app.command()(cli.post)
+app.add_typer(cli.recipe_app, name="recipe")
+
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"comitia {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def root(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        is_eager=True,
+        callback=_show_version,
+        help="Show the version and exit.",
+    ),
+) -> None:
+    """Run approved human and AI recipes."""
+
+
+def approve(command: str, as_json: bool) -> service.Approve:
+    def ask(policy: Approval) -> str:
+        return cli._approve(
+            cli._root(), command, f"Approve {command}?", as_json=as_json, approval=policy
+        )
+
+    return ask
+
+
+def resolve(
+    ref: str,
+    material: list[Path] | None,
+    diff: str | None,
+    pr: int | None,
+    goal: str | None,
+    prior: str | None,
+    source: int | None,
+    params: str,
+    as_json: bool,
+) -> tuple[plan.Plan, plan.Inputs]:
+    root = cli._root()
+    paths = cli._material(root, material, diff, pr, as_json=as_json)
+    try:
+        return service.check(
+            root,
+            ref,
+            service.load(root, ref),
+            paths,
+            goal=goal,
+            params=json.loads(params),
+            prior=prior,
+            source=source,
+        )
+    except (ValueError, plan.PlanError, yaml.YAMLError, store.StoreError) as exc:
+        cli._fail(str(exc), as_json=as_json)
+
+
+@app.command()
+def check(
+    recipe: str,
+    material: list[Path] | None = cli.MATERIAL,
+    diff: str | None = cli.DIFF,
+    pr: int | None = cli.PR,
+    goal: str | None = cli.GOAL,
+    prior: str | None = cli.PRIOR,
+    source: int | None = None,
+    params: str = "{}",
+    as_json: bool = cli.JSON,
+) -> None:
+    """Resolve and show the exact work and access requested."""
+    p, i = resolve(recipe, material, diff, pr, goal, prior, source, params, as_json)
+    text = plan.render(p, i.instructions)
+    if p.refusals:
+        cli._out(as_json, p.preview(), text)
+        raise typer.Exit(cli.EXIT_REFUSED)
+    cmd = ["comitia", "run", recipe]
+    for item in p.material:
+        cmd += ["--material", item.path]
+    cmd += ["--plan", p.plan_id]
+    if params != "{}":
+        cmd += ["--params", params]
+    if p.prior is not None:
+        cmd += ["--prior", str(p.prior)]
+    if source is not None:
+        cmd += ["--source", str(source)]
+    if goal:
+        cmd += ["--goal", goal]
+    command = shlex.join(cmd)
+    warning = host.check_warning(cli._root()) if p.approval == "strict" else None
+    if p.approval == "host":
+        warning = host.grok_approval_refusal("run")
+
+    def show(description: str) -> None:
+        cli._out(
+            as_json,
+            {**p.preview(), "run_command": command, "host_warning": warning},
+            description
+            + ("\n! " + warning if warning else "")
+            + "\nTo run exactly this plan\n"
+            + command,
+        )
+
+    service.present(p, i, show)
+
+
+@app.command()
+def consult(
+    recipe: str,
+    goal: str | None = cli.GOAL,
+    material: list[Path] | None = cli.MATERIAL,
+    as_json: bool = cli.JSON,
+) -> None:
+    """Check a consultation or panel. Execute with the printed run command."""
+    if service.load(cli._root(), recipe).exchange.type not in {"consultation", "panel"}:
+        raise plan.PlanError("Expected a panel or consultation recipe")
+    check(recipe, material, None, None, goal, None, None, "{}", as_json)
+
+
+def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
+    if background:
+        control.spawn_background(folder)
+        cli._out(as_json, {"run": folder.id}, f"Started run {folder.id}")
+        return
+    cancel = threading.Event()
+
+    def stop(*args: Any) -> None:
+        cancel.set()
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        state = service.execute(folder, cancel=cancel)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    data = runner.report(folder)
+    cli._out(as_json, data, runner.render(data))
+    if state["status"] in {"failed", "stopped"}:
+        raise typer.Exit(1)
+
+
+@app.command()
+def run(
+    recipe: str,
+    plan_id: str = typer.Option(..., "--plan"),
+    material: list[Path] | None = cli.MATERIAL,
+    diff: str | None = cli.DIFF,
+    pr: int | None = cli.PR,
+    goal: str | None = cli.GOAL,
+    prior: str | None = cli.PRIOR,
+    source: int | None = None,
+    params: str = "{}",
+    background: bool = False,
+    as_json: bool = cli.JSON,
+) -> None:
+    """Execute the plan shown by check."""
+    p, i = resolve(recipe, material, diff, pr, goal, prior, source, params, as_json)
+    if p.refusals:
+        cli._fail(plan.render(p, i.instructions), code=cli.EXIT_REFUSED, as_json=as_json)
+    if plan_id != p.plan_id or not store.was_shown(cli._root(), plan_id):
+        cli._fail(
+            "The plan changed since it was shown or was never shown. Repeat comitia check.",
+            code=cli.EXIT_NOT_APPROVED,
+            as_json=as_json,
+        )
+    launch(service.start(p, i, plan_id, approve("run", as_json)), background, as_json)
+
+
+@app.command(hidden=True)
+def execute(reference: str) -> None:
+    launch(store.find_run(cli._root(), reference), False, False)
+
+
+@app.command()
+def resume(
+    reference: str,
+    check_only: bool = typer.Option(
+        False, "--check", help="Preview retained work and remaining sessions without resuming."
+    ),
+    role: str | None = None,
+    request_id: str | None = None,
+    reply: str | None = None,
+    uncertain: str | None = typer.Option(
+        None, help="Choose retry or skip for interrupted agent calls."
+    ),
+    confirm_versions: str | None = typer.Option(
+        None, help="Confirm the tool version changes shown by a previous resume attempt."
+    ),
+    background: bool = False,
+    as_json: bool = cli.JSON,
+) -> None:
+    folder = store.find_run(cli._root(), reference)
+    if check_only:
+        if background or any(
+            arg is not None for arg in (role, request_id, reply, uncertain, confirm_versions)
+        ):
+            cli._fail("Use --check alone or with --json.", as_json=as_json)
+        data = service.preview_resume(folder)
+        lines = [
+            f"Resume run {folder.id}",
+            "Keeps     " + (", ".join(data["kept"]) or "nothing"),
+            "May run   " + (", ".join(data["todo"]) or "nothing"),
+            f"Sessions: at most {data['max_sessions']} more",
+        ]
+        if data["missing"]:
+            lines.append("Missing   " + ", ".join(data["missing"]))
+        if data["uncertain"]:
+            lines.append(
+                "Uncertain calls. Choose --uncertain "
+                + " or ".join(data["uncertain"])
+                + ". Retrying could duplicate work."
+            )
+        lines.extend(data["changes"] + data["refusals"])
+        if data["awaiting_reply"]:
+            lines.append("Use comitia status. Answer with --role, --request-id and --reply.")
+        if data["resume_command"]:
+            lines.append(data["resume_command"])
+        cli._out(as_json, data, "\n".join(lines))
+        if data["refusals"]:
+            raise typer.Exit(cli.EXIT_REFUSED)
+        return
+    changes: list[str] = []
+
+    def approve_resume(policy: Approval) -> str:
+        ask = approve("resume", as_json)
+        via = None
+        if changes:
+            # Check the host's existing approval path before suggesting a retry.
+            # A terminal instead asks after presenting the changes below.
+            if policy != "none" and not cli._interactive():
+                via = ask(policy)
+            plan_id = store.read_json(folder.plan)["plan_id"]
+            token = records.digest([str(folder.path), plan_id, changes])[:12]
+            # The prompt the host shows is the command itself. Include the readable
+            # changes there and require the complete argument to match exactly.
+            expected = f"run {folder.id} {token} {json.dumps(changes)}"
+            if (via is not None or confirm_versions is not None) and confirm_versions != expected:
+                cli._fail(
+                    "Review the tool version changes. To approve, repeat the resume command "
+                    f"with this exact argument\n--confirm-versions {shlex.quote(expected)}",
+                    code=cli.EXIT_NOT_APPROVED,
+                    as_json=as_json,
+                )
+            typer.echo("\n".join(changes), err=True)
+        elif confirm_versions is not None:
+            cli._fail(
+                "Tool versions no longer differ. Review again without --confirm-versions.",
+                code=cli.EXIT_NOT_APPROVED,
+                as_json=as_json,
+            )
+        return via if via is not None else ask(policy)
+
+    service.resume(
+        folder,
+        approve_resume,
+        role=role,
+        request_id=request_id,
+        reply=reply,
+        uncertain=uncertain,
+        show_changes=changes.extend,
+    )
+    launch(folder, background, as_json)
+
+
+@app.command()
+def report(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
+    data = runner.report(store.find_run(cli._root(), reference))
+    cli._out(as_json, data, runner.render(data))
+
+
+@app.command()
+def status(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
+    folder = store.find_run(cli._root(), reference)
+    data = runner.report(folder)
+    data["seats"] = control.progress(folder)
+    cli._out(as_json, data, runner.render(data))
+
+
+def main() -> None:
+    try:
+        app()
+    except (
+        ValueError,
+        OSError,
+        plan.PlanError,
+        findings.FindingError,
+        SettingsError,
+        store.StoreError,
+        yaml.YAMLError,
+    ) as exc:
+        msg = cli._not_permitted(exc) if isinstance(exc, PermissionError) else str(exc)
+        if "--json" in sys.argv[1:]:
+            typer.echo(json.dumps({"error": msg}))
+        else:
+            typer.echo(msg, err=True)
+        raise SystemExit(1) from exc

@@ -1,0 +1,40 @@
+# Use Comitia in a browser
+
+Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools under the project’s approval policy. Check the resolved tools, folders, providers and session limits before approving. A page that cannot approve tells you how to start one from your terminal.
+
+## Chair a panel
+
+1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
+2. Choose **Show the plan**. Review the source, roles, access and limits. A check starts no models. **Approve and run** starts that plan. A change to checked inputs requires a new check.
+3. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask** spends one question for the selected set. A mention in the body does not invite someone.
+4. Choose **Close panel** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
+
+![A human chair asking one participant about another’s suggestion](panel.png)
+
+Shared replies reach peers on later turns. Directed replies remain private to their intended audience during the exchange. A published transcript can include them for the owner. A human turn shows the request for that role. Use only the permitted evidence.
+
+A chair draft may survive reload in the same tab for the same live request. Storage can be disabled. Refresh after a lost connection. If a reply is queued, wait for the worker or resume when prompted. For an uncertain call, retrying can duplicate work and skipping can leave a missing result. No automatic resubmission occurs.
+
+## Choose an exchange
+
+| Exchange | What to expect |
+| --- | --- |
+| Independent | Compare published answers or filter findings. Open evidence and history before adding a note or dismissing a finding. Review Markdown or a verified PR preview before posting. |
+| Consultation | A lead asks one expert and can close early. A moderator’s answer is nonbinding. |
+| Panel | A chair chooses one or more recipients per question. Only a deciding lead can issue a decision. |
+| Discussion | **Let them discuss** starts a checked two-speaker, two-round recipe. Same-round contributions are independent. |
+| Debate | Follow opening, rebuttal and closing positions, then the lead’s conclusion if requested. |
+| Critique | Review the current version. A reviser submits the full replacement and reason, even on early closure. Compare versions when the recipe publishes them. |
+| Delphi | Enter a finite private estimate. Only qualifying aggregates appear. Small groups can reveal information about individuals. |
+
+**Run it again** starts a fresh check. **Check again** carries the prior review’s finding IDs. **Reuse this exchange** can produce new results from allowed saved evidence. It does not append to the original run. An incomplete run can have missing outputs even when no findings are visible.
+
+## Build a recipe
+
+Open **Recipes → human-council**, name your copy and use the draft flow to jump to each section. The first editor visit checks installed tools. Reload the page to refresh the list after changing tools. Choose **List view** for a single column. Check the synthesis step for requested inputs the exchange cannot supply. The [private panel example](../examples/chair-summary.yml) asks up to two questions. The lead owns the decision. A single synthesizer sees only the goal and verdict and writes a separate summary. Keep **decision** primary.
+
+![A draft of a project copy with selectable steps and a two-question limit](builder.png)
+
+New project copies start with owner-only file permissions. Editing an existing file keeps its permissions. Use **YAML** to review the recipe. The form preserves unchanged text and offers a diff when it needs to rewrite YAML. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
+
+Enter run-only inputs under **Check a run**. **Save and check** saves the recipe and checks that revision against the project. Resolve any tool or policy refusals and check again. Only **Approve and run** launches sessions. A failed writer leaves the direct record and decision available. Use `comitia report RUN --json` to verify the same saved result.

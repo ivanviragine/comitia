@@ -117,13 +117,12 @@ wheels = [
 
 [[package]]
 name = "comitia"
-version = "0.8.0"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "crossby" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "rich" },
     { name = "typer" },
 ]
 
@@ -139,10 +138,9 @@ dev = [
 requires-dist = [
     { name = "crossby", specifier = ">=0.90.0,<0.91.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
-    { name = "pydantic", specifier = ">=2.0" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "rich", specifier = ">=13.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "typer", specifier = ">=0.12,<0.26" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },

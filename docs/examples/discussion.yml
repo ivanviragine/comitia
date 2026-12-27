@@ -1,0 +1,6 @@
+participants:
+  operations: {tool: codex, instructions: Identify a rollout risk and a mitigation.}
+  support: {tool: claude, instructions: Consider the effect on existing customers.}
+exchange: {type: discussion, visibility: shared, max_rounds: 2}
+outputs:
+  conversation: {type: transcript, source: exchange}

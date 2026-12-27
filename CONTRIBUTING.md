@@ -12,9 +12,24 @@ when reproducing a provider or host issue.
 
 Open a [GitHub issue](https://github.com/ivanviragine/comitia/issues) for bugs,
 questions, or feature requests. Include the installed Comitia version
-(`uv tool list` for a tool install), the host and participant CLI versions,
+(`comitia --version`), the host and participant CLI versions,
 the approval mode, and a small reproduction. Report vulnerabilities through
 the [private security reporting route](SECURITY.md).
+
+## Test the installed browser
+
+Use an empty output directory and an isolated environment. With Chrome installed, run these commands from the repository root.
+
+```bash
+work=$(mktemp -d)
+./scripts/check-package.sh --out-dir "$work/dist"
+uv venv "$work/browser"
+uv pip install --python "$work/browser/bin/python" "$work"/dist/*.whl pytest playwright
+"$work/browser/bin/python" -I -m pytest -o pythonpath= tests/browser_journeys.py
+"$work/browser/bin/python" -I tests/browser_catalog.py
+```
+
+The journeys exercise the installed package against scripted participants. The catalog check also reads installed tool metadata.
 
 ## Releases
 

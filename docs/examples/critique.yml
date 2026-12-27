@@ -1,0 +1,7 @@
+participants:
+  reader: {tool: codex, instructions: Find a claim the draft does not support.}
+  editor: {tool: claude, instructions: Preserve factual claims and clarify the wording.}
+exchange: {type: critique, reviser: editor, max_rounds: 2}
+outputs:
+  draft: {type: artifact, source: exchange, primary: true}
+  history: {type: transcript, source: exchange}

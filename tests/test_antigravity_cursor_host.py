@@ -10,7 +10,8 @@ import pytest
 from crossby.api import AgentProcess, AIToolID
 from typer.testing import CliRunner
 
-from comitia import cli, host
+from comitia import commands as cmd
+from comitia import host
 
 PLAIN = "comitia run review --plan 0123456789ab"
 WRAPPED = "env comitia run review --plan 0123456789ab"
@@ -87,13 +88,13 @@ def test_a_hook_that_cannot_read_its_input_refuses_only_what_names_comitia(diale
 
 def test_the_hook_command_speaks_each_dialect() -> None:
     runner = CliRunner()
-    done = runner.invoke(cli.app, ["hook", "cursor"], input=json.dumps({"command": "ls"}))
+    done = runner.invoke(cmd.app, ["hook", "cursor"], input=json.dumps({"command": "ls"}))
     assert done.exit_code == 0 and json.loads(done.output) == {}
-    done = runner.invoke(cli.app, ["hook", "antigravity"], input=_antigravity("ls"))
+    done = runner.invoke(cmd.app, ["hook", "antigravity"], input=_antigravity("ls"))
     assert done.exit_code == 0 and done.output == ""
-    done = runner.invoke(cli.app, ["hook", "antigravity"], input=_antigravity(PLAIN))
+    done = runner.invoke(cmd.app, ["hook", "antigravity"], input=_antigravity(PLAIN))
     assert json.loads(done.output)["decision"] == "force_ask"
-    done = runner.invoke(cli.app, ["hook", "elsewhere"], input="{}")
+    done = runner.invoke(cmd.app, ["hook", "elsewhere"], input="{}")
     assert done.exit_code != 0
 
 

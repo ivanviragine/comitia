@@ -1,0 +1,13 @@
+participants:
+  operations: {human: true}
+  engineering: {human: true}
+  support: {human: true}
+exchange:
+  type: delphi
+  max_rounds: 2
+  minimum: 3
+  statistic: median
+  precision: 1
+outputs:
+  days: {type: aggregate, source: exchange, primary: true}
+  rounds: {type: transcript, source: exchange}

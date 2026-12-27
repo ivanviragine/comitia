@@ -11,6 +11,7 @@ from conftest import Project
 from typer.testing import CliRunner
 
 from comitia import cli, diffs, posting, store, web
+from comitia import commands as cmd
 
 runner = CliRunner()
 
@@ -47,18 +48,23 @@ def review(phase: str, tool: str, prompt: str) -> Any:
             return {"findings": [quoted]}
         loose = {"title": "No test covers expiry", "detail": "Add one.", "severity": "advice"}
         return {"findings": [{**loose, "quote": ""}]}
-    return {"findings": [], "disagreements": []}  # the writer adds nothing: both stand alone
+    return {"findings": [], "disagreements": []}  # the synthesizer adds nothing: both stand alone
 
 
 @pytest.fixture
-def reviewed(project: Project, monkeypatch: pytest.MonkeyPatch) -> tuple[Project, dict[str, str]]:
+def reviewed(
+    project: Project, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> tuple[Project, dict[str, str]]:
     """A finished run on pull request 12, and the pull request's diff as GitHub has it now."""
-    live = {"text": DIFF}
+    live = {"text": getattr(request, "param", DIFF)}
 
     def capture(command: list[str], root: Any, what: str) -> str:
         return live["text"] if command[:3] == ["gh", "pr", "diff"] else "abc123"
 
     monkeypatch.setattr(diffs, "_capture", capture)
+    monkeypatch.setattr(
+        diffs, "revision", lambda *a: {"pr": 12, "repo": "github.com/acme/app", "head": "a" * 40}
+    )
     saved = diffs.from_pull_request(project.root, 12)
     _folder, state, _ask = project.run(review, material=str(saved))
     assert state["status"] == "done"
@@ -81,6 +87,15 @@ def test_a_quote_is_placed_on_its_line_of_the_diff() -> None:
     assert posting.locate(DIFF, "nothing like this is in the change") is None
 
 
+@pytest.mark.parametrize("separator", ["\r", "\f", "\x85", "\u2028", "\u2029"])
+def test_git_line_numbers_ignore_embedded_separators(separator):
+    line = f"token{separator} = secrets.token_hex(16)"
+    diff = DIFF.replace("token = secrets.token_hex(16)", line)
+    assert posting.locate(diff, line) == ("app/tokens.py", 10, "RIGHT")
+    assert posting.locate(diff, "store.save(token, ttl=3600)") == ("app/tokens.py", 11, "LEFT")
+    assert posting.locate(diff, "store.save(token, ttl=86400)") == ("app/tokens.py", 11, "RIGHT")
+
+
 def test_the_post_is_composed_from_the_run_and_shown_whole(
     reviewed: tuple[Project, dict[str, str]],
 ) -> None:
@@ -89,7 +104,10 @@ def test_the_post_is_composed_from_the_run_and_shown_whole(
 
     post = posting.compose(project.root, folder)
 
-    assert post.destination == {"pr": 12} and post.where == "pull request #12"
+    assert (
+        post.destination == {"pr": 12, "repo": "github.com/acme/app", "head": "a" * 40}
+        and "acme/app#12" in post.where
+    )
     assert post.findings == ("F1", "F2")
     [comment] = post.comments
     assert (comment.finding, comment.path, comment.line, comment.side) == (
@@ -103,7 +121,7 @@ def test_the_post_is_composed_from_the_run_and_shown_whole(
     # The placed finding is one line in the body; the other is there in full.
     assert "see the comment on `app/tokens.py` line 11" in post.body
     assert "**F2 · advice · No test covers expiry**\n\nAdd one." in post.body
-    assert "Reviewers: claude (claude-opus-5-5), gemini (gemini-4-neon)" in post.body
+    assert "Reviewers: claude (claude-opus-5-5), gemini (gemini-helium)" in post.body
     shown = posting.preview(post)
     assert post.digest in shown and "Comment on app/tokens.py line 11:" in shown
 
@@ -119,11 +137,10 @@ def test_a_pull_request_that_moved_gets_no_line_comments(
 ) -> None:
     project, live = reviewed
     live["text"] = DIFF + "+one more line\n"
-
-    post = posting.compose(project.root, store.find_run(project.root, "last"))
-
-    assert post.comments == ()
-    assert "changed since run 1 reviewed it" in post.warnings[0]
+    folder = store.find_run(project.root, 1)
+    with pytest.raises(posting.PostError, match="diff changed"):
+        posting.compose(project.root, folder)
+    post = posting.compose(project.root, folder, local=True)
     assert "**F1 · blocker · A day is too long for a reset token**\n\nShorten" in post.body
 
 
@@ -141,23 +158,27 @@ def test_posting_needs_approval_and_is_recorded(
 
     # An agent with nothing to ask the user cannot post.
     monkeypatch.setattr(cli, "_interactive", lambda: False)
-    refused = runner.invoke(cli.app, ["post"])
+    preview = json.loads(runner.invoke(cmd.app, ["post", "--json"]).output)
+    assert not preview["posted"] and not sent
+    confirm = ["post", "--confirm", preview["digest"]]
+    refused = runner.invoke(cmd.app, confirm)
     assert refused.exit_code == cli.EXIT_NOT_APPROVED and sent == []
 
     # In a terminal the user sees the whole post, and declining sends nothing.
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
-    declined = runner.invoke(cli.app, ["post"])
+    declined = runner.invoke(cmd.app, confirm)
     assert declined.exit_code == cli.EXIT_NOT_APPROVED and sent == []
     assert "Comment on app/tokens.py line 11:" in declined.output
 
     monkeypatch.setattr(cli, "_confirm", lambda question: True)
-    posted = runner.invoke(cli.app, ["post", "--json"])
+    posted = runner.invoke(cmd.app, [*confirm, "--json"])
     assert posted.exit_code == 0, posted.output
     result = json.loads(posted.output)
     assert result["posted"] and result["url"].endswith("pullrequestreview-1")
     [(arguments, payload)] = sent
-    assert "repos/{owner}/{repo}/pulls/12/reviews" in arguments
+    assert "repos/acme/app/pulls/12/reviews" in arguments
+    assert arguments[arguments.index("--hostname") + 1] == "github.com"
     # A comment, never an approval or a request for changes.
     assert payload["event"] == "COMMENT" and payload["body"] == result["body"]
     assert payload["comments"] == [
@@ -173,26 +194,41 @@ def test_posting_needs_approval_and_is_recorded(
     [entry] = posting.posts(folder)
     assert entry["approved_via"] == "the terminal" and entry["digest"] == result["digest"]
     assert entry["findings"] == ["F1", "F2"] and entry["comments"] == 1
-    # Posting again is allowed, and says it was already done.
+    # Previewing again shows the previous delivery.
     again = posting.compose(project.root, folder)
-    assert "was already posted to pull request #12" in again.warnings[0]
+    assert "was already posted to github.com/acme/app#12" in again.warnings[0]
 
 
 def test_markdown_is_printed_without_asking(
     reviewed: tuple[Project, dict[str, str]], project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli, "_interactive", lambda: False)
-    printed = runner.invoke(cli.app, ["post", "--markdown"])
+    printed = runner.invoke(cmd.app, ["post", "--markdown"])
     assert printed.exit_code == 0, printed.output
     assert "### Comitia review: 2 findings" in printed.output
-    assert "#### `app/tokens.py` line 11" in printed.output
+    assert "Shorten the lifetime" in printed.output
 
     # A run on a file has no pull request to post to: it is Markdown, and says why.
     project.run(review)
-    plain = runner.invoke(cli.app, ["post"])
+    plain = runner.invoke(cmd.app, ["post"])
     assert plain.exit_code == 0, plain.output
     assert "did not review a pull request" in plain.output
     assert "**F1 · blocker · A day is too long for a reset token**" in plain.output
+
+
+@pytest.mark.parametrize("failure,status", [(posting.RefusedError, 422), (posting.PostError, 502)])
+def test_page_distinguishes_refusal_from_uncertain_delivery(reviewed, monkeypatch, failure, status):
+    project, _ = reviewed
+    service = web.Service(project.root, can_approve=True)
+    shown = service.post_preview("1", {})
+
+    def reject(*args):
+        raise failure("Review delivery failed")
+
+    monkeypatch.setattr(posting, "_gh", reject)
+    with pytest.raises(web.ApiError) as error:
+        service.post("1", {"digest": shown["digest"]})
+    assert error.value.status == status
 
 
 def test_the_page_posts_only_what_it_showed(
@@ -217,7 +253,7 @@ def test_the_page_posts_only_what_it_showed(
         viewer.post("1", {"digest": shown["digest"]})
     # What goes out is what was shown: a pull request that moved is a different post.
     live["text"] = DIFF + "+one more line\n"
-    with pytest.raises(web.ApiError, match="changed since it was shown"):
+    with pytest.raises(web.ApiError, match="changed"):
         service.post("1", {"digest": shown["digest"]})
     assert sent == []
 
@@ -229,3 +265,89 @@ def test_the_page_posts_only_what_it_showed(
     assert done["url"].endswith("pullrequestreview-2") and "comments" not in sent[0]
     [entry] = service.run("1")["posts"]
     assert entry["findings"] == ["F2"] and entry["approved_via"] == "the page (approval: host)"
+
+
+@pytest.mark.parametrize(
+    "reviewed",
+    [DIFF.replace("\n", "\r\n"), DIFF.replace("ttl=86400)\n", "ttl=86400)\r\n")],
+    indirect=True,
+)
+def test_post_preview_preserves_crlf(reviewed):
+    project, live = reviewed
+    folder = store.find_run(project.root, 1)
+    post = posting.compose(project.root, folder)
+    assert [(c.path, c.line, c.side) for c in post.comments] == [("app/tokens.py", 11, "RIGHT")]
+    live["text"] = DIFF
+    with pytest.raises(posting.PostError, match="diff changed"):
+        posting.compose(project.root, folder)
+
+
+@pytest.mark.parametrize("refusal", [401, 403, 422, 429, "missing"])
+def test_retry_after_definite_refusal(reviewed, monkeypatch, refusal):
+    from subprocess import CompletedProcess
+
+    from comitia import records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    preview = posting.compose(project.root, folder)
+    requests = []
+
+    def gh(args, **kwargs):
+        assert "--include" in args
+        requests.append(kwargs["input"])
+        if len(requests) == 1:
+            if refusal == "missing":
+                raise FileNotFoundError
+            return CompletedProcess(args, 1, f"HTTP/2.0 {refusal} Refused\n\n{{}}".encode(), b"")
+        return CompletedProcess(
+            args,
+            0,
+            b'HTTP/2.0 201 Created\r\nContent-Type: application/json\r\n\r\n{"html_url":"review"}',
+            b"",
+        )
+
+    monkeypatch.setattr(posting.subprocess, "run", gh)
+    with pytest.raises(posting.PostError, match=r"refused|not installed"):
+        posting.send(project.root, folder, preview, approved_via="first")
+    assert records.Ledger(folder).data["delivery"][preview.digest]["state"] == "failed"
+    with pytest.raises(posting.PostError, match="approved"):
+        posting.send(project.root, folder, preview, approved_via="")
+    assert posting.send(project.root, folder, preview, approved_via="second") == "review"
+    with pytest.raises(posting.PostError, match="attempted"):
+        posting.send(project.root, folder, preview, approved_via="third")
+    entry = records.Ledger(folder).data["delivery"][preview.digest]
+    assert entry["state"] == "posted" and entry["refusals"][0]["approved_via"] == "first"
+    assert len(requests) == 2 and requests[0] == requests[1] and len(posting.posts(folder)) == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"HTTP/2.0 500 Error\n\n{}",
+        b"HTTP/2.0 408 Timeout\n\n{}",
+        b"HTTP/2.0 201 Created\n\ninvalid",
+        b"HTTP/2.0 201 Created\n\n{}",
+        b"",
+        None,
+    ],
+)
+def test_ambiguous_submission_cannot_be_retried(reviewed, monkeypatch, response):
+    import subprocess
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    preview = posting.compose(project.root, folder)
+
+    def gh(args, **kwargs):
+        if response is None:
+            raise subprocess.TimeoutExpired(args, 60)
+        return subprocess.CompletedProcess(
+            args, 0 if b"201" in response else 1, response, b"error (HTTP 403)"
+        )
+
+    monkeypatch.setattr(posting.subprocess, "run", gh)
+    with pytest.raises(posting.PostError):
+        posting.send(project.root, folder, preview, approved_via="first")
+    with pytest.raises(posting.PostError, match="attempted"):
+        posting.send(project.root, folder, preview, approved_via="second")

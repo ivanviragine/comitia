@@ -84,7 +84,8 @@ def inspect(directory: Path, *, root: Path = ROOT) -> None:
         for path in source.rglob("*")
         if path.is_file()
         and "__pycache__" not in path.parts
-        and path.suffix in {".py", ".json", ".yaml", ".yml", ".md", ".txt", ".toml"}
+        and path.suffix
+        in {".py", ".json", ".yaml", ".yml", ".md", ".txt", ".toml", ".js", ".html", ".css"}
     }
     wheel = next(directory.glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:

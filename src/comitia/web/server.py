@@ -32,7 +32,18 @@ from comitia.web.service import ApiError, Service
 STATIC_ROOT = Path(__file__).parent / "static"
 _STATIC_ASSETS = {
     "index.html": (STATIC_ROOT / "index.html", "text/html"),
+    "api.js": (STATIC_ROOT / "api.js", "text/javascript"),
     "app.js": (STATIC_ROOT / "app.js", "text/javascript"),
+    "editor.js": (STATIC_ROOT / "editor.js", "text/javascript"),
+    "exchange.js": (STATIC_ROOT / "exchange.js", "text/javascript"),
+    "flow.js": (STATIC_ROOT / "flow.js", "text/javascript"),
+    "outputs.js": (STATIC_ROOT / "outputs.js", "text/javascript"),
+    "panel.js": (STATIC_ROOT / "panel.js", "text/javascript"),
+    "recipe-form.js": (STATIC_ROOT / "recipe-form.js", "text/javascript"),
+    "results.js": (STATIC_ROOT / "results.js", "text/javascript"),
+    "run.js": (STATIC_ROOT / "run.js", "text/javascript"),
+    "settings.js": (STATIC_ROOT / "settings.js", "text/javascript"),
+    "ui.js": (STATIC_ROOT / "ui.js", "text/javascript"),
     "styles.css": (STATIC_ROOT / "styles.css", "text/css"),
 }
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -50,13 +61,17 @@ def _query(payload: dict[str, Any], key: str) -> str | None:
 
 # (method, path pattern) -> what to call. A GET's query string arrives as the payload.
 _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
-    ("GET", re.compile(r"/api/project"), lambda s, a, p: s.project()),
+    (
+        "GET",
+        re.compile(r"/api/project"),
+        lambda s, a, p: s.project(include_tools=_query(p, "tools") != "skip"),
+    ),
     ("POST", re.compile(r"/api/setup"), lambda s, a, p: s.setup()),
     ("GET", re.compile(r"/api/recipes"), lambda s, a, p: s.recipes()),
     ("POST", re.compile(r"/api/recipes/validate"), lambda s, a, p: s.validate(p)),
     ("GET", re.compile(r"/api/recipes/([^/]+)"), lambda s, a, p: s.recipe(a[0])),
     ("PUT", re.compile(r"/api/recipes/([^/]+)"), lambda s, a, p: s.save_recipe(a[0], p)),
-    ("DELETE", re.compile(r"/api/recipes/([^/]+)"), lambda s, a, p: s.delete_recipe(a[0])),
+    ("DELETE", re.compile(r"/api/recipes/([^/]+)"), lambda s, a, p: s.delete_recipe(a[0], p)),
     ("GET", re.compile(r"/api/files"), lambda s, a, p: s.files(_query(p, "path"))),
     ("POST", re.compile(r"/api/check"), lambda s, a, p: s.check(p)),
     ("GET", re.compile(r"/api/runs"), lambda s, a, p: s.runs()),
@@ -67,7 +82,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
     ("POST", re.compile(r"/api/runs/(\d+)/stop"), lambda s, a, p: s.stop(a[0])),
     ("GET", re.compile(r"/api/runs/(\d+)/resume"), lambda s, a, p: s.resumption(a[0])),
     ("GET", re.compile(r"/api/compare/(\d+)/(\d+)"), lambda s, a, p: s.compare(a[0], a[1])),
-    ("POST", re.compile(r"/api/runs/(\d+)/resume"), lambda s, a, p: s.resume(a[0])),
+    ("POST", re.compile(r"/api/runs/(\d+)/resume"), lambda s, a, p: s.resume(a[0], p)),
     ("POST", re.compile(r"/api/runs/(\d+)/post/preview"), lambda s, a, p: s.post_preview(a[0], p)),
     ("POST", re.compile(r"/api/runs/(\d+)/post"), lambda s, a, p: s.post(a[0], p)),
     (
@@ -168,8 +183,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
             except ApiError as exc:
                 self._json(HTTPStatus(exc.status), {"error": str(exc)})
             except Exception as exc:
+                # Do not log paths, tokens, prompts or exception text.
+                print(f"comitia ui: {method} failed ({type(exc).__name__})", file=sys.stderr)
                 self._json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"}
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "Unable to read or update the project."},
                 )
             return
         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})

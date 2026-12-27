@@ -507,7 +507,9 @@ def test_a_file_comitia_may_not_use_is_named_with_what_to_do(
     def refuse() -> None:
         raise PermissionError(1, "Operation not permitted", "/home/me/.comitia/projects/p")
 
-    monkeypatch.setattr(cli, "app", refuse)
+    from comitia import commands
+
+    monkeypatch.setattr(commands, "app", refuse)
     for argv, stream in ((["comitia", "check", "x"], "err"), (["comitia", "--json"], "out")):
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as stopped:

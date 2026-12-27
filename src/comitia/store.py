@@ -2,14 +2,13 @@
 
 Keeping run history out of the project means a reviewer reading the workspace
 does not come across earlier findings. Each run has one folder holding the
-plan the user approved, a copy of the exact material it saw, its event
-journal (crossby's event format), its findings and its report. A run writes
+plan the user approved, a copy of the exact material it saw, its committed call ledger,
+its findings and its report. A run writes
 nowhere else.
 """
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
@@ -19,8 +18,6 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
-from comitia.discussion.journal import ConversationEvent, EventType
 
 HOME_ENV = "COMITIA_HOME"
 _RUN_REF = re.compile(r"(?:run\s*|r)?(\d+)", re.IGNORECASE)
@@ -45,7 +42,8 @@ def project_root(start: Path | None = None) -> Path:
 
 
 def project_store(root: Path) -> Path:
-    digest = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:10]
+    root = root.resolve()
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:10]
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", root.name) or "project"
     return home() / "projects" / f"{name}-{digest}"
 
@@ -82,10 +80,20 @@ def write_json(path: Path, value: Any) -> None:
     os.replace(temporary, path)
 
 
+def exportable(value: Any) -> bool:
+    """Check that a saved value can be returned as UTF-8 JSON."""
+    # Python's JSON decoder accepts isolated surrogates and nonfinite numbers.
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise StoreError(f"Cannot read {path}: {exc}") from None
 
 
@@ -99,7 +107,6 @@ class RunFolder:
         self.plan = self.path / "plan.json"
         self.inputs = self.path / "inputs.json"
         self.material = self.path / "material"
-        self.events = self.path / "events.jsonl"
         self.state = self.path / "state.json"
         self.findings = self.path / "findings.json"
         self.author = self.path / "author.jsonl"
@@ -167,52 +174,6 @@ def find_run(root: Path, reference: str | int) -> RunFolder:
         known = ", ".join(str(item) for item in ids) or "none"
         raise StoreError(f"No run {match[1]} in this project (runs: {known}).")
     return run
-
-
-class EventLog:
-    """Appends crossby journal events to a run's ``events.jsonl``; safe from any thread."""
-
-    def __init__(self, path: Path, run_id: str) -> None:
-        self.path = path
-        self.run_id = run_id
-        self._lock = threading.Lock()
-        self._seq = len(read_events(path)) if path.is_file() else 0
-
-    def emit(self, type_: EventType, **data: Any) -> ConversationEvent:
-        with self._lock:
-            self._seq += 1
-            event = ConversationEvent(
-                run_id=self.run_id,
-                seq=self._seq,
-                ts=datetime.now(tz=UTC),
-                type=type_,
-                data=data,
-            )
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(event.model_dump_json() + "\n")
-        return event
-
-
-def read_events(path: Path) -> list[ConversationEvent]:
-    """Every complete event in a journal; an unfinished last line is ignored."""
-    if not path.is_file():
-        return []
-    events: list[ConversationEvent] = []
-    for line in path.read_text(encoding="utf-8").split("\n"):
-        if not line.strip():
-            continue
-        with contextlib.suppress(ValueError):
-            events.append(ConversationEvent.model_validate(json.loads(line)))
-    return events
-
-
-def turns(run: RunFolder) -> dict[str, dict[str, Any]]:
-    """Every committed message of a run, by turn id."""
-    found: dict[str, dict[str, Any]] = {}
-    for event in read_events(run.events):
-        if event.type is EventType.MESSAGE_COMMITTED:
-            found[str(event.data["turn"])] = dict(event.data)
-    return found
 
 
 # -- plans shown to the user ------------------------------------------------

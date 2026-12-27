@@ -1,0 +1,292 @@
+"""One approval and execution boundary for the CLI, UI and embedded callers."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from crossby import api
+
+from comitia import contract, control, engine, plan, recipe, records, runner, store
+from comitia.settings import Approval, effective_approval, load_settings
+
+Approve = Callable[[Approval], str]
+
+
+def load(root: Path, ref: str) -> contract.Recipe:
+    for path in (root / ref, root / "recipes" / f"{ref}.yml", root / "recipes" / f"{ref}.yaml"):
+        if path.is_file():
+            return contract.parse(path.read_text(encoding="utf-8"))
+    if ref in recipe.builtins():
+        return contract.parse(recipe.builtins()[ref])
+    raise plan.PlanError(f"Unknown recipe {ref}")
+
+
+def check(
+    root: Path,
+    name: str,
+    spec: contract.Recipe,
+    materials: list[Path],
+    *,
+    goal: str | None = None,
+    prior: str | int | None = None,
+    source: int | None = None,
+    params: dict[str, Any] | None = None,
+    preflight: plan.Preflight = api.preflight,
+) -> tuple[plan.Plan, plan.Inputs]:
+    if params is not None and not isinstance(params, dict):
+        raise plan.PlanError("Parameters must be a JSON object")
+    return plan.bind(
+        root,
+        name,
+        spec,
+        materials,
+        goal=goal,
+        prior=prior,
+        source=source,
+        params=params,
+        preflight=preflight,
+    )
+
+
+def present(p: plan.Plan, inputs: plan.Inputs, show: Callable[[str], None]) -> str:
+    """Record the plan only when presentation succeeds."""
+    if (
+        p.refusals
+        or p.plan_id != plan._hash(p)
+        or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+    ):
+        raise plan.PlanError("Cannot present a changed or refused plan")
+    shown = p.plan_id
+    show(plan.render(p, inputs.instructions))
+    store.record_shown(Path(p.root), shown)
+    return shown
+
+
+def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> store.RunFolder:
+    root = Path(p.root)
+    if (
+        p.version != 2
+        or not p.spec
+        or p.refusals
+        or shown != p.plan_id
+        or plan._hash(p) != shown
+        or not store.was_shown(root, shown)
+        or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+    ):
+        raise plan.PlanError("Plan changed or refused. Check again.")
+    required = effective_approval(load_settings(root).approval, p.approval)
+    via = approve(required)
+    if not via:
+        raise plan.PlanError("Approval required")
+    if plan._hash(p) != shown or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha:
+        raise plan.PlanError("Approval inputs changed")
+    folder = engine.prepare(root, p, inputs)
+    folder.update_state(approval=required, approved_via=via)
+    return folder
+
+
+def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) -> plan.Plan:
+    p, inputs = records.verify(run)
+    assert p.spec
+    latest = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
+    if latest != run.read_state().get("approval"):
+        raise plan.PlanError("Policy changed. Reapprove before continuing.")
+    state = run.read_state()
+    checked = plan.recheck(
+        p,
+        inputs,
+        preflight=preflight,
+        approved=latest,
+        resuming=bool(state.get("resuming")),
+        calls=records.Ledger(run).data["calls"] if p.capacity_seats else None,
+    )
+    if checked.refusals:
+        raise plan.PlanError(" ".join(checked.refusals))
+    if checked.versions != state.get("approved_versions", {}):
+        raise plan.PlanError("Tool versions changed after approval. Resume to reapprove.")
+    return p
+
+
+def resume_versions(
+    run: store.RunFolder, preflight: plan.Preflight, *, hide_roles: bool = False
+) -> tuple[dict[str, str | None], list[str]]:
+    p, inputs = records.verify(run)
+    required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
+    checked = plan.recheck(
+        p,
+        inputs,
+        preflight=preflight,
+        approved=required,
+        resuming=True,
+        calls=records.Ledger(run).data["calls"] if p.capacity_seats else None,
+    )
+    if checked.refusals:
+        raise plan.PlanError(" ".join(checked.refusals))
+    changes = []
+    for who, version in checked.versions.items():
+        seat = p.seat(who)
+        label = seat.tool if hide_roles or p.format == "delphi" else f"{who} ({seat.tool})"
+        changes.append(f"{label} changed from {seat.version} to {version}")
+    return checked.versions, changes
+
+
+def preview_resume(
+    run: store.RunFolder, *, preflight: plan.Preflight | None = None
+) -> dict[str, Any]:
+    """Read the ledger and repeat preflight without approval, dispatch or recovery."""
+    p, _ = records.verify(run)
+    assert p.spec
+    state = control.current_status(run.read_state())
+    if state not in {"interrupted", "waiting", "stopped", "failed"}:
+        raise plan.PlanError("Run cannot resume")
+    ledger = records.Ledger(run)
+    calls = ledger.data["calls"]
+    hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
+    kept, todo, missing = [], [], []
+    budget = 0
+    lost = ledger.uncertain(p)
+    source_rows = None
+    if p.source is not None:
+        parent = records.Ledger(store.find_run(run.root, p.source))
+        source_rows = parent.snapshot(p.source_digest)["records"]
+    for key, who in plan.schedule(p.spec, p.seats, source_rows, p.prior, calls).items():
+        call = calls.get(key, {})
+        name = "private turn" if hidden else key
+        left = p.spec.attempts - call.get("attempts", 0)
+        human = p.seat(who).tool == "human"
+        if call.get("state") == "committed":
+            kept.append(name)
+        elif call.get("skip") or (left <= 0 and not (human and call.get("state") == "started")):
+            missing.append(name)
+        else:
+            todo.append(name)
+            if not human:
+                budget += left
+    changes: list[str] = []
+    refusals: list[str] = []
+    try:
+        if hidden and p.format != "delphi":
+            _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
+        else:
+            _, changes = resume_versions(run, preflight or api.preflight)
+    except plan.PlanError as exc:
+        refusals.append("Preflight refused for private run." if hidden else str(exc))
+    choices = []
+    if lost:
+        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
+            choices.append("retry")
+        choices.append("skip")
+    request = ledger.pending_request
+    awaiting_reply = request is not None and request["expires"] > time.time()
+    return dict(
+        awaiting_reply=awaiting_reply,
+        run=run.id,
+        kept=kept,
+        todo=todo,
+        missing=missing,
+        max_sessions=budget,
+        uncertain=choices,
+        changes=changes,
+        refusals=refusals,
+        resume_command=None
+        if choices or refusals or awaiting_reply
+        else f"comitia resume {run.id}",
+    )
+
+
+def resume(
+    run: store.RunFolder,
+    approve: Approve,
+    *,
+    role: str | None = None,
+    request_id: str | None = None,
+    reply: str | None = None,
+    uncertain: str | None = None,
+    preflight: plan.Preflight | None = None,
+    show_changes: Callable[[list[str]], None] | None = None,
+    hide_roles: bool = False,
+) -> None:
+    with records.lease(run):
+        p, _ = records.verify(run)
+        ledger = records.Ledger(run)
+        pending = ledger.data["pending"]
+        if reply is not None and (
+            not pending
+            or role != pending["role"]
+            or request_id != pending["id"]
+            or pending["expires"] <= time.time()
+            or "reply" in pending
+        ):
+            raise plan.PlanError("Stale or mismatched human reply")
+        if control.current_status(run.read_state()) not in {
+            "interrupted",
+            "waiting",
+            "stopped",
+            "failed",
+        }:
+            raise plan.PlanError("Run cannot resume")
+        lost = ledger.uncertain(p)
+        if lost:
+            assert p.spec
+            if uncertain not in ("retry", "skip"):
+                raise plan.PlanError(
+                    "Uncertain agent calls. Check status and choose retry or skip."
+                )
+            if uncertain == "retry" and all(
+                ledger.data["calls"][key]["attempts"] >= p.spec.attempts for key in lost
+            ):
+                raise plan.PlanError("No attempts left. Use --uncertain skip.")
+        elif uncertain is not None:
+            raise plan.PlanError("No uncertain agent calls")
+        required = effective_approval(
+            load_settings(run.root).approval, records.saved_approval(run, p)
+        )
+        versions, changes = resume_versions(run, preflight or api.preflight, hide_roles=hide_roles)
+        if show_changes is not None:
+            show_changes(changes)
+        elif changes:
+            raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
+        via = approve(required)
+        if not via:
+            raise plan.PlanError("Approval required")
+        for key in lost:
+            ledger.data["calls"][key].update(
+                state="failed",
+                failure_code="uncertain",
+                finished=store.now(),
+                skip=uncertain == "skip",
+                resolved_via=via,
+            )
+        if reply is not None:
+            pending["reply"] = reply
+        if lost or reply is not None:
+            ledger.save()
+        run.update_state(
+            status="starting",
+            reason=None,
+            ended=None,
+            pid=None,
+            approved_via=via,
+            approval=required,
+            resumed_at=store.now(),
+            resuming=True,
+            approved_versions=versions,
+        )
+
+
+def execute(run: store.RunFolder, **kwargs: Any) -> dict[str, Any]:
+    try:
+        if not run.read_state().get("approved_via"):
+            raise plan.PlanError("Approval required")
+        revalidate(run)
+    except Exception as exc:
+        if (
+            run.read_state().get("status") == "starting"
+            and store.read_json(run.plan).get("version") == 2
+        ):
+            run.update_state(status="failed", reason=str(exc))
+        raise
+    return runner.execute(run, **kwargs)

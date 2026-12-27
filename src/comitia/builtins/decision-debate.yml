@@ -1,0 +1,35 @@
+participants:
+  claude:
+    tool: claude
+    effort: high
+    instructions: |
+      The options, the strongest case for each, and a verdict, then what would change it.
+  gemini:
+    tool: antigravity-cli
+    model: gemini-helium
+    effort: high
+    stance: Adopt the proposal
+  codex:
+    tool: codex
+    effort: high
+    stance: Keep the current approach
+exchange:
+  type: debate
+  visibility: shared
+  max_rounds: 3
+providers:
+- anthropic
+- google
+- openai
+turn_timeout: 900
+lead:
+  participant: claude
+  authority: decide
+outputs:
+  verdict:
+    type: decision
+    source: lead
+    primary: true
+  record:
+    type: transcript
+    source: exchange

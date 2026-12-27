@@ -1,0 +1,196 @@
+"""Single durable decision point for each call, independent of report rendering."""
+
+from __future__ import annotations
+
+import copy
+import fcntl
+import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from comitia import store
+from comitia.plan import Inputs, Plan, PlanError, _hash
+from comitia.settings import Approval, effective_approval
+
+
+def digest(value: Any) -> str:
+    return store.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode())
+
+
+def verify_plan(run: store.RunFolder) -> Plan:
+    """Verify a saved plan before following its links, without rereading material."""
+    data = store.read_json(run.plan)
+    if not isinstance(data, dict) or data.get("version") != 2:
+        raise PlanError("Unsupported run format. Historical run left untouched.")
+    plan = Plan.model_validate(data)
+    if (
+        plan.spec is None
+        or _hash(plan) != plan.plan_id
+        or plan.root != str(run.root.resolve())
+        or plan.refusals
+    ):
+        raise PlanError("Plan or captured inputs changed")
+    return plan
+
+
+def verify(run: store.RunFolder) -> tuple[Plan, Inputs]:
+    plan = verify_plan(run)
+    inputs = Inputs.model_validate(store.read_json(run.inputs))
+    if store.sha256(inputs.model_dump_json(exclude_unset=True).encode()) != plan.inputs_sha:
+        raise PlanError("Plan or captured inputs changed")
+    for item in plan.material:
+        if store.sha256((run.material / item.copy_name).read_bytes()) != item.sha256:
+            raise PlanError("Captured material changed")
+    return plan, inputs
+
+
+def saved_approval(run: store.RunFolder, plan: Plan | None = None) -> Approval:
+    """Start or resume can require stricter approval than the original plan."""
+    if plan is None:
+        plan, _ = verify(run)
+    approved = run.read_state().get("approval")
+    if approved not in (None, "none", "host", "strict"):
+        raise PlanError("Invalid saved approval policy")
+    return effective_approval(plan.approval, approved)
+
+
+@contextmanager
+def lease(run: store.RunFolder) -> Iterator[None]:
+    verify(run)
+    with (run.path / ".execution").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise store.StoreError("Execution already owned") from exc
+        yield
+
+
+class Ledger:
+    """Read under a lease when updating. Reports are disposable views of this file."""
+
+    def __init__(self, run: store.RunFolder):
+        self.run = run
+        self.path = run.path / "records.json"
+        self.data: dict[str, Any] = (
+            store.read_json(self.path)
+            if self.path.exists()
+            else {
+                "calls": {},
+                "outputs": {},
+                "pending": None,
+                "sealed": None,
+            }
+        )
+        if not isinstance(self.data, dict):
+            raise store.StoreError("Invalid run ledger")
+
+    @property
+    def pending_request(self) -> dict[str, Any] | None:
+        """Expose an unanswered request only. Queued answers belong to the worker."""
+        request: dict[str, Any] | None = self.data["pending"]
+        return request if request and "reply" not in request else None
+
+    def save(self) -> None:
+        store.write_json(self.path, self.data)
+        with self.path.open("rb") as f:
+            os.fsync(f.fileno())
+        parent = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+
+    def uncertain(self, plan: Plan) -> list[str]:
+        """Queued human answers can be recovered locally without another dispatch."""
+        return [
+            key
+            for key, call in self.data["calls"].items()
+            if call["state"] == "started" and plan.seat(call["role"]).tool != "human"
+        ]
+
+    def begin(self, key: str, role: str, phase: str, limit: int) -> None:
+        call = self.data["calls"].get(key, {})
+        attempts = call.get("attempts", 0)
+        if call.get("state") == "started":
+            raise store.StoreError(f"{key} has an uncertain outcome. No automatic replay.")
+        if call.get("state") == "committed" or attempts >= limit:
+            raise store.StoreError(f"{key} cannot run again")
+        # Keep observed session metadata across retries, never rejected answers.
+        self.data["calls"][key] = {
+            "role": role,
+            "phase": phase,
+            "attempts": attempts + 1,
+            "sessions": call.get("sessions", []),
+            "undispatched": call.get("undispatched", 0),
+            "state": "started",
+            "started": store.now(),
+        }
+        self.save()
+
+    def finish(
+        self, key: str, *, value: Any = None, error: str | None = None, **metadata: Any
+    ) -> None:
+        call = self.data["calls"][key]
+        if call["state"] != "started":
+            raise store.StoreError("No pending attempt")
+        call.update(
+            state="failed" if error else "committed",
+            value=copy.deepcopy(value),
+            error=error,
+            finished=store.now(),
+            **copy.deepcopy(metadata),
+        )
+        self.save()
+
+    @property
+    def incomplete(self) -> bool:
+        """A previous synthesizer's failure does not invalidate the underlying exchange."""
+        return any(
+            key != "synthesis" and call["state"] != "committed"
+            for key, call in self.data["calls"].items()
+        )
+
+    @property
+    def reviewed(self) -> bool:
+        return any(
+            call["phase"] == "claims" and call["state"] == "committed"
+            for call in self.data["calls"].values()
+        )
+
+    @property
+    def reusable(self) -> bool:
+        sealed = self.data["sealed"]
+        return bool(sealed) and (
+            self.reviewed
+            or any(
+                row["kind"] not in {"goal", "material"} and row["id"] != "v0"
+                for row in sealed["body"]["records"]
+            )
+        )
+
+    def seal(self, plan: Plan, records: list[dict[str, Any]]) -> dict[str, Any]:
+        body = {
+            "run": self.run.id,
+            "plan": plan.plan_id,
+            "records": records,
+            "providers": plan.providers,
+            "visibility": plan.visibility,
+        }
+        sealed = {"body": body, "digest": digest(body)}
+        if self.data["sealed"] and self.data["sealed"] != sealed:
+            raise store.StoreError("Cannot replace a sealed exchange")
+        self.data["sealed"] = copy.deepcopy(sealed)
+        self.save()
+        return sealed
+
+    def snapshot(self, expected: str | None = None) -> dict[str, Any]:
+        sealed = self.data["sealed"]
+        if (
+            not sealed
+            or digest(sealed["body"]) != sealed["digest"]
+            or (expected is not None and expected != sealed["digest"])
+        ):
+            raise store.StoreError("Missing or changed exchange")
+        return dict(copy.deepcopy(sealed["body"]))

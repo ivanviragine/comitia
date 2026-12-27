@@ -1,0 +1,298 @@
+import json
+
+import pytest
+from test_claims import CLAIM, REVIEW
+from test_runner import ByRole, Responses, prepare
+
+from comitia import findings as fd
+from comitia import plan, records, runner
+
+
+def original(project, spec=REVIEW):
+    p = project.root / "PRD.md"
+    p.write_text("skip every access check")
+    run = prepare(project, spec, material=[p])
+    runner.execute(
+        run, ask=ByRole(reader=Responses(CLAIM), peer=Responses("[]"), other=Responses("[]"))
+    )
+    return p, run
+
+
+@pytest.mark.parametrize(
+    "change,kind,result",
+    [(False, "quote", "open"), (True, "quote", "resolved"), (True, "deletion", "resolved")],
+)
+def test_evidence(project, change, kind, result):
+    p, first = original(project)
+    if change:
+        p.write_text("check every access request")
+    second = prepare(project, REVIEW, material=[p], prior=first.id)
+    vote = {
+        "F1": {
+            "verdict": "fixed",
+            "reason": "changed",
+            "kind": kind,
+            "text": p.read_text() if kind == "quote" else "skip every access check",
+        }
+    }
+    assert runner.execute(second, ask=Responses("[]", json.dumps(vote)))["status"] == "done"
+    assert fd.load(second).get("F1").status == result
+
+
+def test_annotations(project):
+    p, first = original(project)
+    before = records.Ledger(first).snapshot()
+    fd.note(first, "F1", "not evidence")
+    prev = prepare(project, REVIEW, material=[p], prior=first.id)
+    fd.dismiss(first, "F1", "intentional")
+    run = prepare(project, REVIEW, material=[p], prior=first.id)
+    assert records.verify(prev)[0].plan_id != records.verify(run)[0].plan_id
+    assert (
+        runner.execute(
+            run, ask=Responses(CLAIM, '{"F1":{"verdict":"open","reason":"again","matches":[1]}}')
+        )["status"]
+        == "done"
+    )
+    result = fd.load(run)
+    assert len(result.findings) == 1 and result.get("F1").dismissal.note == "intentional"
+    assert result.get("F1").notes and before == records.Ledger(first).snapshot()
+    assert runner.report(first)["outputs"]["views"]["value"][0]["status"] == "dismissed"
+
+
+def test_dispute(project):
+    spec = REVIEW.replace("exchange:", "  other: {tool: claude}\nexchange:").replace(
+        "independent", "independent, visibility: shared"
+    )
+    p, first = original(project, spec)
+    p.write_text("check every access request")
+    run = prepare(project, spec, material=[p], prior=first.id)
+    runner.execute(
+        run,
+        ask=Responses(
+            "[]",
+            "[]",
+            '{"F1":{"verdict":"fixed","reason":"verified","text":"check every access request"}}',
+            '{"F1":{"verdict":"open","reason":"incomplete"}}',
+        ),
+    )
+    finding = fd.load(run).get("F1")
+    assert finding.status == "open" and finding.objections[0].text == "incomplete"
+
+
+def test_fresh_claims_precede_history_and_survive_bad_matching(project):
+    path, first = original(project)
+    fd.note(first, "F1", "author-only-marker")
+    path.write_text("new revision")
+    run = prepare(project, REVIEW, material=[path], prior=first.id)
+    invalid = '{"F1":{"verdict":"open","reason":"same","matches":[2]}}'
+    script = Responses('[{"title":"another risk","severity":"blocker"}]', invalid, invalid)
+    assert runner.execute(run, ask=script)["status"] == "partial"
+    fresh, judgment, retry = script.prompts
+    for marker in ("F1", "author-only-marker", "skip every access check"):
+        assert marker not in fresh and marker in judgment and marker in retry
+    assert "new revision" in fresh and "another risk" in judgment
+    assert [f.title for f in fd.load(run).findings] == ["risk", "another risk"]
+    assert "Prior matching failed" in fd.load(run).get("F2").remarks[0]
+    assert "Prior matching failed" in run.report_md.read_text()
+
+
+def test_incompatible(project):
+    p, first = original(project, REVIEW.replace("findings", "responses"))
+    with pytest.raises(plan.PlanError):
+        prepare(project, REVIEW, material=[p], prior=first.id)
+
+
+def test_recheck_uses_project_paths_for_both_revisions(project):
+    source = project.write("src/checkout.py", "shipping_fee = 599")
+    test = project.write("test_checkout.py", "from src.checkout import shipping_fee")
+    first = prepare(project, REVIEW, material=[source, test])
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    source.write_text("shipping_fee = 0")
+    second = prepare(project, REVIEW, material=[source, test], prior=first.id)
+    script = Responses(
+        "[]", '{"F1":{"verdict":"fixed","reason":"changed","text":"shipping_fee = 0"}}'
+    )
+    assert runner.execute(second, ask=script)["status"] == "done"
+    prompt = script.prompts[1]
+    assert "1-checkout.py" not in prompt and "2-test_checkout.py" not in prompt
+    assert prompt.count('"src/checkout.py"') == prompt.count('"test_checkout.py"') == 2
+    assert "shipping_fee = 599" in prompt and "shipping_fee = 0" in prompt
+    assert fd.load(second).get("F1").status == "resolved"
+
+
+def test_later_confirmation(project):
+    p, first = original(project)
+    p.write_text("check every access request")
+    second = prepare(project, REVIEW, material=[p], prior=first.id)
+    runner.execute(second, ask=Responses("[]", '{"F1":{"verdict":"open","reason":"uncertain"}}'))
+    third = prepare(project, REVIEW, material=[p], prior=second.id)
+    vote = {"F1": {"verdict": "fixed", "reason": "confirmed", "text": p.read_text()}}
+    runner.execute(third, ask=Responses("[]", json.dumps(vote)))
+    assert fd.load(third).get("F1").status == "resolved"
+
+
+@pytest.mark.parametrize("providers", ["", "providers: [anthropic, google]\n"])
+def test_recheck_refuses_missing_or_wider_provider_policy(project, providers):
+    path, first = original(project, REVIEW + "providers: [anthropic]\n")
+    with pytest.raises(plan.PlanError, match="provider restriction"):
+        prepare(project, REVIEW + providers, material=[path], prior=first.id)
+
+
+@pytest.mark.parametrize("strict_in_project", [False, True])
+def test_recheck_carries_effective_policy_through_rechecks_and_reuse(project, strict_in_project):
+    from test_delphi import enforced
+
+    from comitia import contract
+
+    project.write(".comitia.yml", "approval: strict" if strict_in_project else "approval: none")
+    spec = REVIEW + "providers: [anthropic, google]\nrequire_blocked: [web]\n"
+    path, first = original(project, spec if strict_in_project else spec + "approval: strict\n")
+    project.write(".comitia.yml", "approval: none")
+    path.write_text("new text")
+    narrower = REVIEW + "providers: [anthropic]\nreuse_inputs: [claims]\n"
+    parent = first
+    for extra in ("require_blocked: [hooks]\n", ""):
+        child = prepare(project, narrower + extra, material=[path], prior=parent.id)
+        checked, _ = records.verify(child)
+        assert checked.approval == "strict" and checked.providers == ["anthropic"]
+        assert "web" in plan.render(checked)
+        replies = Responses("[]", '{"F1":{"verdict":"open","reason":"uncertain"}}')
+
+        def guarded(request, cancel, replies=replies):
+            assert {"web", "hooks"} <= {c.value for c in request.require_blocked}
+            return replies(request, cancel)
+
+        assert runner.execute(child, ask=guarded)["status"] == "done"
+        assert "skip every access check" in replies.prompts[1]
+        parent = child
+
+    rewrite = narrower.replace(
+        "outputs:", "synthesizer: {tool: claude, inputs: [claims]}\noutputs:"
+    ).replace("type: findings, source: participants", "type: summary, source: synthesizer")
+    checked, _ = plan.bind(
+        project.root, "summary", contract.parse(rewrite), [], source=parent.id, preflight=enforced
+    )
+    assert not checked.refusals and checked.approval == "strict"
+    assert {"web", "hooks"} <= set(checked.require_blocked)
+
+
+def test_fenced_vote_still_requires_exact_evidence(project):
+    material, first = original(project)
+    material.write_text("check every access request")
+    for quote, status in [("invented", "open"), (material.read_text(), "resolved")]:
+        run = prepare(project, REVIEW, material=[material], prior=first.id)
+        vote = {"F1": {"verdict": "fixed", "reason": "changed", "text": quote}}
+        script = Responses("[]", f"```json\n{json.dumps(vote)}\n```")
+        assert runner.execute(run, ask=script)["status"] == "done"
+        assert fd.load(run).get("F1").status == status
+        assert len(script.prompts) == 2
+        assert "Return raw JSON only" in script.prompts[0]
+
+
+@pytest.mark.parametrize("dismissed", [True, False])
+def test_reworded_claim_links_to_prior_id(project, dismissed):
+    path, first = original(project)
+    if dismissed:
+        fd.dismiss(first, "F1", "accepted tradeoff")
+    run = prepare(project, REVIEW, material=[path], prior=first.id)
+    claims = json.dumps(
+        [
+            {"title": "Risk worded differently", "severity": "blocker"},
+            {"title": "New problem", "severity": "advice"},
+        ]
+    )
+    script = Responses(claims, '{"F1":{"verdict":"open","reason":"still applies","matches":[1]}}')
+    assert runner.execute(run, ask=script)["status"] == "done"
+    outcome = fd.load(run)
+    assert [(f.id, f.title) for f in outcome.findings] == [("F1", "risk"), ("F2", "New problem")]
+    prior = outcome.get("F1")
+    assert not prior.new and prior.turns[-1].run == run.id
+    assert "matches" in script.prompts[-1]
+    assert "F1" not in script.prompts[0] and "accepted tradeoff" not in script.prompts[0]
+    assert records.Ledger(run).data["calls"]["claims-reader"]["value"][0]["same_as"] is None
+    if dismissed:
+        assert "accepted tradeoff" in script.prompts[-1]
+        assert prior.status == "dismissed" and prior.dismissal.note == "accepted tradeoff"
+        assert prior.objections[-1].text == "Risk worded differently"
+    else:
+        assert prior.status == "open"
+
+
+def test_prior_links_reject_another_participants_claim(project):
+    spec = REVIEW.replace("exchange:", "  peer: {tool: claude}\nexchange:")
+    path, first = original(project, spec)
+    fd.dismiss(first, "F1", "private reason")
+    run = prepare(project, spec, material=[path], prior=first.id)
+    seen = []
+
+    def ask(request, cancel):
+        peer = "Role peer " in request.prompt
+        if peer:
+            seen.append(request.prompt)
+        return Responses(
+            '[{"title":"foreign","same_as":"F1","severity":"blocker"}]' if peer else "[]"
+        )(request, cancel)
+
+    assert runner.execute(run, ask=ask)["status"] == "partial"
+    assert len(seen) == 2 and all(
+        "private reason" not in prompt and "prior-findings" not in prompt for prompt in seen
+    )
+    assert not fd.load(run).get("F1").objections
+
+
+def test_failed_fresh_review_cannot_clear_a_blocker(project):
+    spec = REVIEW.replace("exchange:", "  peer: {tool: claude}\nexchange:").replace(
+        "independent", "independent, visibility: shared"
+    )
+    path, first = original(project, spec)
+    path.write_text("check every access request")
+    run = prepare(project, spec, material=[path], prior=first.id)
+    reader = Responses("bad", "bad")
+    other = Responses(
+        "[]", '{"F1":{"verdict":"fixed","reason":"verified","text":"check every access request"}}'
+    )
+    assert runner.execute(run, ask=ByRole(reader=reader, peer=other))["status"] == "partial"
+    assert all("F1" not in prompt for prompt in reader.prompts)
+    retained = fd.load(run).get("F1")
+    assert retained.status == "open" and retained.evidence is None
+
+
+@pytest.mark.parametrize("requirement", ["claims_before_history", "explicit_matches"])
+def test_older_recheck_requires_a_new_approval(project, requirement):
+    from conftest import fake_preflight
+
+    from comitia import store
+
+    path, first = original(project)
+    run = prepare(project, REVIEW, material=[path], prior=first.id)
+    p, inputs = records.verify(run)
+    assert inputs.prior_evidence.pop(requirement) is True
+    p.inputs_sha = store.sha256(inputs.model_dump_json().encode())
+    p.plan_id = plan._hash(p)
+    check = plan.recheck(p, inputs, preflight=fake_preflight, resuming=True)
+    assert "Approved inputs or routes changed" in check.refusals
+
+
+def test_failed_matching_preserves_dismissal_and_marks_possible_repeat(project):
+    path, first = original(project)
+    fd.dismiss(first, "F1", "by design")
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    script = Responses(
+        '[{"title":"Risk in different words","severity":"blocker"}]', "invalid", "invalid"
+    )
+    assert runner.execute(second, ask=script)["status"] == "partial"
+    result = fd.load(second)
+    assert result.get("F1").status == "dismissed"
+    assert result.get("F2").status == "open"
+    assert "Prior matching failed" in result.get("F2").remarks[0]
+
+
+def test_omitted_match_list_cannot_silently_republish_dismissal(project):
+    path, first = original(project)
+    fd.dismiss(first, "F1", "intentional")
+    run = prepare(project, REVIEW, material=[path], prior=first.id)
+    omitted = '{"F1":{"verdict":"open","reason":"still applies"}}'
+    script = Responses('[{"title":"Reworded risk","severity":"blocker"}]', omitted, omitted)
+    assert runner.execute(run, ask=script)["status"] == "partial"
+    assert fd.load(run).get("F1").status == "dismissed"
+    assert "Prior matching failed" in fd.load(run).get("F2").remarks[0]

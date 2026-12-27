@@ -1,0 +1,274 @@
+import json
+
+import pytest
+from conftest import fake_preflight
+from test_binding import DIRECT
+from test_routing import PANEL
+from test_runner import Responses, prepare
+
+from comitia import runner, service, web
+from comitia.web.service import ApiError
+
+
+def test_pending_human_does_not_see_independent_answer(project):
+    run = prepare(project, DIRECT.replace("exchange:", "  other: {human: true}\nexchange:"))
+    ask = Responses("PEER_SECRET")
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    page = web.Service(project.root, can_approve=False)
+    for output in (
+        json.dumps(page.run(str(run.id))),
+        runner.render(runner.report(run)),
+        run.report_json.read_text(),
+        run.report_md.read_text(),
+        run.report_html.read_text(),
+    ):
+        assert "PEER_SECRET" not in output
+    with pytest.raises(ApiError):
+        page.turn(str(run.id), "response-reader")
+    pending = runner.report(run)["pending"]
+    service.resume(run, lambda _: "user", role="other", request_id=pending["id"], reply="mine")
+    assert runner.execute(run, ask=ask)["status"] == "done"
+    assert "PEER_SECRET" in run.report_md.read_text()
+
+
+def test_narrow_synthesizer_does_not_see_already_committed_transcript(project):
+    spec = PANEL.replace(
+        "outputs:",
+        "synthesizer: {human: true, inputs: [verdict]}\noutputs:\n"
+        "  notes: {source: synthesizer, type: summary, primary: true}",
+    )
+    run = prepare(project, spec, goal="SECRET_GOAL")
+    ask = Responses('{"to":["a"],"question":"check"}', "PEER_SECRET", '{"final":"allowed"}')
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    view = web.Service(project.root, can_approve=False).run(str(run.id))
+    assert "allowed" in view["pending"]["prompt"]
+    assert "SECRET" not in json.dumps(view)
+    assert not view["outputs"]
+
+
+def test_waiting_and_queued_across_browser_reads(project):
+    spec = PANEL.replace(
+        "outputs:",
+        "synthesizer: {human: true, inputs: [verdict]}\noutputs:\n"
+        "  notes: {source: synthesizer, type: summary, primary: true}",
+    )
+    run = prepare(
+        project, spec, goal="HIDDEN_GOAL", material=[project.write("HIDDEN_PATH.md", "HIDDEN_BODY")]
+    )
+    ask = Responses('{"to":["a"],"question":"check"}', "HIDDEN_ANSWER", '{"final":"allowed"}')
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight)
+    ref = str(run.id)
+    req = page.run(ref)["pending"]
+    for phase in ("actionable", "queued"):
+        reads = [page.runs(), page.run(ref), page.resumption(ref)]
+        assert "HIDDEN_" not in json.dumps(reads)
+        assert reads[1]["turn_state"] == phase
+        assert "plan" not in reads[1] and "plan" not in reads[2]
+        with pytest.raises(ApiError):
+            page.material(ref)
+        with pytest.raises(ApiError):
+            page.turn(ref, "reply-0-a")
+        if phase == "actionable":
+            service.resume(
+                run,
+                lambda _: "test",
+                role=req["role"],
+                request_id=req["id"],
+                reply='{"notes":"HIDDEN_SUBMISSION"}',
+            )
+    assert runner.execute(run, ask=ask)["status"] == "done"
+    assert "HIDDEN_GOAL" in json.dumps(page.runs())
+
+
+def test_chair_actions_and_corrections(project):
+    recipe = PANEL.replace(
+        "tool: claude, authority: moderate", "human: true, authority: moderate"
+    ).replace("max_rounds: 2", "max_rounds: 1")
+    run = prepare(project, recipe, goal="Question")
+    ask = Responses("Answer")
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight)
+
+    def pending():
+        assert runner.execute(run, ask=ask)["status"] == "waiting"
+        return page.run(str(run.id))["pending"]
+
+    def send(r, value):
+        service.resume(run, lambda _: "test", role=r["role"], request_id=r["id"], reply=value)
+
+    first = pending()
+    assert first["turn_action"]["recipients"] == ["a", "b"]
+    assert first["turn_action"]["authority"] == "moderate"
+    send(first, "wrong")
+    again = pending()
+    assert again["id"] != first["id"]
+    assert again["turn_action"] == {**first["turn_action"], "request_id": again["id"]}
+    assert first["turn_action"]["actions"] == ["ask", "close"]
+    send(again, '{"to":["b"],"question":"ready?"}')
+    last = pending()
+    action = last["turn_action"]
+    assert action["remaining"] == 0 and action["recipients"] == []
+    assert action["actions"] == ["close"]
+    assert action["history"][-2]["to"] == ["b"]
+    assert action["history"][-1]["value"] == "Answer"
+    send(last, '{"final":"yes"}')
+    assert runner.execute(run, ask=ask)["status"] == "done"
+
+
+def test_existing_request_without_action_and_participant_chair(project):
+    from comitia import records
+
+    spec = PANEL.replace(
+        "lead: {tool: claude, authority: moderate}",
+        "  chair: {human: true}\nlead: {participant: chair, authority: decide}",
+    )
+    run = prepare(project, spec)
+    assert runner.execute(run)["status"] == "waiting"
+    ledger = records.Ledger(run)
+    req = ledger.data["pending"]
+    assert req["role"] == "chair"
+    assert req.pop("turn_action")["recipients"] == ["a", "b"]
+    ledger.save()
+    service.resume(
+        run, lambda _: "test", role="chair", request_id=req["id"], reply='{"final":"keep"}'
+    )
+    assert runner.execute(run)["status"] == "done"
+
+
+def test_restricted_mutations_and_preview_refusal(project, monkeypatch):
+    from comitia import plan
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run)["status"] == "waiting"
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight)
+    ref = str(run.id)
+    for attempt in (
+        lambda: page.note(ref, "F1", {"text": "OK"}),
+        lambda: page.dismiss(ref, "F1", {"note": "OK"}),
+        lambda: page.post_preview(ref, {}),
+        lambda: page.post(ref, {}),
+        lambda: page.compare(ref, ref),
+    ):
+        with pytest.raises(ApiError, match="pending request"):
+            attempt()
+
+    def refuse(*args, **kwargs):
+        raise plan.PlanError("HIDDEN_FILE from HIDDEN_ROLE")
+
+    monkeypatch.setattr(service, "resume_versions", refuse)
+    for action in (lambda: page.resumption(ref), lambda: page.resume(ref, {})):
+        with pytest.raises(ApiError) as exc:
+            action()
+        assert "HIDDEN_" not in str(exc.value)
+
+
+@pytest.mark.parametrize("bad", ["invalid", {}, {"id": ""}, {"id": "wrong", "prompt": "SECRET"}])
+def test_malformed_request_is_not_an_owner_view(project, bad):
+    from comitia import records
+
+    run = prepare(project, goal="SECRET")
+    ledger = records.Ledger(run)
+    ledger.data["pending"] = bad
+    ledger.save()
+    page = web.Service(project.root, can_approve=True)
+    assert "SECRET" not in json.dumps(page.runs())
+    with pytest.raises(ApiError) as error:
+        page.run(str(run.id))
+    assert error.value.status == 409
+
+
+def test_changed_audience_during_progress(project, monkeypatch):
+    from comitia import control, records
+
+    run = prepare(project, goal="SECRET")
+    records.Ledger(run).save()
+    run.update_state(status="stopped")
+
+    def change(folder):
+        ledger = records.Ledger(folder)
+        ledger.data["pending"] = dict(
+            id="q", role="lead", prompt="hello", key="key", phase="reply", expires=1, reply="SECRET"
+        )
+        ledger.save()
+        return []
+
+    monkeypatch.setattr(control, "progress", change)
+    with pytest.raises(ApiError, match="active request changed"):
+        web.Service(project.root, can_approve=True).run(str(run.id))
+
+
+def test_preflight_version_disclosure(project):
+    spec = PANEL.replace(
+        "tool: claude, authority: moderate", "human: true, authority: moderate"
+    ).replace("  a:", "  hidden_role:")
+    run = prepare(project, spec)
+    assert runner.execute(run)["status"] == "waiting"
+
+    def updated(req):
+        report = fake_preflight(req)
+        return report.model_copy(
+            update={
+                "provenance": report.provenance.model_copy(update={"installed_version": "1.0.2"})
+            }
+        )
+
+    page = web.Service(project.root, can_approve=True, preflight=updated, spawn=lambda _: None)
+    ref = str(run.id)
+    changes = page.resumption(ref)["version_changes"]
+    assert "1.0.2" in str(changes) and "hidden_role" not in str(changes)
+    with pytest.raises(ApiError, match="versions changed"):
+        page.resume(ref, {})
+    page.resume(ref, {"version_changes": changes})
+
+
+def test_waiting_without_request_has_no_preview(project):
+    from comitia import records
+
+    run = prepare(project)
+    records.Ledger(run).save()
+    run.update_state(status="waiting")
+    page = web.Service(project.root, can_approve=True, preflight=lambda _: pytest.fail("preflight"))
+    with pytest.raises(ApiError, match="verified request"):
+        page.resumption(str(run.id))
+
+
+def test_sealed_exchange_hidden_while_human_synthesizes(project):
+    run = prepare(
+        project,
+        PANEL.replace(
+            "outputs:",
+            "synthesizer: {human: true, inputs: [verdict]}\noutputs:\n"
+            "  notes: {source: synthesizer, type: summary, primary: true}",
+        ),
+    )
+    assert runner.execute(run, ask=Responses('{"final":"allowed"}'))["status"] == "waiting"
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight)
+    for key in ("source", "prior"):
+        with pytest.raises(ApiError, match="pending request"):
+            page.check({"recipe": "brief", key: run.id})
+    with pytest.raises(ApiError, match="pending request"):
+        page.check({"recipe": "brief", "pr": 3, "pr_run": run.id})
+
+
+def test_missing_or_malformed_ledger_stays_restricted(project):
+    from comitia import records
+
+    run = prepare(project, goal="HIDDEN")
+    run.update_state(status="waiting")
+    ledger = records.Ledger(run)
+    ledger.path.unlink()
+    page = web.Service(project.root, can_approve=False)
+    assert page.runs()["runs"][0]["status"] == "unavailable"
+    assert page.run(str(run.id))["turn_state"] == "restricted"
+    assert "HIDDEN" not in json.dumps(page.runs())
+
+
+def test_startup_failure_before_first_ledger(project):
+    from comitia import records
+
+    run = prepare(project, goal="Release check")
+    records.Ledger(run).path.unlink()
+    run.update_state(status="failed", reason="Stopped before startup")
+    page = web.Service(project.root, can_approve=False)
+    assert page.run(str(run.id))["goal"] == "Release check"
+    assert page.runs()["runs"][0]["goal"] == "Release check"

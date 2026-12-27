@@ -64,7 +64,7 @@ _CLAUDE_SKILL_DIR = Path(".claude/skills")
 # Commands only the user may approve.
 # Each a whole word after `comitia`, never one that follows a module name in code
 # (`from comitia import ...`): the hook reads those as starts.
-ASKED = ("run", "dismiss", "post", "resume", "import-journal", "converse", "panel")
+ASKED = ("run", "dismiss", "post", "resume")
 # Commands that start no session and change nothing of the user's.
 ALLOWED = ("check", "status", "report", "runs", "note")
 SANDBOX_EXCLUDED = "comitia"
@@ -72,7 +72,7 @@ COMMAND = "comitia"
 # The hook `setup` installs; Claude Code runs it before every shell command.
 HOOK = "comitia hook"
 # How comitia becomes a plain command on PATH, which Claude Code's rule needs.
-INSTALL = "uv tool install comitia"
+INSTALL = "uv tool install git+https://github.com/ivanviragine/comitia.git@comitia-v2"
 # Programs that start comitia for someone; a rule for `comitia run` does not see past them.
 _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "conda", "mamba"})
 # What Codex puts in the environment of a command it runs: its conversation's ID, and,
@@ -136,8 +136,8 @@ CODEX_SANDBOXED = (
     "anywhere else to get around the sandbox."
 )
 HOOK_REASON = (
-    "comitia refuses a wrapped `comitia run`, `dismiss`, `post`, `resume`, "
-    "`import-journal`, `converse` or `panel` (through `env`, `sh -c`, `uv run`, "
+    "comitia refuses a wrapped `comitia run`, `dismiss`, `post` or `resume` "
+    "(through `env`, `sh -c`, `uv run`, "
     "`python -m`, a path, or a variable set in front of it): the host asks the user only "
     "about the plain command. Run it on its own, exactly as `comitia check` printed it, "
     "starting with `comitia`."
@@ -1030,8 +1030,7 @@ def setup_codex(
         rules.parent.mkdir(parents=True, exist_ok=True)
         rules.write_text(text, encoding="utf-8")
         changes.append(
-            f"Codex now asks before every `comitia run`, `dismiss`, `post`, "
-            f"`resume` and `import-journal` ({rules})"
+            f"Codex now asks before `comitia run`, `dismiss`, `post` and `resume` ({rules})"
         )
     path = codex_home / "hooks.json"
     settings = _read(path)
@@ -1261,8 +1260,8 @@ def setup_antigravity(root: Path, *, strict: bool, home: Path | None = None) -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
     changes.append(
-        "Antigravity now always asks you before every `comitia run`, `dismiss`, `post`, "
-        f"`resume` and `import-journal`, and stops a wrapped one ({path})"
+        "Antigravity now always asks you before `comitia run`, `dismiss`, `post` and `resume` "
+        f"and stops wrapped commands ({path})"
     )
     return changes
 
@@ -1396,8 +1395,8 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     changes.append(
-        "Cursor now asks before every `comitia run`, `dismiss`, `post`, `resume` and "
-        f"`import-journal`, and stops a wrapped one ({path})"
+        "Cursor now asks before `comitia run`, `dismiss`, `post` and `resume` "
+        f"and stops wrapped commands ({path})"
     )
     return changes
 
@@ -2022,7 +2021,7 @@ def setup_claude(root: Path, *, strict: bool) -> list[str]:
     Returns what changed. Existing settings are kept; rules are only added. Unless
     ``strict``, no ``ask`` rules and no hook: Claude Code's own permission settings decide.
     The rules that let the read-only commands run unasked, and running comitia outside
-    the sandbox, are added under every preset: neither approves anything.
+    the sandbox, are added under every policy: neither approves anything.
     """
     changes = _install_skill(root, _CLAUDE_SKILL_DIR)
 

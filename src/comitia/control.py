@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import os
-import signal
+import secrets
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from comitia import diffs, records, store
 from comitia import findings as fd
 from comitia import plan as planning
-from comitia import store
-from comitia.discussion.journal import EventType
 
 ACTIVE = frozenset({"starting", "running"})
 # A run is `starting` only until its process takes over, which takes a moment.
@@ -70,40 +72,36 @@ def _age(started: Any) -> float:
 
 def progress(folder: store.RunFolder) -> list[dict[str, Any]]:
     """Each seat: waiting, writing, answered, stopped or failed, and for how long."""
-    plan = planning.Plan.model_validate(store.read_json(folder.plan))
-    seats: dict[str, dict[str, Any]] = {
-        seat.id: {"participant": seat.id, "model": planning.seat_label(seat), "state": "waiting"}
-        for seat in plan.seats
-    }
-    now = datetime.now(tz=UTC)
-    for event in store.read_events(folder.events):
-        seat = seats.get(str(event.data.get("participant")))
-        if seat is None:
-            continue
-        if event.type is EventType.TURN_STARTED:
-            seat.update(state="writing", phase=event.data.get("phase"), since=event.ts)
-        elif event.type is EventType.TURN_FINISHED:
-            ended = str(event.data.get("status"))
-            outcome = {"succeeded": "answered", "cancelled": "stopped"}.get(ended, "failed")
-            seat.update(state=outcome, error=event.data.get("error"))
-            seat["seconds"] = round(event.data.get("duration_seconds") or 0)
-            seat.pop("since", None)
-    for seat in seats.values():
-        since = seat.pop("since", None)
-        if since is not None:
-            seat["seconds"] = round((now - since).total_seconds())
-    return list(seats.values())
-
-
-def status(folder: store.RunFolder) -> dict[str, Any]:
-    state = folder.read_state()
-    return {
-        "run": folder.id,
-        "recipe": state.get("recipe"),
-        "status": current_status(state),
-        "reason": state.get("reason"),
-        "seats": progress(folder),
-    }
+    plan, _ = records.verify(folder)
+    if plan.format == "delphi":
+        return []
+    ledger = records.Ledger(folder)
+    calls = {c["role"]: c for c in ledger.data["calls"].values()}
+    pending = ledger.pending_request
+    result = []
+    for seat in plan.seats:
+        latest = calls.get(seat.id, {})
+        waiting = pending is not None and pending["role"] == seat.id
+        started = latest.get("started")
+        seconds = None
+        if started and not waiting:
+            end = (
+                datetime.fromisoformat(latest["finished"])
+                if latest.get("finished")
+                else datetime.now(tz=UTC)
+            )
+            seconds = max(0, int((end - datetime.fromisoformat(started)).total_seconds()))
+        result.append(
+            {
+                "participant": seat.id,
+                "model": planning.seat_label(seat),
+                "state": "waiting" if waiting else latest.get("state", "waiting"),
+                "phase": pending["phase"] if pending and waiting else latest.get("phase"),
+                "seconds": seconds,
+                "failure_code": None if waiting else latest.get("failure_code"),
+            }
+        )
+    return result
 
 
 def counts(outcome: fd.Outcome, prior: int | None) -> dict[str, int]:
@@ -120,26 +118,62 @@ def counts(outcome: fd.Outcome, prior: int | None) -> dict[str, int]:
     }
 
 
+def run_label(run: int, material: list[str], goal: str | None) -> str:
+    if material:
+        return ", ".join(diffs.label(path) for path in material)
+    text = " ".join((goal or "").split())
+    text = "".join(c for c in text if c.isprintable())
+    if len(text) > 72:
+        return text[:71].rstrip() + "…"
+    return text or f"Run {run}"
+
+
 def list_runs(root: Path) -> list[dict[str, Any]]:
     rows = []
     for run_id in store.run_ids(root):
         folder = store.RunFolder(root, run_id)
         if not folder.exists():
             continue
-        plan = store.read_json(folder.plan)
-        state = folder.read_state()
+        try:
+            plan = store.read_json(folder.plan)
+            state = folder.read_state()
+            recipe = plan["recipe"]
+            material = [item["path"] for item in plan["material"]]
+            if not isinstance(recipe, str) or not all(isinstance(path, str) for path in material):
+                raise ValueError("Invalid saved run metadata")
+            if not store.exportable((recipe, material, plan.get("goal"), plan.get("prior"), state)):
+                raise ValueError("Unreadable saved run metadata")
+            label = run_label(run_id, material, plan.get("goal"))
+            status = current_status(state)
+            complete = state.get("status") in {"done", "partial"}
+            reusable = state.get("reusable")
+            if (
+                reusable is None
+                and complete
+                and plan.get("version") == 2
+                and not plan.get("source")
+            ):
+                # Runs saved before the list included this flag.
+                reusable = records.Ledger(folder).reusable
+        except (store.StoreError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            # Keep the ID visible without offering an unreadable run for reuse.
+            plan, state, status = {}, {}, "unavailable"
+            recipe, material, label = "unknown", [], f"Run {run_id} unavailable"
+            complete = reusable = False
         row: dict[str, Any] = {
             "run": run_id,
-            "recipe": plan["recipe"],
-            "material": [item["path"] for item in plan["material"]],
+            "recipe": recipe,
+            "material": material,
+            "label": label,
             "goal": plan.get("goal"),
             "prior": plan.get("prior"),
-            "status": current_status(state),
+            "status": status,
+            "reusable": complete and bool(reusable),
             "started": state.get("started"),
             "ended": state.get("ended"),
             "counts": None,
         }
-        if folder.findings.is_file():
+        if plan and folder.findings.is_file():
             try:
                 row["counts"] = counts(fd.load(folder), plan.get("prior"))
             except (fd.FindingError, store.StoreError, ValueError):
@@ -148,9 +182,36 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+@contextmanager
+def cancellation(folder: store.RunFolder, event: threading.Event) -> Iterator[str]:
+    """Route a stop from any process to this execution's event only."""
+    token = secrets.token_hex(16)
+    marker = folder.path / f".stop-{token}"
+    done = threading.Event()
+
+    def listen() -> None:
+        while not done.wait(0.1):
+            if marker.exists():
+                event.set()
+                return
+
+    watcher = threading.Thread(target=listen, daemon=True)
+    watcher.start()
+    try:
+        yield token
+    finally:
+        done.set()
+        watcher.join()
+        marker.unlink(missing_ok=True)
+
+
 def stop(folder: store.RunFolder) -> None:
+    records.verify(folder)
     state = folder.read_state()
     pid = state.get("pid")
     if state.get("status") != "running" or not isinstance(pid, int) or not alive(pid):
         raise ControlError(f"Run {folder.id} is not running (status: {current_status(state)}).")
-    os.kill(pid, signal.SIGTERM)
+    token = state.get("stop_token")
+    if not isinstance(token, str) or len(token) != 32 or not token.isalnum():
+        raise ControlError("This execution does not support cooperative stopping.")
+    (folder.path / f".stop-{token}").touch()

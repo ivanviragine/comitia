@@ -1,0 +1,198 @@
+import json
+
+from test_delphi import DELPHI, build, enforced
+from test_routing import PANEL
+from test_runner import DIRECT, prepare
+from typer.testing import CliRunner
+
+from comitia import commands, records, runner, service
+
+
+def test_check_keeps_turns_and_counts_attempts_without_mutating(project):
+    run = prepare(project, DIRECT.replace("exchange:", "  peer: {tool: claude}\nexchange:"))
+    ledger = records.Ledger(run)
+    ledger.begin("response-reader", "reader", "response", 2)
+    ledger.finish("response-reader", value="PRIVATE")
+    ledger.begin("response-peer", "peer", "response", 2)
+    run.update_state(status="stopped")
+
+    def snapshot():
+        return {p: p.read_bytes() for p in run.path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["kept"] == ["response-reader"] and data["todo"] == ["response-peer"]
+    assert data["max_sessions"] == 1 and data["uncertain"] == ["retry", "skip"]
+    assert "PRIVATE" not in result.output and snapshot() == before
+
+
+def test_early_close_and_changed_input(project):
+    path = project.root / "PRD.md"
+    run = prepare(project, PANEL, material=[path])
+    ledger = records.Ledger(run)
+    ledger.begin("lead-0", "lead", "dispatch", 2)
+    ledger.finish("lead-0", value={"final": "PRIVATE"})
+    run.update_state(status="stopped")
+    out = service.preview_resume(run)
+    assert out["max_sessions"] == 0 and out["todo"] == []
+    path.write_text("changed")
+    checked = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
+    assert checked.exit_code == 2 and json.loads(checked.output)["refusals"]
+    assert run.read_state()["status"] == "stopped"
+
+
+def test_no_member_calls_after_immediate_human_close(project):
+    spec = PANEL.replace("lead: {tool: claude", "lead: {human: true").replace(
+        "type: transcript, source: exchange", "type: findings, source: participants"
+    )
+    run = prepare(project, spec)
+    assert runner.execute(run)["status"] == "waiting"
+    req = runner.report(run)["pending"]
+    service.resume(
+        run, lambda _: "terminal", role="lead", request_id=req["id"], reply='{"final":"Done"}'
+    )
+    assert runner.execute(run)["status"] == "waiting"
+    assert runner.report(run)["pending"]["phase"] == "claims"
+    data = service.preview_resume(run)
+    assert data["max_sessions"] == 0 and len(data["todo"]) == 1
+    assert "lead" not in json.dumps(data)
+    assert data["awaiting_reply"] and data["resume_command"] is None
+
+
+def test_anonymous_preview(project):
+    run = build(project, DELPHI)
+    run.update_state(status="stopped")
+    out = service.preview_resume(run, preflight=enforced)
+    assert out["max_sessions"] == 6 and "secret" not in json.dumps(out)
+
+
+def test_anonymous_preview_redacts_preflight_refusal(project, monkeypatch):
+    from comitia import plan
+
+    run = build(project, DELPHI)
+    run.update_state(status="stopped")
+
+    def refuse(*args):
+        raise plan.PlanError("secret has a changed provider route")
+
+    monkeypatch.setattr(service, "resume_versions", refuse)
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
+    assert result.exit_code == 2 and "secret" not in result.output
+    data = json.loads(result.output)
+    assert data["refusals"] and data["resume_command"] is None
+
+
+def test_preview_rejects_actions_and_displays_remaining_work(project):
+    run = prepare(project)
+    run.update_state(status="stopped")
+    cli = CliRunner()
+    args = ["resume", str(run.id), "--check"]
+    for action in [["--uncertain", "retry"], ["--background"], ["--reply", "no"]]:
+        result = cli.invoke(commands.app, [*args, *action])
+        assert result.exit_code != 0 and "Use --check alone" in result.output
+    shown = cli.invoke(commands.app, args)
+    assert shown.exit_code == 0 and "response-reader" in shown.output
+    assert "Sessions: at most 2 more" in shown.output
+    assert run.read_state()["status"] == "stopped"
+
+
+def test_exhausted_uncertain_turn_is_missing(project):
+    run = prepare(project, DIRECT + "attempts: 1\n")
+    ledger = records.Ledger(run)
+    ledger.begin("response-reader", "reader", "response", 1)
+    run.update_state(status="stopped")
+    preview = service.preview_resume(run)
+    assert preview["missing"] == ["response-reader"]
+    assert preview["uncertain"] == ["skip"] and preview["max_sessions"] == 0
+
+
+def test_committed_targets_and_revision_stop_narrow_the_preview(project):
+    from test_drafts import CHANGE, DRAFT
+
+    panel = prepare(project, PANEL)
+    ledger = records.Ledger(panel)
+    ledger.begin("lead-0", "lead", "dispatch", 2)
+    ledger.finish("lead-0", value={"to": ["a"], "question": "read?"})
+    panel.update_state(status="stopped")
+    preview = service.preview_resume(panel)
+    assert "reply-0-a" in preview["todo"] and "reply-0-b" not in preview["todo"]
+    assert preview["max_sessions"] == 10
+
+    draft = prepare(project, DRAFT, material=[project.root / "PRD.md"])
+    ledger = records.Ledger(draft)
+    ledger.begin("critique-0-reader", "reader", "critique", 2)
+    ledger.finish("critique-0-reader", value="clarify")
+    ledger.begin("v1", "editor", "revise", 2)
+    ledger.finish("v1", value=CHANGE)
+    draft.update_state(status="stopped")
+    preview = service.preview_resume(draft)
+    assert not preview["todo"] and preview["max_sessions"] == 0
+
+
+def test_exhausted_lead_cannot_dispatch_more_sessions(project):
+    panel = prepare(project, PANEL + "attempts: 1\n")
+    ledger = records.Ledger(panel)
+    ledger.begin("lead-0", "lead", "dispatch", 1)
+    ledger.finish("lead-0", error="invalid")
+    panel.update_state(status="stopped")
+    preview = service.preview_resume(panel)
+    assert preview["missing"] == ["lead-0"]
+    assert not preview["todo"] and preview["max_sessions"] == 0
+
+
+def test_failed_closing_turn_prevents_claims_even_with_an_earlier_turn(project):
+    from test_claims import REVIEW
+    from test_runner import Responses
+
+    spec = REVIEW.replace("type: independent", "type: discussion, max_rounds: 2")
+    run = prepare(project, spec + "attempts: 1\n")
+    ledger = records.Ledger(run)
+    ledger.begin("round-1-reader", "reader", "round", 1)
+    ledger.finish("round-1-reader", value="opening")
+    ledger.begin("round-2-reader", "reader", "round", 1)
+    ledger.finish("round-2-reader", error="invalid")
+    run.update_state(status="stopped")
+    preview = service.preview_resume(run)
+    assert preview["todo"] == [] and preview["max_sessions"] == 0
+    assert preview["kept"] == ["round-1-reader"] and preview["missing"] == ["round-2-reader"]
+    service.resume(run, lambda _: "terminal")
+    script = Responses()
+    runner.execute(run, ask=script)
+    assert not script.prompts and "claims-reader" in runner.report(run)["failures"]
+
+
+def test_extraction_preview_uses_sealed_closing_turns(project):
+    from test_runner import Responses
+
+    spec = (
+        DIRECT.replace("exchange:", "  peer: {tool: claude}\nexchange:")
+        .replace("type: independent", "type: discussion, max_rounds: 2, visibility: shared")
+        .replace("responses, source: participants", "transcript, source: exchange")
+    )
+    parent = prepare(project, spec)
+    ledger = records.Ledger(parent)
+    p, _ = records.verify(parent)
+    rows = []
+    for n, who in [(1, "reader"), (1, "peer"), (2, "peer")]:
+        key = f"round-{n}-{who}"
+        rows.append(dict(id=key, role=who, kind="shared_turns", value="text", audience=None))
+    ledger.begin("round-2-reader", "reader", "round", 1)
+    ledger.finish("round-2-reader", error="invalid")
+    ledger.seal(p, rows)
+    parent.update_state(status="partial")
+    child = prepare(
+        project,
+        spec.replace("transcript, source: exchange", "findings, source: participants"),
+        goal=None,
+        source=parent.id,
+    )
+    child.update_state(status="stopped")
+    preview = service.preview_resume(child)
+    assert preview["todo"] == ["claims-peer"]
+    assert preview["max_sessions"] == records.verify(child)[0].max_sessions == 2
+    service.resume(child, lambda _: "terminal")
+    script = Responses("[]")
+    assert runner.execute(child, ask=script)["status"] == "partial"
+    assert len(script.prompts) == 1

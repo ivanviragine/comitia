@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any
 
 from crossby.api import company_name
 
-from comitia import diffs, store
+from comitia import diffs, records, store
 from comitia import findings as fd
 from comitia.plan import Plan
 
@@ -30,6 +31,10 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 class PostError(Exception):
     """The findings cannot be composed or sent as asked."""
+
+
+class StalePullRequestError(PostError):
+    """The approved review no longer matches the live pull request."""
 
 
 @dataclass(frozen=True)
@@ -60,7 +65,13 @@ class Post:
     def digest(self) -> str:
         """Names this exact content, so what is sent is what was shown."""
         payload = json.dumps(
-            [self.run, self.destination, self.body, [vars(item) for item in self.comments]],
+            [
+                self.run,
+                self.destination,
+                self.findings,
+                self.body,
+                [vars(item) for item in self.comments],
+            ],
             sort_keys=True,
         )
         return store.sha256(payload.encode())[:12]
@@ -69,6 +80,9 @@ class Post:
     def where(self) -> str:
         if self.destination is None:
             return "Markdown"
+        if "repo" in self.destination:
+            d = self.destination
+            return f"{d['repo']}#{d['pr']} at {d['head']}"
         return f"pull request #{self.destination['pr']}"
 
 
@@ -108,8 +122,9 @@ def locate(diff: str, quote: str) -> tuple[str, int, str] | None:
     An added line wins over an unchanged one, and that over a removed one:
     a review is about what the change brings.
     """
+    # Git counts LF-delimited lines. Other separators can occur inside source text.
     needle = next(
-        (line.lstrip("+-").strip() for line in quote.splitlines() if line.lstrip("+-").strip()),
+        (line.lstrip("+-").strip() for line in quote.split("\n") if line.lstrip("+-").strip()),
         "",
     )
     if len(needle) < MIN_QUOTE_CHARS:
@@ -118,7 +133,7 @@ def locate(diff: str, quote: str) -> tuple[str, int, str] | None:
     old = new = 0
     in_hunk = False
     found: dict[str, tuple[str, int, str]] = {}
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if line.startswith("diff --git "):
             path, in_hunk = None, False
         elif line.startswith("+++ ") and not in_hunk:
@@ -156,36 +171,72 @@ def _reviewers(plan: Plan) -> str:
     return ", ".join(seats) + (f" · {families}" if families else "")
 
 
-def compose(root: Path, folder: store.RunFolder, wanted: list[str] | None = None) -> Post:
+def compose(
+    root: Path, folder: store.RunFolder, wanted: list[str] | None = None, *, local: bool = False
+) -> Post:
     """What posting this run would send: the review body and its line comments."""
     try:
         outcome = fd.load(folder)
     except fd.FindingError as exc:
         raise PostError(str(exc)) from None
-    plan = Plan.model_validate(store.read_json(folder.plan))
+    plan, _ = records.verify(folder)
     chosen = choose(outcome, wanted)
     target = destination(root, plan)
+    if (
+        not plan.spec
+        or "findings" not in plan.spec.kinds
+        or folder.read_state()["status"] not in ("done", "partial")
+    ):
+        raise PostError("Expected completed findings")
+    if plan.format != "independent" and plan.visibility == "private":
+        raise PostError("Cannot post private claims")
+    if plan.source is not None and any(o.grouping for o in plan.spec.outputs.values()):
+        parent = store.find_run(root, plan.source)
+        records.verify(parent)
+        snapshot = records.Ledger(parent).snapshot(plan.source_digest)
+    else:
+        snapshot = records.Ledger(folder).snapshot()
+    claims = {r["id"]: r["value"] for r in snapshot["records"] if r["kind"] == "claims"}
+    for f in chosen:
+        original = claims.get(f.id)
+        if not original or any(
+            original[k] != getattr(f, k)
+            for k in ("title", "detail", "severity", "quotes", "raised_by")
+        ):
+            raise PostError("Unauthenticated claim")
+    if local or plan.destination is None:
+        target = None
+    elif not target or target["pr"] != plan.destination["pr"]:
+        raise PostError("PR destination changed")
+    else:
+        try:
+            diffs.repository_parts(plan.destination["repo"])
+        except diffs.DiffError as exc:
+            raise StalePullRequestError(str(exc)) from exc
+        try:
+            if diffs.revision(root, target["pr"], plan.destination["repo"]) != plan.destination:
+                raise StalePullRequestError("PR revision changed")
+        except diffs.DiffError as exc:
+            raise PostError(str(exc)) from exc
     warnings: list[str] = []
     comments: list[Comment] = []
-    if target is not None:
-        copy = (folder.material / target["copy_name"]).read_text(encoding="utf-8")
+    if target is not None and plan.destination is not None:
+        copy = (folder.material / target["copy_name"]).read_bytes().decode("utf-8")
         try:
-            current = diffs.fetch_pull_request(root, target["pr"])
+            current = diffs.fetch_pull_request(root, target["pr"], plan.destination["repo"])
         except diffs.DiffError as exc:
             raise PostError(str(exc)) from None
         if current != copy:
-            warnings.append(
-                f"Pull request #{target['pr']} changed since run {folder.id} reviewed it, so "
-                "findings are not placed on lines; they all go in the review body."
+            raise StalePullRequestError("PR diff changed")
+        for finding in chosen:
+            place = next(
+                (hit for quote in finding.quotes if (hit := locate(copy, quote)) is not None),
+                None,
             )
-        else:
-            for finding in chosen:
-                place = next(
-                    (hit for quote in finding.quotes if (hit := locate(copy, quote)) is not None),
-                    None,
-                )
-                if place is not None:
-                    comments.append(Comment(finding.id, *place, body=_block(finding)))
+            if place is not None:
+                comments.append(Comment(finding.id, *place, body=_block(finding)))
+    if target:
+        warnings.extend(_uncertain(folder, {finding.id for finding in chosen}))
     for earlier in posts(folder):
         warnings.append(
             f"Run {folder.id} was already posted to {earlier.get('where')} on "
@@ -194,17 +245,12 @@ def compose(root: Path, folder: store.RunFolder, wanted: list[str] | None = None
 
     placed = {comment.finding: comment for comment in comments}
     count = len(chosen)
-    if any(f.who == "the report writer" and f.phase == "report" for f in outcome.failures):
-        merged = "The report writer failed; findings are listed unmerged."
-    elif any(e.data.get("participant") == plan.writer.id for e in store.read_events(folder.events)):
-        merged = "A report writer merged what they said."
-    else:
-        merged = "No new findings to merge, so no report writer ran."
+    merged = "Original participant findings."
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",
         f"Run {folder.id} of `{plan.recipe}`. Reviewers: {_reviewers(plan)}. Each reviewed "
-        f"the change on its own. {merged}",
+        f"the change. {merged}",
         "",
     ]
     for finding in chosen:
@@ -219,7 +265,7 @@ def compose(root: Path, folder: store.RunFolder, wanted: list[str] | None = None
         lines.append("")
     return Post(
         run=folder.id,
-        destination={"pr": target["pr"]} if target is not None else None,
+        destination=None if local else plan.destination,
         findings=tuple(finding.id for finding in chosen),
         body="\n".join(lines).rstrip() + "\n",
         comments=tuple(comments),
@@ -251,10 +297,14 @@ def preview(post: Post) -> str:
 # -- sending ---------------------------------------------------------------------
 
 
+class RefusedError(PostError):
+    """The request did not start or the server definitively rejected it."""
+
+
 def _gh(root: Path, arguments: list[str], payload: dict[str, Any]) -> dict[str, Any]:
     try:
         done = subprocess.run(
-            ["gh", *arguments],
+            ["gh", *arguments, "--include"],
             cwd=root,
             input=json.dumps(payload).encode(),
             capture_output=True,
@@ -262,25 +312,110 @@ def _gh(root: Path, arguments: list[str], payload: dict[str, Any]) -> dict[str, 
             check=False,
         )
     except FileNotFoundError:
-        raise PostError("Posting to a pull request needs `gh`, which is not installed.") from None
+        raise RefusedError(
+            "Posting to a pull request needs `gh`, which is not installed."
+        ) from None
     except subprocess.TimeoutExpired:
-        raise PostError(f"GitHub did not answer within {_TIMEOUT}s; nothing was posted.") from None
-    if done.returncode != 0:
-        reason = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()
-        raise PostError(f"GitHub refused the review: {reason[-1] if reason else 'no reason given'}")
+        raise PostError(f"GitHub did not answer within {_TIMEOUT}s; check delivery.") from None
+    # Only trust the HTTP status line emitted by gh --include. Error text can
+    # quote arbitrary status codes, including ones from an unrelated request.
+    headers, _, body = done.stdout.replace(b"\r\n", b"\n").partition(b"\n\n")
+    match = re.match(rb"HTTP/[0-9.]+ (\d{3})\b", headers)
+    status = int(match[1]) if match else None
+    if status in {400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429}:
+        raise RefusedError(
+            f"GitHub refused this review (HTTP {status}). "
+            "Correct the issue and approve a new attempt."
+        )
+    if done.returncode or status is None or not 200 <= status < 300:
+        raise PostError("Delivery uncertain. Check the pull request before taking further action.")
     try:
-        answer = json.loads(done.stdout.decode("utf-8", "replace"))
+        answer = json.loads(body)
     except ValueError:
-        raise PostError("GitHub's answer could not be read; check the pull request.") from None
-    return answer if isinstance(answer, dict) else {}
+        raise PostError("GitHub's answer could not be read. Check the pull request.") from None
+    if not isinstance(answer, dict) or not answer.get("html_url"):
+        raise PostError("Missing review URL. Check the pull request.")
+    return answer
+
+
+def _uncertain(folder: store.RunFolder, selected: set[str]) -> list[str]:
+    notices = []
+    for digest, entry in records.Ledger(folder).data.get("delivery", {}).items():
+        if entry["state"] != "sending":
+            continue
+        # An older journal has no selection, so any selection could overlap.
+        if entry.get("findings") and selected.isdisjoint(entry["findings"]):
+            continue
+        token = entry.get("attempt", digest)
+        notices.append(
+            f"Already attempted delivery of {digest}. Check the PR for these findings. "
+            f"Only if absent, record this with comitia post {folder.id} --mark-undelivered {token}."
+        )
+    return notices
+
+
+def mark_undelivered(folder: store.RunFolder, token: str, *, approved_via: str) -> None:
+    """Record manual verification, without submitting a review."""
+    with records.lease(folder):
+        ledger = records.Ledger(folder)
+        for digest, entry in ledger.data.get("delivery", {}).items():
+            if entry.get("attempt", digest) != token or entry["state"] != "sending":
+                continue
+            if not approved_via or any(p.get("digest") == digest for p in posts(folder)):
+                raise PostError("Cannot clear a recorded delivery or bypass approval.")
+            entry.update(
+                state="failed",
+                verified_by=approved_via,
+                verified_at=store.now(),
+                reason="Confirmed absent on the pull request",
+            )
+            ledger.save()
+            return
+        raise PostError("No such uncertain delivery. Check the latest preview.")
 
 
 def send(root: Path, folder: store.RunFolder, post: Post, *, approved_via: str) -> str:
     """Post the review as a comment (never an approval or a request for changes)."""
     if post.destination is None:
         raise PostError(f"Run {post.run} did not review a pull request; there is nowhere to post.")
+    with records.lease(folder):
+        actual = compose(root, folder, list(post.findings))
+        if not approved_via or post.digest != actual.digest or post.run != folder.id:
+            raise PostError("Post changed or not approved")
+        journal = records.Ledger(folder)
+        if notices := _uncertain(folder, set(post.findings)):
+            raise PostError(" ".join(notices))
+        pending = journal.data.setdefault("delivery", {})
+        previous = pending.get(post.digest)
+        if previous and previous["state"] != "failed":
+            raise PostError("Already attempted. Verify delivery before retrying.")
+        pending[post.digest] = {
+            "state": "sending",
+            "attempt": secrets.token_hex(8),
+            "findings": list(post.findings),
+            "approved_via": approved_via,
+            "at": store.now(),
+        }
+        if previous:
+            pending[post.digest]["refusals"] = [*previous.pop("refusals", []), previous]
+        journal.save()
+        try:
+            url = _deliver(root, folder, actual, approved_via)
+        except RefusedError as exc:
+            pending[post.digest].update(state="failed", reason=str(exc))
+            journal.save()
+            raise
+        pending[post.digest].update(state="posted", url=url)
+        journal.save()
+        return url
+
+
+def _deliver(root: Path, folder: store.RunFolder, post: Post, approved_via: str) -> str:
+    assert post.destination
     number = post.destination["pr"]
     payload: dict[str, Any] = {"event": "COMMENT", "body": post.body}
+    host, repo = diffs.repository_parts(post.destination["repo"])
+    payload["commit_id"] = post.destination["head"]
     if post.comments:
         payload["comments"] = [
             {"path": c.path, "line": c.line, "side": c.side, "body": c.body} for c in post.comments
@@ -289,9 +424,11 @@ def send(root: Path, folder: store.RunFolder, post: Post, *, approved_via: str) 
         root,
         [
             "api",
+            "--hostname",
+            host,
             "--method",
             "POST",
-            f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews",
+            f"repos/{repo}/pulls/{number}/reviews",
             "--input",
             "-",
         ],

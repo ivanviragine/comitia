@@ -1,28 +1,29 @@
-"""Whole-panel allocation, launch recheck, and approved resume."""
-
-from __future__ import annotations
+"""Quota planning and approval use the same bounded schedule as the v2 runner."""
 
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
-from conftest import Project
 from crossby import api
+from test_delphi import enforced
+from test_runner import Responses
 
-from comitia import engine, recipe, store
-from comitia.plan import Plan
+from comitia import capacity, contract, engine, plan, records, runner, web
 
-PANEL = """\
-format: panel
-participants:
-  - id: first
+PANEL = """participants:
+  first:
     tool: grok
     model: composer-2.5
     capacity_candidates:
       - {tool: antigravity-cli, model: gemini-4-neon}
-  - {id: second, tool: grok, model: composer-2.5}
-  - {id: third, tool: codex, model: gpt-6}
-limits: {max_rounds: 2}
+  second: {tool: grok, model: composer-2.5}
+  third: {tool: codex, model: gpt-6}
+lead: {human: true, authority: decide}
+exchange: {type: panel, max_rounds: 2, visibility: shared}
+synthesizer: {tool: grok, model: composer-2.5, inputs: [shared_turns]}
+outputs:
+  decision: {source: lead, type: decision, primary: true}
+  notes: {source: synthesizer, type: summary}
 providers: [xai, google, openai]
 """
 
@@ -61,125 +62,145 @@ def _quota(
     )
 
 
-def test_plan_combines_fixed_seats_writer_and_bounded_rounds(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project.write("recipes/capacity.yml", PANEL)
-    observed = datetime(2026, 12, 1, tzinfo=UTC)
-    remaining = 64.0
+@pytest.fixture
+def quota(monkeypatch):
+    remaining = {"grok": 80, "antigravity-cli": 80, "codex": 60}
 
-    def quota(targets: tuple[api.CapacityTarget, ...], **_: object) -> list[api.CapacityPreview]:
-        return [
-            _quota(target, remaining, 4 if target.tool is api.AIToolID.GROK else 15, observed)
-            for target in targets
-        ]
-
-    read = Mock(side_effect=quota)
-    monkeypatch.setattr(api, "preview_capacity", read)
-    plan, _inputs = project.plan(name="capacity")
-    assert plan.refusals == []
-    assert plan.seat("first").tool == plan.writer.tool == "grok"
-    assert plan.capacity is not None
-    assert plan.max_sessions == 18
-    [pool] = plan.capacity.pools
-    assert pool.seats == ["first", "second", "writer"]
-    assert pool.sessions == 14
-    assert pool.estimated_sessions == 8
-    assert pool.demand == 32
-    assert pool.continuation_demand == 24
-    assert pool.confidence == "low"
-    assert pool.observed_at == observed
-    assert any("third" in detail for detail in plan.capacity.unknown)
-    assert "pool unverified" in " ".join(plan.capacity.unknown)
-    assert "capacity" in plan.preview() and "capacity" not in plan.dump()
-    read.assert_called_once()
-
-    remaining = 61.0
-    observed = datetime(2026, 12, 2, tzinfo=UTC)
-    updated, _inputs = project.plan(name="capacity")
-    assert updated.plan_id == plan.plan_id
-    assert updated.capacity is not None and updated.capacity.limiting_window is not None
-    assert updated.capacity.limiting_window.observed_at == observed
-    assert (
-        recipe.parse(recipe.render(recipe.parse(PANEL, name="example")), name="roundtrip")
-        .participants[0]
-        .capacity_candidates
-    )
-
-
-def test_pool_overrun_selects_other_binding_and_resume_declines_to_reseat(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project.write("recipes/capacity.yml", PANEL)
-    grok = 96.0
-
-    def quota(targets: tuple[api.CapacityTarget, ...], **_: object) -> list[api.CapacityPreview]:
+    def probe(targets, **_):
         return [
             _quota(
                 target,
-                grok if target.tool is api.AIToolID.GROK else 80,
-                8 if target.tool is api.AIToolID.GROK else 14,
+                remaining[target.tool.value],
+                4 if target.tool is api.AIToolID.GROK else 15,
                 datetime.now(UTC),
             )
             for target in targets
         ]
 
-    monkeypatch.setattr(api, "preview_capacity", quota)
-    approved, inputs = project.plan(name="capacity")
-    assert approved.seat("first").tool == "grok" and approved.refusals == []
+    monkeypatch.setattr(api, "preview_capacity", Mock(side_effect=probe))
+    return remaining
+
+
+def check(project, text=PANEL):
+    return plan.bind(
+        project.root, "panel", contract.parse(text), [], goal="go?", preflight=enforced
+    )
+
+
+def test_fixed_seats_and_synthesizer_share_one_pool(project, quota):
+    p, _ = check(project)
+    assert not p.refusals and p.max_sessions == 14
+    assert p.capacity_seats == {"first"}
+    [pool] = p.capacity.pools
+    assert pool.seats == ["first", "second", "synthesizer"]
+    assert pool.sessions == pool.estimated_sessions == 10
+    assert pool.demand == 40 and pool.remaining == 80
+    assert any("third" in line for line in p.capacity.unknown)
+    assert "Limiting window" in plan.render(p)
+    assert p.preview()["capacity"]["pools"] and "capacity" not in p.dump()
+    api.preview_capacity.assert_called_once()
+    assert contract.parse(contract.render(p.spec)) == p.spec
+    quota["grok"] = 77
+    refreshed, _ = check(project)
+    assert refreshed.plan_id == p.plan_id
+    assert refreshed.capacity.pools[0].remaining == 77
+    project.write("recipes/panel.yml", PANEL)
+    page = web.Service(project.root, can_approve=True, preflight=enforced)
+    shown = page.check({"recipe": "panel", "goal": "go?"})
+    assert shown["plan"]["capacity_lines"]
+
+
+def test_recheck_wont_reseat_after_approval(project, quota):
+    approved, inputs = check(project)
     run = engine.prepare(project.root, approved, inputs)
-    grok = 28.0
-    proposed, _ = project.plan(name="capacity")
-    assert proposed.refusals == []
-    assert proposed.seat("first").tool == proposed.writer.tool == "antigravity-cli"
+    quota["grok"] = 30
+    proposed, _ = check(project)
+    assert not proposed.refusals and proposed.seat("first").tool == "antigravity-cli"
     assert proposed.plan_id != approved.plan_id
-    ask, panel = Mock(), Mock()
-    for resume in (False, True):
-        result = engine.execute(run, ask=ask, panel=panel, resume=resume)
-        assert result["status"] == "failed"
-        assert "exceeds current quota" in result["reason"]
-    ask.assert_not_called()
-    panel.assert_not_called()
-    saved = Plan.model_validate(store.read_json(run.plan))
-    assert saved.seat("first").tool == saved.writer.tool == "grok"
-    assert saved.plan_id == approved.plan_id
+    for resuming in (False, True):
+        checked = plan.recheck(approved, inputs, preflight=enforced, resuming=resuming)
+        assert any("exceeds current quota" in error for error in checked.refusals)
+    assert records.verify_plan(run).seat("first").tool == "grok"
 
 
-def test_constructor_rejects_candidate_outside_provider_allowlist(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project.write(
-        "recipes/capacity.yml",
-        PANEL.replace("providers: [xai, google, openai]", "providers: [xai, openai]"),
+def test_resume_counts_only_unfinished_calls_and_keeps_original_assignment(project, quota):
+    p, inputs = check(project)
+    quota["grok"] = 10
+    # A chair who closes early leaves only two possible synthesis attempts.
+    checked = plan.recheck(
+        p,
+        inputs,
+        preflight=enforced,
+        resuming=True,
+        calls={"lead-0": {"state": "committed", "value": {"final": "done"}, "attempts": 1}},
     )
-    now = datetime.now(UTC)
-
-    def quota(targets: tuple[api.CapacityTarget, ...], **_: object) -> list[api.CapacityPreview]:
-        assert all(target.tool is not api.AIToolID.ANTIGRAVITY_CLI for target in targets)
-        return [_quota(target, 65, 5, now) for target in targets]
-
-    monkeypatch.setattr(api, "preview_capacity", quota)
-    plan, _ = project.plan(name="capacity")
-    assert plan.refusals == []
-    assert plan.seat("first").tool == "grok"
+    assert not checked.refusals
+    targets = api.preview_capacity.call_args.args[0]
+    assert len(targets) == 1 and targets[0].workflow == capacity.REVIEW_WORKFLOW
 
 
-def test_an_overlarge_allocation_space_is_refused_before_approval(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from comitia import plan as planning
+def test_provider_allowlist_applies_before_quota_probe(project, quota):
+    p, _ = check(project, PANEL.replace("[xai, google, openai]", "[xai, openai]"))
+    assert not p.refusals and p.seat("first").tool == "grok"
+    targets = api.preview_capacity.call_args.args[0]
+    assert all(t.tool is not api.AIToolID.ANTIGRAVITY_CLI for t in targets)
 
-    monkeypatch.setattr(planning, "MAX_CAPACITY_ALLOCATIONS", 1)
-    project.write("recipes/capacity.yml", PANEL)
-    observed = datetime.now(UTC)
-    monkeypatch.setattr(
-        api,
-        "preview_capacity",
-        lambda targets, **_: [_quota(target, 75, 5, observed) for target in targets],
+
+def test_allocation_limit_refuses_instead_of_sampling(project, quota, monkeypatch):
+    monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 1)
+    p, _ = check(project)
+    assert "Compared 0 of 2 allocations" in plan.render(p)
+    assert any("exceed the exact preview limit" in reason for reason in p.refusals)
+
+
+def test_candidate_requires_verified_pool_but_fixed_recipes_skip_probes(project, quota):
+    p, _ = project.plan()
+    assert p.capacity is None
+    api.preview_capacity.assert_not_called()
+    quota.update({"grok": 0, "antigravity-cli": 0})
+    refused, _ = check(project)
+    assert any("verified headroom" in reason for reason in refused.refusals)
+
+
+def test_approved_assignment_is_probed_before_each_dispatch(project, quota, monkeypatch):
+    text = """participants:
+  analyst: {tool: grok, model: grok-4.7,
+            capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}
+exchange: {type: independent}
+outputs: {views: {type: responses, source: participants}}
+"""
+    p, inputs = check(project, text)
+    assert not p.refusals
+    run = engine.prepare(project.root, p, inputs)
+    script = Responses("done")
+    measure = Mock(return_value=())
+    monkeypatch.setattr(api, "measure_capacity_charges", measure)
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert len(script.prompts) == 1
+    measure.assert_called_once()
+    other = engine.prepare(project.root, p, inputs)
+    quota["grok"] = 0
+    assert runner.execute(other, ask=script)["status"] == "failed"
+    assert records.Ledger(other).data["calls"] == {}
+    assert runner.report(other)["actions"] == ["report", "resume"]
+    assert len(script.prompts) == 1
+
+
+def test_human_candidate_and_empty_model_are_invalid():
+    with pytest.raises(ValueError):
+        contract.parse(
+            PANEL.replace(
+                "human: true", "human: true, capacity_candidates: [{tool: grok, model: a}]"
+            )
+        )
+    with pytest.raises(ValueError):
+        contract.parse(PANEL.replace("gemini-4-neon", "'  '"))
+
+
+def test_missing_alternative_quota_is_explained(project, quota):
+    quota["grok"] = 0
+    p, _ = check(
+        project, PANEL.replace("antigravity-cli, model: gemini-4-neon", "codex, model: gpt-6")
     )
-    plan, _ = project.plan(name="capacity")
-    assert plan.capacity is not None
-    assert plan.capacity.searched_allocations == 0
-    assert plan.capacity.total_allocations == 2
-    assert "Compared 0 of 2 allocations" in planning.render(plan)
-    assert any("exceed the exact preview limit" in reason for reason in plan.refusals)
+    assert p.refusals
+    assert "first · codex · gpt-6 · No verified model mapping" in plan.render(p)

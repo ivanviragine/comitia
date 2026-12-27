@@ -1,0 +1,96 @@
+import pytest
+from test_claims import CLAIM, REVIEW
+from test_runner import ByRole, Responses, prepare
+from test_synthesis import reply
+
+from comitia import findings as fd
+from comitia import plan, runner
+
+GROUP = REVIEW.replace(
+    "outputs:",
+    """attempts: 1
+synthesizer: {human: true, inputs: [claims]}
+outputs:
+  view: {type: summary, source: synthesizer, primary: true}""",
+).replace("type: findings", "grouping: synthesizer, type: findings")
+
+
+@pytest.mark.parametrize(
+    "members,severity",
+    [
+        (["F1"], "advice"),
+        (["F9"], "blocker"),
+        (["F1", "F1"], "blocker"),
+        ([], "blocker"),
+        (["F1"], "blocker"),
+    ],
+)
+def test_grouping(project, members, severity):
+    run = prepare(project, GROUP)
+    ask = Responses(CLAIM)
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    reply(run, {"views": [{"members": members, "severity": severity}], "view": "prose"})
+    valid = members == ["F1"] and severity == "blocker"
+    assert runner.execute(run, ask=ask)["status"] == ("done" if valid else "partial")
+    out = runner.report(run)["outputs"]
+    assert out["views"]["value"][0]["severity"] == "blocker"
+    assert bool(out["views"]["groups"]) == valid
+    assert ("G1 · blocker · F1" if valid else "Grouping failed") in run.report_md.read_text()
+    assert bool(out["view"]["value"]) == valid
+
+
+def test_regroup(project):
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    runner.execute(first, ask=Responses(CLAIM))
+    fd.dismiss(first, "F1", "accepted")
+    run = prepare(project, GROUP, goal=None, source=first.id)
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    assert "accepted" in runner.report(run)["pending"]["prompt"]
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert fd.load(run).get("F1").dismissal.note == "accepted"
+    from comitia import posting
+
+    assert "risk" in posting.markdown(posting.compose(project.root, run, ["F1"], local=True))
+
+
+def test_partial_source(project):
+    two = REVIEW.replace("exchange:", "  peer: {tool: claude}\nexchange:")
+    first = prepare(project, two + "reuse_inputs: [claims]")
+    assert (
+        runner.execute(first, ask=ByRole(reader=Responses("bad", "bad"), peer=Responses("[]")))[
+            "status"
+        ]
+        == "partial"
+    )
+    run = prepare(project, GROUP, goal=None, source=first.id)
+    runner.execute(run, ask=Responses())
+    reply(run, {"views": [], "view": "summary"})
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert runner.report(run)["outputs"]["views"]["status"] == "partial"
+
+
+def test_failed_review_is_not_a_clean_review(project):
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]")
+    assert runner.execute(first, ask=Responses("bad", "bad"))["status"] == "partial"
+    with pytest.raises(plan.PlanError, match="no completed contributions"):
+        prepare(project, GROUP, goal=None, source=first.id)
+    clean = prepare(project, REVIEW + "reuse_inputs: [claims]")
+    runner.execute(clean, ask=Responses("[]"))
+    child = prepare(project, GROUP, goal=None, source=clean.id)
+    runner.execute(child, ask=Responses())
+    reply(child, {"views": [], "view": "No findings"})
+    assert runner.execute(child, ask=Responses())["status"] == "done"
+
+
+def test_resume_claim_saved_without_optional_link(project):
+    from comitia import records
+
+    run = prepare(project, GROUP)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "waiting"
+    ledger = records.Ledger(run)
+    ledger.data["calls"]["claims-reader"]["value"][0].pop("same_as")
+    ledger.save()
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert fd.load(run).get("F1").title == "risk"

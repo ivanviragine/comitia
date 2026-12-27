@@ -1,0 +1,31 @@
+participants:
+  claude:
+    tool: claude
+    effort: high
+  gemini:
+    tool: antigravity-cli
+    model: gemini-helium
+    effort: high
+exchange:
+  type: independent
+providers:
+- anthropic
+- google
+turn_timeout: 900
+synthesizer:
+  tool: claude
+  inputs:
+  - claims
+  instructions: |
+    Build blockers first, then optional advice, and where the critics disagree.
+reuse_inputs:
+- claims
+outputs:
+  issues:
+    type: findings
+    source: participants
+    grouping: synthesizer
+    primary: true
+  assessment:
+    type: summary
+    source: synthesizer

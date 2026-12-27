@@ -1,0 +1,921 @@
+"""Explicit browser suite. See CONTRIBUTING.md for the wheel command."""
+
+import json
+import threading
+
+import pytest
+from conftest import fake_preflight
+from playwright.sync_api import expect, sync_playwright
+from test_runner import ByRole, Responses
+from typer.testing import CliRunner
+
+from comitia import commands, runner, web
+
+
+@pytest.fixture
+def browser_page(project):
+    ask = ByRole(delivery=Responses("stage", "only delivery"), reliability=Responses("retry"))
+    service = web.Service(
+        project.root,
+        can_approve=True,
+        preflight=fake_preflight,
+        spawn=lambda folder: runner.execute(folder, ask=ask),
+    )
+    server = web.serve(service)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_context().new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(7000)
+            page.goto(server.url() + "#/new")
+            # Wait for the first route before exercising navigation.
+            page.get_by_role("combobox", name="Recipe").wait_for(timeout=30_000)
+            yield page, service, ask
+            browser.close()
+            assert not errors
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def start_chair(page, service):
+    page.get_by_text("I’ll lead").click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
+    page.get_by_text("Show the plan", exact=True).click()
+    page.get_by_text("Approve and run", exact=True).evaluate(
+        "button => {button.click(); button.click()}"
+    )
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    return str(service.runs()["runs"][0]["run"])
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+def test_chair(browser_page, immediate):
+    page, service, ask = browser_page
+    if immediate:
+        page.set_viewport_size({"width": 375, "height": 768})
+        page.emulate_media(color_scheme="dark")
+    ref = start_chair(page, service)
+    assert len(service.runs()["runs"]) == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    ids = set()
+    turns = (
+        []
+        if immediate
+        else [
+            {"to": ["delivery", "reliability"], "question": "Ship?"},
+            {"to": ["delivery"], "question": "Agree with @reliability?"},
+        ]
+    )
+    turns.append({"final": "Beta stays internal."})
+    for reply in turns:
+        field = page.get_by_label("Question", exact=True)
+        expect(field).to_have_value("")
+        request = service.run(ref)["pending"]
+        assert request["id"] not in ids
+        ids.add(request["id"])
+        if "final" in reply:
+            page.get_by_text("Close panel", exact=True).click()
+            page.get_by_label("Decision", exact=True).fill(reply["final"])
+            page.get_by_text("Approve decision", exact=True).click()
+        else:
+            field.fill("@del")
+            field.press("Enter")
+            if "reliability" in reply["to"]:
+                page.get_by_text("@reliability +", exact=True).press("Enter")
+            field.fill(reply["question"])
+            page.reload()
+            expect(field).to_have_value(reply["question"])
+            page.get_by_text("Approve and ask", exact=True).click()
+            expect(field).to_have_value("")
+    expect(page.locator(".outcome .prose")).to_have_text("Beta stays internal.")
+    page.reload()
+    expect(page.locator(".outcome .prose")).to_have_text("Beta stays internal.")
+    assert page.evaluate("sessionStorage.length") == 0
+    assert [len(ask.scripts[k].prompts) for k in ("delivery", "reliability")] == (
+        [0, 0] if immediate else [2, 1]
+    )
+    result = CliRunner().invoke(commands.app, ["report", ref, "--json"])
+    assert result.exit_code == 0
+    outputs = json.loads(result.stdout)["outputs"]
+    assert outputs["decision"]["value"] == "Beta stays internal."
+    transcript = outputs["record"]["value"]
+    assert len(transcript) == (1 if immediate else 6)
+    if not immediate:
+        assert [t["role"] for t in transcript] == [
+            "lead",
+            "delivery",
+            "reliability",
+            "lead",
+            "delivery",
+            "lead",
+        ]
+        assert transcript[3]["value"] == "Agree with @reliability?"
+        published = service.run(ref)["outputs"]["record"]["value"]
+        assert published[0]["to"] == ["delivery", "reliability"]
+        assert published[3]["to"] == ["delivery"]
+        assert "to" not in published[-1]
+
+
+def test_denied(browser_page):
+    page, service, _ = browser_page
+    service.can_approve = False
+    page.get_by_role("combobox", name="Recipe").select_option("human-council")
+    page.get_by_placeholder("What should we decide or produce?").fill("Denied")
+    page.get_by_text("Show the plan", exact=True).click()
+    expect(page.get_by_text("Approve and run", exact=True)).to_be_disabled()
+    assert not service.runs()["runs"]
+
+
+def test_stale_reads(browser_page):
+    page, service, _ = browser_page
+    ref = start_chair(page, service)
+    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = (...args) => {
+            if (args[0] !== "/api/runs") return read(...args)
+            window.fetch = read
+            return new Promise(resolve => {
+                document.body.dataset.held = "yes"
+                window.releaseList = () => resolve(Response.json({
+                    runs:[{label:"STALE_GOAL",run:1,status:"done"}]
+                }))
+            })
+        }
+    }""")
+    page.get_by_text("Refresh", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-held", "yes")
+    page.get_by_text("Refresh", exact=True).click()
+    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    page.evaluate("async () => {window.releaseList(); await new Promise(requestAnimationFrame)}")
+    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    page.get_by_role("link", name="Setup").click()
+    expect(page.locator("#stage")).to_contain_text("Version")
+    expect(page.locator("body")).not_to_contain_text("STALE_GOAL")
+    expect(page.get_by_label("Reply", exact=True)).to_have_count(0)
+
+
+def test_inspection_is_discarded_after_handoff(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    run = prepare(project, material=[project.root / "PRD.md"])
+    assert runner.execute(run, ask=Responses("answer"))["status"] == "done"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    expect(page.get_by_text("Captured material", exact=True)).to_be_visible()
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = (path,...args) => path.endsWith("/material")
+          ? new Promise(resolve => {
+              window.late = () => resolve(Response.json({files:[{name:"STALE",text:"SECRET"}]}))
+              document.body.dataset.pending = "yes"
+            }) : read(path,...args)
+    }""")
+    old = page.get_by_text("Captured material", exact=True).locator("..").element_handle()
+    page.get_by_text("Captured material", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-pending", "yes")
+    page.get_by_text("New run", exact=True).click()
+    start_chair(page, web.Service(project.root, can_approve=True))
+    page.evaluate("async () => {window.late(); await new Promise(requestAnimationFrame)}")
+    expect(page.locator("#stage")).not_to_contain_text("SECRET")
+    assert "SECRET" not in old.text_content()
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+
+
+def test_handoff_conflict_retries_read_only(browser_page):
+    page, service, ask = browser_page
+    ref = start_chair(page, service)
+    path = "**/api/runs/" + ref
+    page.route(path, lambda route: route.fulfill(status=409, json={"error": "Changed"}), times=1)
+    page.reload()
+    expect(page.get_by_text("Waiting for lead", exact=True)).to_be_visible()
+    assert len(service.runs()["runs"]) == 1
+    assert not ask.scripts["delivery"].prompts
+
+
+def test_approval_during_slow_refresh(browser_page):
+    page, service, _ = browser_page
+    ref = start_chair(page, service)
+    page.evaluate(
+        """ref => {
+      const read = window.fetch
+      window.fetch = (path, ...args) => {
+        if (path !== "/api/runs/" + ref) return read(path,...args)
+        window.fetch = read
+        document.body.dataset.held = "yes"
+        return new Promise(resolve => {
+          window.releaseDetail = () => resolve(Response.json({status:"stale"}))
+        })
+      }
+    }""",
+        ref,
+    )
+    page.get_by_text("Refresh", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-held", "yes")
+    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_label("Decision", exact=True).fill("Ready after tests")
+    page.get_by_text("Approve decision", exact=True).click()
+    expect(page.locator("#stage")).to_contain_text("Ready after tests")
+    page.evaluate("async () => {window.releaseDetail(); await new Promise(requestAnimationFrame)}")
+    expect(page.locator("#stage")).to_contain_text("Ready after tests")
+
+
+def test_same_request_and_queued_ack(browser_page):
+    page, service, ask = browser_page
+    ref = start_chair(page, service)
+    field = page.get_by_label("Question", exact=True)
+    send = page.get_by_text("Approve and ask", exact=True)
+    field.fill("@unknown")
+    expect(send).to_be_disabled()
+    page.get_by_text("@delivery +", exact=True).click()
+    field.fill("<img onerror='broken'>")
+    field.evaluate("el => el.setSelectionRange(2,5)")
+    for _ in range(2):
+        with page.expect_response("**/api/runs/" + ref):
+            pass
+        expect(field).to_be_focused()
+        assert field.evaluate("el => [el.selectionStart,el.selectionEnd]") == [2, 5]
+    other = page.context.new_page()
+    other.goto(page.url)
+    other_field = other.get_by_label("Question", exact=True)
+    expect(other_field).to_have_value("")
+    other_field.fill("Stale")
+    queued = []
+    service._spawn = queued.append
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = async (...args) => {
+            const response = await read(...args)
+            if (args[1]?.method === "POST" && args[0].endsWith("/resume"))
+                throw Error("Lost acknowledgement")
+            return response
+        }
+    }""")
+    send.evaluate("button => {button.click(); button.click()}")
+    expect(page.locator("#stage")).to_contain_text("Reply queued")
+    expect(field).to_have_count(0)
+    expect(other_field).to_have_count(0)
+    assert not other.evaluate("sessionStorage.length")
+    assert not page.evaluate("sessionStorage.length")
+    assert len(queued) == 1
+    assert runner.execute(queued[0], ask=ask)["status"] == "waiting"
+    expect(field).to_have_value("")
+    expect(page.locator(".conversation")).to_contain_text("<img onerror='broken'>")
+    expect(page.locator(".conversation img")).to_have_count(0)
+    assert len(ask.scripts["delivery"].prompts) == 1
+    other.close()
+
+
+def test_generic_reply_survives_transient_errors(browser_page):
+    from comitia import records, store
+
+    page, service, _ = browser_page
+    ref = start_chair(page, service)
+    ledger = records.Ledger(store.find_run(service.root, ref))
+    ledger.data["pending"].pop("turn_action")
+    ledger.save()
+    page.reload()
+    field = page.get_by_label("Reply", exact=True)
+    field.fill("Draft for the same live request")
+    page.route("**/api/runs/" + ref, lambda route: route.abort(), times=1)
+    page.get_by_text("Refresh", exact=True).click()
+    expect(page.get_by_text("Refreshing run…", exact=True)).to_be_visible()
+    expect(field).to_have_value("Draft for the same live request")
+
+    def fail_post(route):
+        if route.request.method == "POST":
+            route.fulfill(status=409, json={"error": "Stale approval"})
+        else:
+            route.continue_()
+
+    page.route("**/api/runs/" + ref + "/resume", fail_post)
+    with page.expect_response(lambda r: r.status == 409):
+        page.get_by_text("Approve reply and resume", exact=True).click()
+    expect(field).to_have_value("Draft for the same live request")
+    assert not page.evaluate("sessionStorage.length")
+
+
+def test_accepted_reply_clears_draft_after_navigation(browser_page):
+    page, service, _ = browser_page
+    start_chair(page, service)
+    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_label("Decision", exact=True).fill("Close after testing")
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = async (path,...args) => {
+            const response = await read(path,...args)
+            if (!path.endsWith("/resume") || args[0].method !== "POST") return response
+            return new Promise(resolve => {
+                window.releaseAck = () => resolve(response)
+                document.body.dataset.held = "yes"
+            })
+        }
+    }""")
+    page.get_by_text("Approve decision", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-held", "yes")
+    page.get_by_role("link", name="Setup").click()
+    expect(page.locator("#stage")).to_contain_text("Version")
+    page.evaluate("window.releaseAck()")
+    page.wait_for_function("sessionStorage.length === 0")
+    expect(page.locator("#stage")).to_contain_text("Version")
+
+
+def test_composer_locks_during_preflight(browser_page):
+    page, service, _ = browser_page
+    start_chair(page, service)
+    page.get_by_text("@delivery +", exact=True).click()
+    page.get_by_label("Question", exact=True).fill("Ready?")
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = (path,...args) => {
+            if (!path.endsWith("/resume") || args[0].method !== "GET") return read(path,...args)
+            return new Promise(resolve => {
+                window.releasePreview = () => resolve(read(path,...args))
+                document.body.dataset.held = "yes"
+            })
+        }
+    }""")
+    page.get_by_text("Approve and ask", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-held", "yes")
+    expect(page.locator(".compose")).to_have_js_property("inert", True)
+    page.evaluate("window.releasePreview()")
+    expect(page.locator(".conversation")).to_contain_text("Ready?")
+    expect(page.locator(".compose")).to_have_js_property("inert", False)
+
+
+def test_fallback_and_expired(browser_page):
+    from comitia import records, store
+
+    page, service, _ = browser_page
+    ref = start_chair(page, service)
+    ledger = records.Ledger(store.find_run(service.root, ref))
+    req = ledger.data["pending"]
+    req["turn_action"]["members"] = "broken"
+    ledger.save()
+    page.reload()
+    expect(page.get_by_label("Reply", exact=True)).to_be_visible()
+    req["turn_action"]["members"] = ["delivery", "reliability"]
+    req["turn_action"]["version"] = 99
+    ledger.save()
+    page.reload()
+    page.get_by_label("Reply", exact=True).fill("Test")
+    assert not page.evaluate("sessionStorage.length")
+    req["expires"] = 0
+    ledger.save()
+    page.get_by_text("Refresh expired request").click()
+    expect(page.get_by_label("Question", exact=True)).to_have_value("")
+    assert service.run(ref)["pending"]["id"] != req["id"]
+
+
+def test_one_private_question(browser_page, project):
+    from comitia import recipe
+
+    text = (
+        recipe.builtins()["human-council"]
+        .replace("shared", "private")
+        .replace("max_rounds: 3", "max_rounds: 1")
+    )
+    project.write("recipes/human-council.yml", text)
+    page, service, _ = browser_page
+    page.add_init_script(
+        """Object.defineProperty(window, 'sessionStorage', {get() {throw Error("blocked")}})"""
+    )
+    page.reload()
+    start_chair(page, service)
+    expect(page.locator(".compose")).to_contain_text("Directed replies")
+    page.get_by_text("@delivery +", exact=True).click()
+    page.get_by_label("Question", exact=True).fill("Ready?")
+    page.get_by_text("Approve and ask", exact=True).click()
+    expect(page.get_by_label("Decision", exact=True)).to_be_visible()
+    expect(page.locator(".recipient")).to_have_count(0)
+    expect(page.get_by_text("Back to question")).to_be_hidden()
+    project.write("recipes/human-council.yml", recipe.builtins()["brief"])
+    page.get_by_text("New run", exact=True).click()
+    expect(page.get_by_text("Show the plan", exact=True)).to_be_visible()
+    expect(page.get_by_text("I’ll lead")).to_have_count(0)
+
+
+def test_empty_chair_draft_does_not_return(browser_page):
+    page, service, _ = browser_page
+    start_chair(page, service)
+    page.get_by_text("@delivery +", exact=True).click()
+    page.get_by_text("@delivery ×", exact=True).click()
+    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("Back to question", exact=True).click()
+    assert page.evaluate("sessionStorage.length") == 0
+    page.reload()
+    expect(page.get_by_label("Question", exact=True)).to_have_value("")
+    expect(page.get_by_text("@delivery +", exact=True)).to_be_visible()
+
+
+def test_separate_closing_draft(browser_page):
+    page, service, _ = browser_page
+    start_chair(page, service)
+    question = page.get_by_label("Question", exact=True)
+    decision = page.get_by_label("Decision", exact=True)
+    page.get_by_text("@delivery +", exact=True).press("Enter")
+    expect(page.get_by_text("@delivery ×", exact=True)).to_be_focused()
+    question.fill("Question draft")
+    page.get_by_text("Close panel", exact=True).click()
+    expect(decision).to_have_value("")
+    decision.fill("Decision draft")
+    page.reload()
+    expect(decision).to_have_value("Decision draft")
+    page.get_by_text("Back to question", exact=True).click()
+    expect(question).to_have_value("Question draft")
+    page.get_by_text("Discard", exact=True).click()
+    assert not page.evaluate("sessionStorage.length")
+
+
+def test_two_rounds(browser_page):
+    page, service, ask = browser_page
+    ask.scripts.update(operations=Responses("O1", "O2"), support=Responses("S1", "S2"))
+    page.get_by_text("Let them discuss", exact=True).click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Discuss")
+    page.get_by_text("Show the plan", exact=True).click()
+    page.get_by_text("Approve and run", exact=True).click()
+    expect(page.locator(".outcome article")).to_have_count(4)
+    expect(page.locator("[data-group='Round 2']")).to_contain_text("S2")
+    expect(page.locator(".recipient")).to_have_count(0)
+    assert "O1" not in ask.scripts["support"].prompts[0]
+    assert "O1" in ask.scripts["support"].prompts[1]
+    page.get_by_text("Run it again", exact=True).click()
+    expect(page.get_by_placeholder("What should we decide or produce?")).to_have_value("Discuss")
+    assert len(service.runs()["runs"]) == 1
+
+
+def test_consultation(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    run = prepare(
+        project,
+        """participants:
+  delivery: {tool: codex}
+lead: {human: true, authority: moderate}
+exchange: {type: consultation, max_rounds: 1, visibility: shared}
+outputs:
+  answer: {type: answer, source: lead}
+""",
+    )
+    assert runner.execute(run)["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    expect(page.get_by_text("Consult delivery", exact=True)).to_be_visible()
+    expect(page.locator(".recipient")).to_have_count(0)
+    expect(page.locator(".compose")).to_contain_text("Only the selected expert answers")
+    field = page.get_by_label("Question", exact=True)
+    field.fill("Ready?")
+    page.route(f"**/api/runs/{run.id}", lambda route: route.abort(), times=1)
+    page.get_by_text("Refresh", exact=True).click()
+    expect(page.get_by_text("Refreshing run…", exact=True)).to_be_visible()
+    expect(field).to_have_value("Ready?")
+    assert not page.evaluate("sessionStorage.length")
+    page.get_by_text("Approve and ask", exact=True).click()
+    final = page.get_by_label("Final answer", exact=True)
+    final.fill("Tentative")
+
+    def reject(route):
+        if route.request.method == "POST":
+            route.fulfill(status=409, json={"error": "Retry"})
+        else:
+            route.continue_()
+
+    page.route("**/resume", reject)
+    with page.expect_response(lambda response: response.status == 409):
+        page.get_by_text("Approve final answer", exact=True).click()
+    expect(final).to_have_value("Tentative")
+    page.unroute("**/resume", reject)
+    assert not page.evaluate("sessionStorage.length")
+    page.get_by_text("Approve final answer", exact=True).click()
+    expect(page.locator(".outcome")).to_contain_text("Nonbinding answer")
+
+
+def test_debate(browser_page, project):
+    from test_runner import prepare
+
+    page, _, ask = browser_page
+    run = prepare(
+        project,
+        """participants:
+  delivery: {tool: codex, stance: Ship soon}
+  reliability: {tool: claude, stance: Wait for tests}
+  editor: {human: true}
+lead: {participant: editor, authority: decide}
+exchange: {type: debate, visibility: shared}
+outputs:
+  choice: {type: decision, source: lead, primary: true}
+  notes: {type: transcript, source: exchange}
+""",
+    )
+    ask.scripts.update(delivery=Responses("1", "2", "3"), reliability=Responses("4", "5", "6"))
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    page.get_by_label("Decision", exact=True).fill("Wait")
+    expect(page.locator(".recipient")).to_have_count(0)
+    page.get_by_text("Approve reply and resume", exact=True).click()
+    expect(page.locator(".outcome .prose")).to_have_text("Wait")
+    expect(page.locator("[data-group] h3")).to_have_text(
+        ["Opening", "Rebuttal", "Closing", "Lead’s conclusion"]
+    )
+
+
+def test_scheduled_speaker(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    run = prepare(
+        project,
+        """participants:
+  delivery: {tool: codex}
+  guest: {human: true}
+exchange: {type: discussion, visibility: private, max_rounds: 1}
+outputs:
+  record: {type: transcript, source: exchange}
+""",
+    )
+    assert runner.execute(run, ask=Responses("PRIVATE_SAME_ROUND"))["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    page.get_by_label("Contribution", exact=True).fill("A suggestion")
+    expect(page.locator("#stage")).not_to_contain_text("PRIVATE_SAME_ROUND")
+    expect(page.locator(".recipient")).to_have_count(0)
+    assert not page.evaluate("sessionStorage.length")
+    page.get_by_text("Approve reply and resume", exact=True).click()
+    expect(page.locator(".outcome")).to_contain_text("A suggestion")
+
+
+def test_live_feed_preserves_rows(browser_page, project):
+    from test_routing import PANEL
+    from test_runner import prepare
+
+    from comitia import records
+
+    page, _, _ = browser_page
+    run = prepare(project, PANEL.replace("private", "shared"))
+    run.update_state(status="stopped")
+    ledger = records.Ledger(run)
+    ledger.begin("lead-0", "lead", "dispatch", 1)
+    ledger.finish("lead-0", value={"question": "Ready?", "to": ["a", "b"]})
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    feed = page.locator(".live-turns")
+    expect(feed).to_contain_text("Ready?")
+    expect(feed).not_to_contain_text("No reply")
+    first = feed.locator("article").element_handle()
+    # Replies are committed in parallel and displayed in the chair's order.
+    ledger.begin("reply-0-b", "b", "reply", 1)
+    ledger.finish("reply-0-b", value="Later in the list")
+    page.get_by_text("Refresh", exact=True).click()
+    fast = feed.get_by_text("Later in the list", exact=True)
+    expect(fast).to_be_visible()
+    fast.evaluate("node => window.getSelection().selectAllChildren(node)")
+    ledger.begin("reply-0-a", "a", "reply", 1)
+    ledger.finish("reply-0-a", value="Yes")
+    page.get_by_text("Refresh", exact=True).evaluate("button => button.click()")
+    expect(feed.locator("article .prose")).to_have_text(["Ready?", "Yes", "Later in the list"])
+    assert page.evaluate("window.getSelection().toString()") == "Later in the list"
+    assert first.evaluate("node => node.isConnected")
+
+
+def test_review_and_annotations(browser_page, project):
+    from test_claims import CLAIM, REVIEW
+    from test_runner import prepare
+
+    page, service, _ = browser_page
+    run = prepare(project, REVIEW)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    expect(page.locator(".outcome")).to_contain_text("F1 · risk")
+    page.get_by_label("Finding status").select_option("open")
+    page.once("dialog", lambda dialog: dialog.accept("Checked by owner"))
+    page.get_by_text("Add note", exact=True).click()
+    expect(page.locator(".outcome")).to_contain_text("Checked by owner")
+    page.get_by_text("Show as Markdown…").click()
+    expect(page.get_by_text("Copy as Markdown")).to_be_visible()
+    page.once("dialog", lambda dialog: dialog.accept("No longer applicable"))
+    page.get_by_text("Dismiss", exact=True).click()
+    expect(page.locator(".outcome")).to_contain_text("No longer applicable")
+    assert service.run(str(run.id))["report"]["findings"][0]["status"] == "dismissed"
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_reviser(browser_page, project, publish):
+    from test_drafts import DRAFT
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    text = DRAFT.replace("editor: {tool: claude}", "editor: {human: true}")
+    if publish:
+        text = (
+            text.replace("type: artifact", "type: artifact, primary: true")
+            + "  history: {type: transcript, source: exchange}\n"
+        )
+    run = prepare(project, text, material=[project.root / "PRD.md"])
+    assert runner.execute(run, ask=Responses("CRITIC_PRIVATE"))["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    page.get_by_label("Full draft").fill("A better draft")
+    page.get_by_label("Revision reason").fill("Clarified")
+    page.get_by_label("Stop after submitting").check()
+    page.get_by_text("Approve revision", exact=True).click()
+    expect(page.locator(".outcome .prose")).to_have_text("A better draft")
+    if publish:
+        page.get_by_text("Compare v0 and v1").click()
+        expect(page.locator(".comparison")).to_contain_text("A better draft")
+        expect(page.locator(".comparison")).not_to_contain_text("CRITIC_PRIVATE")
+    else:
+        expect(page.locator("#stage")).not_to_contain_text("CRITIC_PRIVATE")
+        expect(page.locator("#stage")).not_to_contain_text("Clarified")
+
+
+def test_estimate(browser_page, project):
+    from test_delphi import DELPHI, build, enforced
+
+    page, service, _ = browser_page
+    service._preflight = enforced
+    run = build(
+        project,
+        DELPHI.replace("third: {tool: claude}", "third: {human: true}").replace(
+            "max_rounds: 2", "max_rounds: 1"
+        ),
+    )
+    assert runner.execute(run, ask=Responses("98172", "23187"))["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    number = page.get_by_label("Private estimate", exact=True)
+    send = page.get_by_text("Approve estimate", exact=True)
+    expect(number).to_be_focused()
+    expect(page.locator("#stage")).not_to_contain_text("third")
+    expect(page.locator("#stage")).to_contain_text("Return one finite JSON number")
+    number.fill("1e101")
+    expect(send).to_be_disabled()
+    number.fill("11223")
+    assert not page.evaluate("sessionStorage.length")
+    expect(page.locator("#stage")).not_to_contain_text("98172")
+    send.click()
+    expect(page.locator(".outcome .aggregate")).to_have_text("23187")
+    assert not page.evaluate("sessionStorage.length")
+    for private in ("11223", "98172", "secret", "third"):
+        expect(page.locator("#stage")).not_to_contain_text(private)
+    assert "11223" not in json.dumps(service.run(str(run.id)))
+
+
+def test_post_error_does_not_resend(browser_page, project, monkeypatch):
+    from test_claims import CLAIM, REVIEW
+    from test_runner import prepare
+
+    page, service, _ = browser_page
+    run = prepare(project, REVIEW)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    preview = service.post_preview
+    attempts = []
+
+    def deliver(ref, payload):
+        attempts.append(payload)
+        raise web.ApiError(409 if len(attempts) == 1 else 502, "Delivery error")
+
+    monkeypatch.setattr(service, "post", deliver)
+    monkeypatch.setattr(
+        service,
+        "post_preview",
+        lambda ref, payload: dict(preview(ref, payload), pr=42, can_approve=True),
+    )
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    show = page.get_by_text("Show as Markdown…")
+    for i, message in enumerate(("Check the findings", "Verify delivery"), 1):
+        show.click()
+        page.get_by_text("Post this review to PR #42").evaluate("el => {el.click(); el.click()}")
+        expect(page.locator("#stage")).to_contain_text(message)
+        reset = page.get_by_text("Refresh findings")
+        expect(reset).to_be_focused()
+        reset.click()
+        expect(show).to_be_focused()
+        assert len(attempts) == i
+        assert attempts[-1]["digest"]
+
+
+def test_new_delphi_can_switch_to_yaml_before_adding_seats(browser_page):
+    page, _, _ = browser_page
+    page.goto(page.url.split("#")[0] + "#/recipe/+new")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    page.get_by_label("Exchange type").select_option("delphi")
+    expect(page.get_by_label("Minimum responses")).to_have_value("2")
+    expect(page.get_by_text("Delphi needs at least two participants.")).to_be_visible()
+    source = page.get_by_role("combobox", name="Source", exact=True)
+    expect(source.locator('option[value="lead"]')).to_have_count(0)
+    expect(page.locator('[data-output="views"]')).to_contain_text("incompatible")
+    page.get_by_role("tab", name="YAML").click()
+    assert "minimum: 2" in page.get_by_label("Recipe YAML").input_value()
+
+
+def test_editor_shadows_builtin_at_current_address(browser_page, project):
+    page, _, _ = browser_page
+    page.goto(page.url.split("#")[0] + "#/recipe/discussion")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    for block in ["file_edits", "shell_writes"]:
+        control = page.get_by_role("checkbox", name=block)
+        expect(control).to_be_checked()
+        expect(control).to_be_disabled()
+    page.get_by_label("Name", exact=True).fill("discussion")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Save as mine").click()
+    expect(page.get_by_role("button", name="Delete", exact=True)).to_be_visible(timeout=30_000)
+    page.get_by_label("Attempts per turn").fill("3")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Saved · discussion", exact=True)).to_be_visible()
+    assert "attempts: 3" in (project.root / "recipes/discussion.yml").read_text()
+    exchange = page.get_by_label("Exchange type")
+    exchange.select_option("debate")
+    warning = page.get_by_text("Give at least two speakers", exact=False)
+    expect(warning).to_be_visible()
+    page.get_by_label("Stance").first.fill("For")
+    page.get_by_label("Stance").last.fill("Against")
+    expect(warning).to_have_count(0)
+    expect(page.get_by_label("Stance").last).to_be_focused()
+    exchange.select_option("delphi")
+    minimum = page.get_by_label("Minimum responses")
+    minimum.fill("3")
+    # A draft can request more responses while seats are being added.
+    assert minimum.evaluate("field => field.checkValidity()")
+    warning = page.get_by_text("Lower Minimum responses", exact=False)
+    expect(warning).to_be_visible()
+    minimum.fill("2")
+    expect(warning).to_have_count(0)
+    expect(minimum).to_be_focused()
+    exchange.select_option("critique")
+    page.get_by_role("combobox", name="Reviser", exact=True).select_option("operations")
+    exchange.select_option("discussion")
+    lead = page.get_by_role("combobox", name="Lead", exact=True)
+    lead.select_option("@own")
+    source = page.get_by_role("combobox", name="Source", exact=True)
+    source.select_option("lead")
+    expect(page.get_by_role("combobox", name="Output type", exact=True)).to_have_value("answer")
+    lead.select_option("")
+    expect(page.locator("[data-output]")).to_contain_text("incompatible")
+    page.once("dialog", lambda dialog: dialog.accept())
+    participant = page.locator('[data-role="operations"]')
+    participant.get_by_text("Remove participant", exact=True).click()
+    expect(participant).to_have_count(0)
+
+
+def test_yaml_comments_and_conflicts(browser_page, project):
+    from test_binding import DIRECT
+
+    page, _, _ = browser_page
+    path = project.write("recipes/manual.yml", "# A comment\n" + DIRECT.rstrip())
+    original = path.read_bytes()
+    page.goto(page.url.split("#")[0] + "#/recipe/manual")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.get_by_label("Recipe YAML")).to_have_value(original.decode())
+    page.get_by_role("tab", name="Form").click()
+    with page.expect_response(lambda r: r.request.method == "PUT"):
+        page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Saved · manual", exact=True)).to_be_visible()
+    assert path.read_bytes() == original
+    page.get_by_label("Attempts per turn").fill("3")
+    path.write_text("# External\n" + DIRECT)
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Reload or save a copy")
+    assert path.read_text().startswith("# External")
+    page.get_by_label("Name", exact=True).fill("copy")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("heading", name="copy", exact=True)).to_be_visible()
+    expect(page.get_by_label("Attempts per turn")).to_have_value("3")
+
+
+def test_invalid_form_keeps_original_and_name(browser_page, project):
+    from test_binding import DIRECT
+
+    page, _, _ = browser_page
+    path = project.write("recipes/manual.yml", "# A comment\n" + DIRECT)
+    page.goto(page.url.split("#")[0] + "#/recipe/manual")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    name = page.get_by_label("Name", exact=True)
+    name.fill("copy")
+    page.get_by_label("Exchange type").select_option("panel")
+    dialogs = []
+
+    def cancel(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+
+    page.once("dialog", cancel)
+    with page.expect_event("dialog"):
+        page.get_by_role("tab", name="YAML").click()
+    assert "-# A comment" in dialogs[0]
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_text("Revert", exact=True).click()
+    expect(name).to_have_value("manual")
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.get_by_label("Recipe YAML")).to_have_value(path.read_text())
+
+
+def test_editor_repairs_and_deletes_invalid_copy(browser_page, project):
+    from comitia import recipe
+
+    page, _, _ = browser_page
+    path = project.write("recipes/broken.yml", "not: [valid")
+    page.goto(page.url.split("#")[0] + "#/recipe/broken")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    field = page.get_by_label("Recipe YAML")
+    expect(field).to_have_value("not: [valid")
+    expect(page.get_by_role("alert")).to_be_visible()
+    field.fill(recipe.builtins()["discussion"])
+    page.get_by_role("tab", name="Form").click()
+    page.get_by_label("Exchange type").select_option("delphi")
+    page.get_by_label("Reply visibility").select_option("private")
+    expect(page.get_by_label("Minimum responses")).to_have_value("2")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Saved · broken", exact=True)).to_be_visible()
+    assert "minimum: 2" in path.read_text()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_role("heading", name="Recipes", exact=True)).to_be_visible()
+    assert not path.exists()
+
+
+def test_build_and_check_panel(browser_page, project):
+    from comitia import api
+
+    page, service, ask = browser_page
+    page.goto(page.url.split("#")[0] + "#/recipe/human-council")
+    page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
+    page.get_by_text("List view", exact=True).click()
+    expect(page.locator(".flow.linear")).to_contain_text("Decision")
+    page.get_by_role("combobox", name="Authority", exact=True).select_option("moderate")
+    expect(page.locator('[data-output="decision"]')).to_contain_text("incompatible")
+    page.get_by_role("combobox", name="Authority", exact=True).select_option("decide")
+    expect(page.locator('[data-output="decision"]')).not_to_contain_text("incompatible")
+    page.once("dialog", lambda d: d.accept("review_count"))
+    page.get_by_text("Add parameter", exact=True).click()
+    page.get_by_label("review_count · string").fill("previous")
+    page.get_by_role("combobox", name="review_count", exact=True).select_option("integer")
+    field = page.get_by_label("review_count · integer")
+    expect(field).to_have_attribute("type", "number")
+    expect(field).to_have_value("")
+    page.get_by_text("Remove review_count", exact=True).click()
+    expect(field).to_have_count(0)
+    page.get_by_label("Name", exact=True).fill("beta-council")
+    limit = page.get_by_label("Question limit")
+    limit.fill("2")
+    flow = page.locator(".flow")
+    expect(flow).to_contain_text("Up to 2 questions")
+    expect(limit).to_be_focused()
+    flow.locator("button").filter(has_text="Decision").first.click()
+    expect(page.locator("#lead")).to_be_focused()
+    page.get_by_label("Reply visibility").select_option("private")
+    page.get_by_role("combobox", name="Synthesizer", exact=True).select_option("@own")
+    for key in ["shared_turns", "responses"]:
+        page.get_by_label(key, exact=True).first.uncheck()
+    page.get_by_label("verdict", exact=True).first.check()
+    page.once("dialog", lambda d: d.accept("notes"))
+    page.get_by_text("Add output", exact=True).click()
+    expect(page.locator(".flow")).to_contain_text("notes")
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.get_by_label("Recipe YAML")).to_be_visible()
+    page.evaluate("""() => {
+        const read = window.fetch
+        window.fetch = async (path,...args) => {
+            if (path !== "/api/check") return read(path,...args)
+            window.fetch = read
+            const response=await read(path,...args)
+            return new Promise(resolve => {
+                window.releaseCheck = () => resolve(response)
+                document.body.dataset.check = "held"
+            })
+        }
+    }""")
+    page.get_by_label("Run goal").fill("Old inputs")
+    page.get_by_text("Save and check", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-check", "held")
+    page.get_by_label("Run goal").fill("Check the rollout")
+    page.evaluate("async () => {window.releaseCheck(); await new Promise(requestAnimationFrame)}")
+    expect(page.get_by_text("Approve and run", exact=True)).to_have_count(0)
+    page.get_by_text("Save and check", exact=True).click()
+    expect(page.get_by_text("Approve and run", exact=True)).to_be_disabled()
+    assert not service.runs()["runs"]
+    from test_delphi import enforced
+
+    service._preflight = enforced
+    page.get_by_text("Save and check", exact=True).click()
+    expect(page.get_by_text("Approve and run", exact=True)).to_be_enabled()
+    assert not service.runs()["runs"]
+    loaded = api.load(project.root, "beta-council")
+    assert loaded.exchange.max_rounds == 2 and loaded.exchange.visibility == "private"
+    assert loaded.synthesizer.inputs == ("goal", "verdict")
+    assert loaded.outputs["notes"].source == "synthesizer"
+    ask.scripts["synthesizer"] = Responses('{"notes":"Separate summary"}')
+    page.get_by_text("Approve and run", exact=True).click()
+    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_label("Decision", exact=True).fill("Stay internal")
+    page.get_by_text("Approve decision", exact=True).click()
+    expect(page.locator(".outcome .prose")).to_have_text("Stay internal")
+    expect(page.locator(".exchange")).to_contain_text("Separate summary")

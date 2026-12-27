@@ -8,28 +8,18 @@ flagged in the output), 1 an error or a failed run, 2 the plan is refused,
 from __future__ import annotations
 
 import json
-import shlex
-import signal
 import sys
-import threading
 from pathlib import Path
 from typing import Any, NoReturn
 
 import typer
 
-from comitia import control, diffs, engine, host, posting, recipe, report, store
+from comitia import control, diffs, host, posting, recipe, records, runner, store
 from comitia import findings as fd
-from comitia import plan as planning
-from comitia.discussion import cli as discussion_cli
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
 
-app = typer.Typer(
-    add_completion=False,
-    no_args_is_help=True,
-    help="Run repeatable AI consultations and panels with the coding agents you already use.",
-)
 recipe_app = typer.Typer(no_args_is_help=True, help="Recipes: who discusses and how.")
-app.add_typer(recipe_app, name="recipe")
+
 
 EXIT_ERROR, EXIT_REFUSED, EXIT_NOT_APPROVED = 1, 2, 3
 JSON = typer.Option(False, "--json", help="Print JSON.")
@@ -67,8 +57,8 @@ def _root() -> Path:
     return store.project_root()
 
 
-def _preset(root: Path, *, as_json: bool) -> Approval:
-    """The project's approval preset, for a command with no plan of its own."""
+def _approval_policy(root: Path, *, as_json: bool) -> Approval:
+    """The project's approval policy, for a command with no plan of its own."""
     try:
         return load_settings(root).approval
     except SettingsError as exc:
@@ -76,7 +66,7 @@ def _preset(root: Path, *, as_json: bool) -> Approval:
 
 
 def _approve(root: Path, command: str, question: str, *, as_json: bool, approval: Approval) -> str:
-    """Get approval as the preset says, or refuse; returns how it was given.
+    """Get approval as the policy says, or refuse; returns how it was given.
 
     ``none``: nobody is asked. ``host``: the user's terminal asks; under a coding agent,
     the host's own permission flow already decided, in whatever mode the user set.
@@ -111,14 +101,6 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
     _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
 
 
-def _approval_warning(root: Path, approval: Approval, command: str = "run") -> str | None:
-    if approval == "strict":
-        return host.check_warning(root, command=command)
-    if approval == "host":
-        return host.grok_approval_refusal(command)
-    return None
-
-
 def _material(
     root: Path, files: list[Path] | None, diff: str | None, pr: int | None, *, as_json: bool
 ) -> list[Path]:
@@ -137,46 +119,15 @@ def _material(
     return found
 
 
-def _build(
-    root: Path,
-    reference: str,
-    material: list[Path],
-    goal: str | None,
-    prior: str | None,
-    *,
-    as_json: bool,
-) -> tuple[planning.Plan, planning.Inputs]:
-    try:
-        loaded = recipe.load(root, reference)
-        return planning.build(root, loaded, material, goal=goal, prior=prior)
-    except (recipe.RecipeError, planning.PlanError, store.StoreError, fd.FindingError) as exc:
-        _fail(str(exc), as_json=as_json)
-
-
-def _run_command(reference: str, plan: planning.Plan, goal: str | None, prior: str | None) -> str:
-    parts = ["comitia", "run", reference]
-    for item in plan.material:
-        parts += ["--material", item.path]
-    if goal:
-        parts += ["--goal", goal]
-    if prior:
-        parts += ["--prior", str(plan.prior)]
-    parts += ["--plan", plan.plan_id]
-    return shlex.join(parts)
-
-
-# -- recipes -------------------------------------------------------------------
-
-
 @recipe_app.command("new")
 def recipe_new(
     name: str,
-    starter: str | None = typer.Option(None, "--from", help="A starter recipe to copy."),
+    builtin: str | None = typer.Option(None, "--from", help="A built-in recipe to copy."),
     as_json: bool = JSON,
 ) -> None:
-    """Write recipes/NAME.yml, from scratch or from a starter."""
+    """Write recipes/NAME.yml, from scratch or from a built-in recipe."""
     try:
-        path = recipe.new(_root(), name, starter=starter)
+        path = recipe.new(_root(), name, builtin=builtin)
     except recipe.RecipeError as exc:
         _fail(str(exc), as_json=as_json)
     _out(as_json, {"recipe": name, "path": str(path)}, f"Wrote {path}. Edit it, then check it.")
@@ -184,401 +135,22 @@ def recipe_new(
 
 @recipe_app.command("list")
 def recipe_list(as_json: bool = JSON) -> None:
-    """The project's recipes, and the starters that ship with comitia."""
+    """The project's recipes, and the built-in recipes that ship with comitia."""
     root = _root()
     folder = root / recipe.RECIPES_DIR
     own = sorted(path.stem for path in folder.glob("*.y*ml")) if folder.is_dir() else []
-    shipped = list(recipe.starters())
+    shipped = list(recipe.builtins())
     lines = ["Your recipes (recipes/):", *(f"  {name}" for name in own or ["(none yet)"])]
-    lines += ["Starters:", *(f"  {name}" for name in shipped)]
-    _out(as_json, {"recipes": own, "starters": shipped}, "\n".join(lines))
+    lines += ["Built-in recipes:", *(f"  {name}" for name in shipped)]
+    _out(as_json, {"recipes": own, "builtins": shipped}, "\n".join(lines))
 
 
-# -- check and run ---------------------------------------------------------------
-
-
-@app.command()
-def check(
-    recipe_name: str = typer.Argument(..., metavar="RECIPE"),
-    material: list[Path] = MATERIAL,
-    diff: str | None = DIFF,
-    pr: int | None = PR,
-    goal: str | None = GOAL,
-    prior: str | None = PRIOR,
-    as_json: bool = JSON,
-) -> None:
-    """Show the plan a run would follow. Starts no agent."""
-    root = _root()
-    material = _material(root, material, diff, pr, as_json=as_json)
-    plan, inputs = _build(root, recipe_name, material, goal, prior, as_json=as_json)
-    command = _run_command(recipe_name, plan, goal, prior)
-    data = plan.preview()
-    data["instructions"] = inputs.instructions
-    # Only under `strict` does the host's own setup decide whether a run would be refused.
-    warning = _approval_warning(root, plan.approval)
-    # The plan's own warnings, then whether the host would refuse the run it prints.
-    data["warnings"] = [*plan.warnings, *([warning] if warning else [])]
-    text = planning.render(plan, inputs.instructions)
-    if warning:
-        text += f"\n\n! {warning}"
-    if plan.refusals:
-        _out(as_json, data, text)
-        raise typer.Exit(EXIT_REFUSED)
-    store.record_shown(root, plan.plan_id)
-    data["run_command"] = command
-    _out(as_json, data, f"{text}\n\nTo run exactly this plan, once the user approves:\n  {command}")
-
-
-def _execute_here(run: store.RunFolder, *, resume: bool = False) -> dict[str, Any]:
-    cancel = threading.Event()
-
-    def stop(_signal: int, _frame: Any) -> None:
-        cancel.set()
-
-    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        return engine.execute(run, cancel=cancel, resume=resume)
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        if resume:
-            run.update_state(resuming=False)
-
-
-def _print_ending(run: store.RunFolder, state: dict[str, Any], *, as_json: bool) -> None:
-    status = state.get("status")
-    if status in {"done", "partial"}:
-        data = report.write(run)
-        _out(as_json, data, report.render_text(data))
-        return
-    data = {"run": run.id, "status": status, "reason": state.get("reason")}
-    _out(as_json, data, f"Run {run.id} {status}: {state.get('reason')}. There is no report.")
-    raise typer.Exit(EXIT_ERROR)
-
-
-@app.command()
-def run(
-    recipe_name: str = typer.Argument(..., metavar="RECIPE"),
-    material: list[Path] = MATERIAL,
-    diff: str | None = DIFF,
-    pr: int | None = PR,
-    goal: str | None = GOAL,
-    prior: str | None = PRIOR,
-    plan_id: str | None = typer.Option(
-        None, "--plan", help="The ID of the plan `check` showed; the run refuses any other."
-    ),
-    background: bool = typer.Option(
-        False, "--background", help="Return at once; for people in a terminal."
-    ),
-    as_json: bool = JSON,
-) -> None:
-    """Run the approved plan and return when it ends."""
-    root = _root()
-    material = _material(root, material, diff, pr, as_json=as_json)
-    plan, inputs = _build(root, recipe_name, material, goal, prior, as_json=as_json)
-    if plan.refusals:
-        _out(as_json, plan.preview(), planning.render(plan, inputs.instructions))
-        raise typer.Exit(EXIT_REFUSED)
-    if plan_id is not None:
-        if plan_id != plan.plan_id:
-            _fail(
-                f"The plan changed since it was shown: it is now {plan.plan_id}, not {plan_id}, "
-                "so the approval no longer holds. Run `comitia check` again and show the "
-                "user the new plan.",
-                code=EXIT_NOT_APPROVED,
-                as_json=as_json,
-            )
-        if not store.was_shown(root, plan_id):
-            _fail(
-                f"Plan {plan_id} was never shown by `comitia check` in this project.",
-                code=EXIT_NOT_APPROVED,
-                as_json=as_json,
-            )
-    elif not _interactive():
-        _fail(
-            "Nothing ran. Run `comitia check` first, show the user the plan, then run the "
-            "command it prints, with `--plan`.",
-            code=EXIT_NOT_APPROVED,
-            as_json=as_json,
-        )
-    if _interactive() and not as_json:
-        typer.echo(planning.render(plan, inputs.instructions) + "\n")
-    approved = _approve(
-        root,
-        "run",
-        f"Run this plan ({plan.max_sessions} sessions at most)?",
-        as_json=as_json,
-        approval=plan.approval,
-    )
-    folder = engine.prepare(root, plan, inputs)
-    folder.update_state(approved_via=approved, approval=plan.approval)
-    if background:
-        control.spawn_background(folder)
-        _out(
-            as_json,
-            {"run": folder.id, "status": "starting"},
-            f"Run {folder.id} started. `comitia status {folder.id}` shows who is writing; "
-            f"`comitia report {folder.id}` prints the report when it ends.",
-        )
-        return
-    if not as_json:
-        typer.echo(f"Run {folder.id} started; it returns when it ends.", err=True)
-    _print_ending(folder, _execute_here(folder), as_json=as_json)
-
-
-@app.command("import-journal")
-def import_command(
-    journal: Path = typer.Argument(
-        ..., metavar="JOURNAL", help="A `crossby converse` consultation's events.jsonl."
-    ),
-    material: list[Path] = MATERIAL,
-    plan_id: str | None = typer.Option(
-        None, "--plan", help="The ID of the plan `--check` showed; the import refuses any other."
-    ),
-    check_only: bool = typer.Option(
-        False, "--check", help="Show the plan the import would follow. Starts no agent."
-    ),
-    background: bool = typer.Option(
-        False, "--background", help="Return at once; for people in a terminal."
-    ),
-    as_json: bool = JSON,
-) -> None:
-    """Make a report of an earlier `crossby converse` consultation, once the user approves.
-
-    The material is what the consultation discussed, given again: the run keeps a copy.
-    """
-    root = _root()
-    try:
-        plan, inputs = planning.build_import(root, journal, list(material or []))
-    except (planning.PlanError, store.StoreError) as exc:
-        _fail(str(exc), as_json=as_json)
-    parts = ["comitia", "import-journal", str(journal)]
-    for item in plan.material:
-        parts += ["--material", item.path]
-    command = shlex.join([*parts, "--plan", plan.plan_id])
-    text = planning.render(plan, inputs.instructions)
-    data = plan.dump()
-    if plan.refusals:
-        _out(as_json, data, text)
-        raise typer.Exit(EXIT_REFUSED)
-    if check_only:
-        store.record_shown(root, plan.plan_id)
-        warning = _approval_warning(root, plan.approval, "import-journal")
-        if warning:
-            text += f"\n\n! {warning}"
-        data["import_command"] = command
-        _out(
-            as_json, data, f"{text}\n\nTo import exactly this, once the user approves:\n  {command}"
-        )
-        return
-    if plan_id is not None:
-        if plan_id != plan.plan_id or not store.was_shown(root, plan_id):
-            _fail(
-                f"This is not the plan that was shown (it is now {plan.plan_id}), so the "
-                "approval no longer holds. Run `comitia import-journal ... --check` again "
-                "and show the user the plan.",
-                code=EXIT_NOT_APPROVED,
-                as_json=as_json,
-            )
-    elif not _interactive():
-        _fail(
-            "Nothing ran. Run `comitia import-journal JOURNAL --material FILE --check` "
-            "first, show the user the plan, then run the command it prints.",
-            code=EXIT_NOT_APPROVED,
-            as_json=as_json,
-        )
-    if _interactive() and not as_json:
-        typer.echo(text + "\n")
-    approved = _approve(
-        root,
-        "import-journal",
-        f"Import it ({plan.max_sessions} sessions at most)?",
-        as_json=as_json,
-        approval=plan.approval,
-    )
-    copy = Path(str(plan.imported)).read_bytes()
-    if store.sha256(copy) != plan.recipe_sha:
-        _fail(
-            f"{journal} changed after its plan was shown; nothing ran.",
-            code=EXIT_NOT_APPROVED,
-            as_json=as_json,
-        )
-    folder = engine.prepare(root, plan, inputs)
-    (folder.path / planning.IMPORTED_FILE).write_bytes(copy)
-    folder.update_state(approved_via=approved, approval=plan.approval)
-    if background:
-        control.spawn_background(folder)
-        _out(as_json, {"run": folder.id, "status": "starting"}, f"Run {folder.id} started.")
-        return
-    if not as_json:
-        typer.echo(f"Run {folder.id} started; it returns when it ends.", err=True)
-    _print_ending(folder, _execute_here(folder), as_json=as_json)
-
-
-@app.command(hidden=True)
-def execute(run_ref: str) -> None:
-    """Run an already approved, prepared run (the body of `run --background`)."""
-    folder = store.find_run(_root(), run_ref)
-    state = folder.read_state()
-    if state.get("status") != "starting":
-        _fail(f"Run {folder.id} is not waiting to start.")
-    _execute_here(folder, resume=bool(state.get("resuming")))
-
-
-def _resume_text(
-    folder: store.RunFolder,
-    plan: planning.Plan,
-    inputs: planning.Inputs,
-    left: engine.Remaining,
-    checked: planning.Recheck,
-) -> str:
-    state = folder.read_state()
-    lines = [
-        planning.render(plan, inputs.instructions),
-        "",
-        f"Resume run {folder.id} · {plan.recipe} · {planning.describe_format(plan)}",
-        f"It ended {control.current_status(state)}: {state.get('reason') or 'no reason recorded'}",
-        f"Keeps     {'; '.join(left.kept) or 'nothing'}",
-        f"Runs      {'; '.join(left.todo)}",
-        f"Sessions: at most {left.max_sessions} more, each up to "
-        f"{recipe.duration(plan.turn_timeout)}",
-    ]
-    if checked.refusals:
-        lines += ["", "The plan no longer holds, so nothing will run:"]
-        lines += [f"  - {reason}" for reason in checked.refusals]
-    elif checked.changes:
-        lines.append("Checked again just now; a tool has updated since, and resuming uses it:")
-        lines += [f"  - {change}" for change in checked.changes]
-    else:
-        lines.append("Every participant was checked again just now and is as the plan shows.")
-    return "\n".join(lines)
-
-
-@app.command()
-def resume(
-    run_ref: str = typer.Argument(..., metavar="RUN", help="The run: its number, or `last`."),
-    check_only: bool = typer.Option(
-        False, "--check", help="Show what resuming would keep and run. Starts no agent."
-    ),
-    background: bool = typer.Option(
-        False, "--background", help="Return at once; for people in a terminal."
-    ),
-    as_json: bool = JSON,
-) -> None:
-    """Take a stopped run up from where it stopped, once the user approves."""
-    root = _root()
-    try:
-        folder = store.find_run(root, run_ref)
-    except store.StoreError as exc:
-        _fail(str(exc), as_json=as_json)
-    why = engine.resumable(folder)
-    if why is not None:
-        _fail(why, as_json=as_json)
-    plan = planning.Plan.model_validate(store.read_json(folder.plan))
-    inputs = planning.Inputs.model_validate(store.read_json(folder.inputs))
-    try:
-        checked = planning.recheck(plan, inputs)
-        left = engine.remaining(folder)
-    except (planning.PlanError, store.StoreError, ValueError) as exc:
-        _fail(f"Run {folder.id} cannot be resumed: {exc}", as_json=as_json)
-    refusals = checked.refusals
-    # A run planned before a stricter preset was set resumes under the stricter one.
-    approval = effective_approval(_preset(root, as_json=as_json), plan.approval)
-    text = _resume_text(folder, plan, inputs, left, checked)
-    command = f"comitia resume {folder.id}"
-    data = {
-        "run": folder.id,
-        "kept": left.kept,
-        "todo": left.todo,
-        "max_sessions": left.max_sessions,
-        "refusals": refusals,
-        "changes": checked.changes,
-        "resume_command": command,
-    }
-    if refusals:
-        _out(as_json, data, text)
-        raise typer.Exit(EXIT_REFUSED)
-    if check_only:
-        warning = _approval_warning(root, approval, "resume")
-        if warning:
-            text += f"\n\n! {warning}"
-        _out(as_json, data, f"{text}\n\nTo resume it, once the user approves:\n  {command}")
-        return
-    if _interactive() and not as_json:
-        typer.echo(text + "\n")
-    approved = _approve(
-        root,
-        "resume",
-        f"Resume run {folder.id} ({left.max_sessions} sessions at most)?",
-        as_json=as_json,
-        approval=approval,
-    )
-    try:
-        engine.claim_resume(folder, approved, checked.changes)
-    except engine.ResumeError as exc:
-        _fail(str(exc), as_json=as_json)
-    if background:
-        control.spawn_background(folder)
-        _out(
-            as_json,
-            {"run": folder.id, "status": "starting"},
-            f"Run {folder.id} resumed. `comitia status {folder.id}` shows who is writing.",
-        )
-        return
-    if not as_json:
-        typer.echo(f"Run {folder.id} resumed; it returns when it ends.", err=True)
-    _print_ending(folder, _execute_here(folder, resume=True), as_json=as_json)
-
-
-# -- looking at runs ---------------------------------------------------------------
-
-
-def _time(seconds: int) -> str:
-    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
-
-
-@app.command()
-def status(run_ref: str = RUN, as_json: bool = JSON) -> None:
-    """Who is writing, done or failed."""
-    try:
-        folder = store.find_run(_root(), run_ref)
-    except store.StoreError as exc:
-        _fail(str(exc), as_json=as_json)
-    data = control.status(folder)
-    lines = [f"Run {folder.id} · {data['recipe']} · {data['status']}"]
-    if data["reason"]:
-        lines.append(f"  {data['reason']}")
-    for seat in data["seats"]:
-        detail = seat["state"]
-        if "seconds" in seat:
-            detail += f" {_time(seat['seconds'])}"
-        if seat.get("phase"):
-            detail += f" · {seat['phase']}"
-        if seat["state"] == "failed" and seat.get("error"):
-            detail += f" · {seat['error']}"
-        lines.append(f"  {seat['participant']:<10} {seat['model']:<34} {detail}")
-    data.pop("recipe")
-    _out(as_json, data, "\n".join(lines))
-
-
-@app.command("report")
-def report_command(run_ref: str = RUN, as_json: bool = JSON) -> None:
-    """The report, and the path to report.html."""
-    try:
-        folder = store.find_run(_root(), run_ref)
-        data = report.write(folder)
-    except (store.StoreError, fd.FindingError) as exc:
-        _fail(str(exc), as_json=as_json)
-    _out(as_json, data, report.render_text(data))
-
-
-@app.command()
 def runs(as_json: bool = JSON) -> None:
-    """Past runs, by recipe and material."""
+    """Past runs, by recipe and material or goal."""
     rows = control.list_runs(_root())
     lines = [
         f"{row['run']:>4}  {row['recipe']:<18} "
-        f"{', '.join(diffs.label(path) for path in row['material']):<28} "
+        f"{row['label']:<28} "
         f"{row['status']:<9} {row['started'] or ''}"
         + (f"  against run {row['prior']}" if row["prior"] is not None else "")
         for row in rows
@@ -586,7 +158,6 @@ def runs(as_json: bool = JSON) -> None:
     _out(as_json, {"runs": rows}, "\n".join(lines) if lines else "This project has no runs yet.")
 
 
-@app.command()
 def stop(run_ref: str = RUN, as_json: bool = JSON) -> None:
     """Stop a run."""
     try:
@@ -654,6 +225,7 @@ def _targets(
 ) -> list[tuple[fd.Finding, str]]:
     """Each finding with its text, all checked before anything is written."""
     try:
+        records.verify(folder)
         outcome = fd.load(folder)
     except (store.StoreError, fd.FindingError) as exc:
         _fail(str(exc), as_json=as_json)
@@ -681,7 +253,6 @@ FROM_FILE = typer.Option(
 )
 
 
-@app.command()
 def dismiss(
     findings: list[str] | None = FINDINGS,
     note: str | None = typer.Option(None, "--note", help="Why the author rejects them."),
@@ -719,7 +290,9 @@ def dismiss(
         "dismiss",
         question,
         as_json=as_json,
-        approval=_preset(root, as_json=as_json),
+        approval=effective_approval(
+            _approval_policy(root, as_json=as_json), records.saved_approval(folder)
+        ),
     )
     updated: list[fd.Finding] = []
     for target, text in targets:
@@ -727,7 +300,7 @@ def dismiss(
             updated.append(fd.dismiss(folder, target.id, text))
         except fd.FindingError as exc:
             _fail(str(exc), as_json=as_json)
-    report.write(folder)
+    runner.write(folder)
     _out(
         as_json,
         _one_or_many(updated, findings, from_file),
@@ -746,7 +319,6 @@ def _one_or_many(
     return items[0] if from_file is None and findings is not None and len(findings) == 1 else items
 
 
-@app.command()
 def post(
     run_ref: str = RUN,
     finding: list[str] = typer.Option(
@@ -756,12 +328,38 @@ def post(
         False, "--markdown", help="Print the findings as Markdown instead of posting them."
     ),
     as_json: bool = JSON,
+    confirm: str | None = None,
+    mark_undelivered: str | None = typer.Option(
+        None,
+        "--mark-undelivered",
+        help="Record that an uncertain attempt was verified absent on the PR. Sends nothing.",
+    ),
 ) -> None:
     """Post a run's findings on the pull request it reviewed, with the user's approval."""
     root = _root()
     try:
         folder = store.find_run(root, run_ref)
-        composed = posting.compose(root, folder, list(finding or []))
+        records.verify(folder)
+        if mark_undelivered is not None:
+            if confirm or finding or as_markdown:
+                _fail("Verify a delivery separately from posting.", as_json=as_json)
+            via = _approve(
+                root,
+                "post",
+                f"Verified attempt {mark_undelivered} absent on the PR?",
+                as_json=as_json,
+                approval=effective_approval(
+                    _approval_policy(root, as_json=as_json), records.saved_approval(folder)
+                ),
+            )
+            posting.mark_undelivered(folder, mark_undelivered, approved_via=via)
+            _out(
+                as_json,
+                {"run": folder.id, "posted": False, "undelivered": mark_undelivered},
+                "Recorded as undelivered. Preview and approve any new post separately.",
+            )
+            return
+        composed = posting.compose(root, folder, list(finding or []), local=as_markdown)
     except (store.StoreError, posting.PostError) as exc:
         _fail(str(exc), as_json=as_json)
     described = {
@@ -781,6 +379,13 @@ def post(
         )
         _out(as_json, {**described, "posted": False}, note_ + posting.markdown(composed))
         return
+    if store.read_json(folder.plan).get("version") == 2 and confirm != composed.digest:
+        _out(
+            as_json,
+            {**described, "posted": False},
+            posting.preview(composed) + f"\nUse --confirm {composed.digest} to post.",
+        )
+        return
     if not as_json:
         typer.echo(posting.preview(composed) + "\n")
     via = _approve(
@@ -788,7 +393,9 @@ def post(
         "post",
         f"Post this review of {len(composed.findings)} findings to {composed.where}?",
         as_json=as_json,
-        approval=_preset(root, as_json=as_json),
+        approval=effective_approval(
+            _approval_policy(root, as_json=as_json), records.saved_approval(folder)
+        ),
     )
     try:
         url = posting.send(root, folder, composed, approved_via=via)
@@ -797,7 +404,6 @@ def post(
     _out(as_json, {**described, "posted": True, "url": url}, f"Posted to {composed.where}: {url}")
 
 
-@app.command()
 def note(
     findings: list[str] | None = FINDINGS,
     text: str | None = typer.Option(None, "--text", help="What was done about them."),
@@ -821,7 +427,7 @@ def note(
             updated.append(fd.note(folder, target.id, given))
         except fd.FindingError as exc:
             _fail(str(exc), as_json=as_json)
-    report.write(folder)
+    runner.write(folder)
     _out(
         as_json,
         _one_or_many(updated, findings, from_file),
@@ -835,7 +441,6 @@ def note(
 # -- the host ------------------------------------------------------------------------
 
 
-@app.command()
 def setup(
     as_json: bool = JSON,
     skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
@@ -872,7 +477,7 @@ def setup(
     if force:
         _fail("--force requires --skill-only.", as_json=as_json)
 
-    approval = _preset(root, as_json=as_json)
+    approval = _approval_policy(root, as_json=as_json)
     strict = approval == "strict"
     try:
         changes = [
@@ -902,6 +507,11 @@ def setup(
 
 def _setup_note(approval: Approval) -> str:
     """What `setup` says when it installs no approval rules or hooks."""
+    if approval == "none":
+        return (
+            "approval is `none`. Comitia permits unattended runs unless a recipe or saved "
+            "input requires approval. Existing host rules still apply."
+        )
     return (
         f"approval is `{approval}`: comitia follows your host's own permission settings. "
         "For a prompt before every run, add a rule in your host, or set `approval: strict` "
@@ -909,7 +519,6 @@ def _setup_note(approval: Approval) -> str:
     )
 
 
-@app.command(hidden=True)
 def hook(
     dialect: str = typer.Argument(
         "", help="The host's hook dialect, past Claude Code's: antigravity or cursor."
@@ -924,7 +533,6 @@ def hook(
         typer.echo(json.dumps(decision))
 
 
-@app.command()
 def ui(
     port: int = typer.Option(0, "--port", help="The port to listen on; any free one by default."),
     no_open: bool = typer.Option(False, "--no-open", help="Do not open the browser."),
@@ -935,7 +543,10 @@ def ui(
     interactive = _interactive()
     root = _root()
     # Under `host` and `none` the host let `comitia ui` start, as it lets any command.
-    can_approve = interactive or _preset(root, as_json=False) in {"host", "none"}
+    policy = _approval_policy(root, as_json=False)
+    can_approve = interactive or policy == "none" or (
+        policy == "host" and not host.grok_approval_refusal("ui")
+    )
     service = web.Service(root, can_approve=can_approve, from_terminal=interactive)
     try:
         server = web.serve(service, port=port)
@@ -960,12 +571,6 @@ def ui(
         server.server_close()
 
 
-# Quick consultations from the terminal: no recipe, no plan, no findings. The flags,
-# defaults and exit codes are crossby's, so `crossby converse` and `crossby panel` move here.
-app.command()(discussion_cli.converse)
-app.command()(discussion_cli.panel)
-
-
 def _not_permitted(error: PermissionError) -> str:
     """What to do when comitia may not use a file, most often inside an agent's sandbox."""
     where = f"`{error.filename}`" if error.filename else "a file it needs"
@@ -977,8 +582,10 @@ def _not_permitted(error: PermissionError) -> str:
 
 
 def main() -> None:
+    from comitia import commands
+
     try:
-        app()
+        commands.main()
     except PermissionError as error:
         message = _not_permitted(error)
         if "--json" in sys.argv[1:]:
