@@ -15,6 +15,8 @@ import os
 import re
 import stat
 import threading
+import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -77,7 +79,21 @@ def write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    try:
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
+            try:
+                os.replace(temporary, path)
+                return
+            except OSError as exc:
+                # Windows readers and scanners can briefly deny replacement.
+                # Retry the same complete file, never the operation it records.
+                if delay is None or getattr(exc, "winerror", None) not in {5, 32, 33}:
+                    raise
+                time.sleep(delay)
+    except OSError:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
 
 
 def exportable(value: Any) -> bool:

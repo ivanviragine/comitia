@@ -23,6 +23,7 @@ from crossby.api import company_name
 from comitia import control, diffs, records, store
 from comitia import findings as fd
 from comitia.plan import Plan
+from comitia.recipe import public_name
 
 _TIMEOUT = 60
 # A shorter quote matches too many lines to say which one a finding is about.
@@ -250,8 +251,8 @@ def compose(
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",
-        f"Run {folder.id} of `{plan.recipe}`. Reviewers: {_reviewers(plan)}. Each reviewed "
-        f"the change. {merged}",
+        f"Run {folder.id} of `{public_name(plan.recipe)}`. Reviewers: {_reviewers(plan)}. "
+        f"Each reviewed the change. {merged}",
         "",
     ]
     for finding in chosen:

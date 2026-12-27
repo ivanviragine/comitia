@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,7 +21,18 @@ def exclusive(path: Path, *, wait: bool = True) -> Iterator[None]:
 
                 # Windows permits locking a region past the end of an empty file.
                 lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                # LK_LOCK gives up after ten seconds. Poll the nonblocking
+                # operation so a waiting writer outlives a slow console reader.
+                while True:
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                            raise
+                        if not wait:
+                            raise store.StoreError("Execution already owned") from exc
+                        time.sleep(0.05)
             else:
                 import fcntl
 
@@ -31,7 +44,7 @@ def exclusive(path: Path, *, wait: bool = True) -> Iterator[None]:
 
 @contextmanager
 def publication(path: Path) -> Iterator[None]:
-    """Allow concurrent readers but exclude writers during a private handoff."""
+    """Exclude handoff writers during publication. POSIX readers can share the lock."""
     if sys.platform == "win32":
         with exclusive(path):
             yield

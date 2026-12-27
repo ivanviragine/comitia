@@ -61,3 +61,132 @@ def test_partial_windows_replacement_restores_original(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         drafts._Directory(tmp_path, None).swap("new", target.name)
     assert target.read_bytes() == b"original"
+
+
+def test_replace_retries_only_transient_windows_sharing_errors(tmp_path, monkeypatch):
+    from comitia import store
+
+    path = tmp_path / "records.json"
+    store.write_json(path, {"old": True})
+    replace = os.replace
+    blocked = []
+
+    def sharing(source, target):
+        if not blocked:
+            blocked.append(source)
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        assert source == blocked[0] and store.read_json(target) == {"old": True}
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", sharing)
+    store.write_json(path, {"new": True})
+    assert blocked and store.read_json(path) == {"new": True}
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_failed_start_cannot_become_an_uncertain_attempt(project, monkeypatch, retry):
+    from test_runner import prepare
+
+    from comitia import records, store
+
+    run = prepare(project)
+    work = records.Ledger(run)
+    if retry:
+        work.begin("a", "reader", "response", 2)
+        work.finish("a", error="invalid")
+    before = records.Ledger(run).data
+    with monkeypatch.context() as patch:
+
+        def failed(*args):
+            raise PermissionError("persistent failure")
+
+        patch.setattr(store.os, "replace", failed)
+        with pytest.raises(PermissionError):
+            work.begin("a", "reader", "response", 2)
+    work.save()
+    assert records.Ledger(run).data == before
+    assert not list(run.path.glob("*.tmp"))
+
+
+def test_windows_writer_waits_beyond_crt_limit_and_lease_fails_fast(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    from comitia import locking, store
+
+    calls = []
+
+    def busy(fd, mode, size):
+        calls.append(mode)
+        if len(calls) <= 12:
+            raise OSError(errno.EACCES, "contended")
+
+    patch = SimpleNamespace(LK_NBLCK=2, locking=busy)
+    monkeypatch.setattr(locking, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setitem(sys.modules, "msvcrt", patch)
+    monkeypatch.setattr(locking, "time", SimpleNamespace(sleep=lambda _: None))
+    path = tmp_path / "lock"
+    with (
+        pytest.raises(store.StoreError, match="already owned"),
+        locking.exclusive(path, wait=False),
+    ):
+        pytest.fail("lock unexpectedly acquired")
+    assert calls == [2]
+    with locking.exclusive(path):
+        assert calls == [2] * 13
+
+
+def test_owned_workspace_cleanup_cannot_discard_a_reply(project, monkeypatch):
+    from test_delphi import build
+    from test_runner import Responses
+    from test_synthesis import BUNDLE
+
+    from comitia import records, runner
+
+    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    script = Responses("first", '{"choice":"Go","steps":"Check","minutes":"Agreed"}')
+
+    def blocked(workspace):
+        raise PermissionError("file is still open")
+
+    monkeypatch.setattr(runner.api, "cleanup", blocked)
+    assert runner.execute(run, ask=script)["status"] == "done"
+    ledger = records.Ledger(run)
+    assert ledger.data["calls"]["synthesis"]["value"]["minutes"] == "Agreed"
+    assert not ledger.uncertain(records.verify_plan(run))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows sharing semantics")
+def test_windows_sharing_denial_releases_before_dispatch(project, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+
+    from test_runner import Responses, prepare
+
+    from comitia import records, runner, store
+
+    run = prepare(project)
+    ledger = records.Ledger(run)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    # Allow reads and writes but deny delete sharing until the first retry.
+    handle = kernel.CreateFileW(str(ledger.path), 0, 3, None, 3, 0, None)
+    assert handle != wintypes.HANDLE(-1).value
+    released = []
+
+    def release(delay):
+        if not released:
+            assert kernel.CloseHandle(wintypes.HANDLE(handle))
+            released.append(delay)
+
+    monkeypatch.setattr(store, "time", SimpleNamespace(sleep=release))
+    replies = Responses("ok")
+    try:
+        assert runner.execute(run, ask=replies)["status"] == "done"
+        assert released and len(replies.prompts) == 1
+        assert not records.Ledger(run).uncertain(records.verify_plan(run))
+    finally:
+        release(0)

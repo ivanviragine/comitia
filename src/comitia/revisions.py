@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 from comitia import contract, diffs, plan, records, store, visibility
 from comitia import findings as fd
+from comitia.recipe import catalog_name
 
 if TYPE_CHECKING:
     from comitia.runner import Runner
@@ -74,7 +75,8 @@ def resolve_prior(
             if (
                 not isinstance(data, dict)
                 or data.get("version") != plan.PLAN_VERSION
-                or data.get("recipe") != name
+                or not isinstance(data.get("recipe"), str)
+                or catalog_name(root, data["recipe"]) != name
             ):
                 continue
             old = plan.Plan.model_validate(data)

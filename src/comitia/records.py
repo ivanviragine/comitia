@@ -137,7 +137,16 @@ class Ledger:
             "state": "started",
             "started": store.now(),
         }
-        self.save()
+        try:
+            self.save()
+        except (OSError, store.StoreError):
+            # No dispatch can occur until begin returns. A later failure-state
+            # save must not publish a phantom attempt or consume retry budget.
+            if call:
+                self.data["calls"][key] = call
+            else:
+                del self.data["calls"][key]
+            raise
 
     def finish(
         self, key: str, *, value: Any = None, error: str | None = None, **metadata: Any

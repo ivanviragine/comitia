@@ -26,7 +26,7 @@ from crossby.api import AIToolID, AskRequest, CliBackend, MCPServerConfig, Restr
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from comitia import capacity, contract, diffs, store, visibility
-from comitia.recipe import AgentConfig
+from comitia.recipe import AgentConfig, catalog_name
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
 
 PLAN_VERSION = 2
@@ -891,6 +891,9 @@ def bind(
     captured_only: bool = False,
 ) -> tuple[Plan, Inputs]:
     """Resolve a v2 recipe without contacting a model."""
+    # Preserve the exact identity in already approved plans during replay.
+    if approved_plan is None:
+        name = catalog_name(root, name)
     # Rechecks and the run store use the canonical project, even through aliases.
     root = root.resolve()
     goal = (goal or "").strip() or None

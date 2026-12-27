@@ -653,8 +653,11 @@ class Service:
 
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
+        name = recipe.catalog_name(self.root, plan.recipe)
+        if Path(name).name != name:
+            return None
         form: dict[str, Any] = {
-            "recipe": plan.recipe,
+            "recipe": name,
             "goal": plan.goal,
             "params": plan.parameters,
             "material": [],

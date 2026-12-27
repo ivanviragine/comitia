@@ -437,3 +437,17 @@ def test_dismiss_batch_is_a_single_recoverable_record(reviewed):
     assert len(raw.splitlines()) == 1
     folder.author.write_bytes(raw[:-4])
     assert [item.status for item in findings.load(folder).findings] == ["open", "open"]
+
+
+@pytest.mark.parametrize("name", ["/private/path/recipes/check.yml", r"C:\private\path\check.yaml"])
+def test_post_omits_recipe_directories_from_older_plans(reviewed, monkeypatch, name):
+    from comitia import records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    plan, inputs = records.verify(folder)
+    monkeypatch.setattr(
+        records, "verify", lambda _: (plan.model_copy(update={"recipe": name}), inputs)
+    )
+    body = posting.compose(project.root, folder).body
+    assert "of `check`" in body and "private" not in body

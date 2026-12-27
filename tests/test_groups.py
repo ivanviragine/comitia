@@ -216,3 +216,38 @@ def test_paused_synthesis_honors_previously_sealed_attribution(project):
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert records.Ledger(run).snapshot(sealed["digest"]) == sealed["body"]
     assert fd.load(run).get("F1").families == ["anthropic"]
+
+
+def test_no_synthesis_or_successful_exit_when_every_review_failed(project, monkeypatch):
+    import json
+
+    import typer
+    from test_delphi import build
+
+    from comitia import commands, records, service
+
+    run = build(project, GROUP.replace("human: true", "tool: claude"))
+    answers = Responses("invalid", '{"views": [], "view": "No problems"}')
+    monkeypatch.setattr(
+        service,
+        "execute",
+        lambda folder, cancel: runner.execute(folder, ask=answers, cancel=cancel),
+    )
+    with pytest.raises(typer.Exit) as exc:
+        commands.launch(run, False, True)
+    assert exc.value.exit_code == 1
+    assert len(answers.prompts) == 1
+    assert "synthesis" not in records.Ledger(run).data["calls"]
+    data = runner.report(run)
+    assert data["status"] == "partial"
+    assert data["outputs"]["view"]["status"] == "missing"
+    assert data["outputs"]["views"]["groups"] == []
+    assert "No problems" not in json.dumps(data)
+
+
+def test_valid_empty_claims_still_prompt_the_writer(project):
+    run = prepare(project, GROUP)
+    assert runner.execute(run, ask=Responses("[]"))["status"] == "waiting"
+    reply(run, {"views": [], "view": "No issues found."})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert runner.report(run)["outputs"]["view"]["status"] == "available"

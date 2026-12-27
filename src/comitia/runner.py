@@ -420,7 +420,9 @@ class Runner:
             )
         finally:
             if own:
-                with contextlib.suppress(api.WorkspaceError):
+                # A completed provider call must survive an OS error while
+                # removing the temporary persona, just as it survives drift.
+                with contextlib.suppress(api.WorkspaceError, OSError):
                     api.cleanup(workspace)
         if not result.succeeded:
             raise SessionError(result)
@@ -823,6 +825,26 @@ class Runner:
         }
         grouped = next((n for n, o in self.spec.outputs.items() if o.grouping), None)
         context = visibility.synthesizer_view(self.spec, self.rows)
+        # A committed empty review is valid evidence. A failed exchange
+        # cannot support a conclusion, even if the goal or prior claims remain.
+        if self.plan.source is None and not any(
+            key != "synthesis" and call["state"] == "committed"
+            for key, call in self.data["calls"].items()
+        ):
+            reason = "Synthesis skipped because no participant completed a turn."
+            if grouped:
+                self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
+            for name, out in requested.items():
+                self.data["outputs"][name] = dict(
+                    type=out.type,
+                    source="synthesizer",
+                    status="missing",
+                    refs=[],
+                    value=None,
+                    diagnostic=reason,
+                )
+            self.ledger.save()
+            return
         schema: Row = {
             name: {"object": out.fields} if out.fields else f"{out.type} (nonempty string)"
             for name, out in requested.items()

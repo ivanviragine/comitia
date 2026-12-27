@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from crossby.api import AIToolID, EffortLevel
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -74,6 +74,20 @@ class AgentConfig(_Model):
         if self.instructions is not None and self.persona is not None:
             raise ValueError(f"{self.id}: give instructions or a persona folder, not both")
         return self
+
+
+def catalog_name(root: Path, ref: str) -> str:
+    """Match project recipe paths to catalog keys without aliasing external files."""
+    path = root / ref
+    if path.parent == root / RECIPES_DIR and path.suffix in {".yml", ".yaml"}:
+        return path.stem
+    return ref
+
+
+def public_name(ref: str) -> str:
+    """Keep local paths out of review bodies, including older saved plans."""
+    path = PureWindowsPath(ref)
+    return path.stem if path.suffix in {".yml", ".yaml"} else path.name
 
 
 def builtins() -> dict[str, str]:

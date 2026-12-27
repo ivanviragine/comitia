@@ -379,3 +379,35 @@ def test_vote_without_matching_does_not_clear_duplicate_warning(project):
     votes = {key: {"verdict": "open", "reason": "still"} for key in ("F1", "F2")}
     assert runner.execute(third, ask=Responses("[]", json.dumps(votes)))["status"] == "done"
     assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]
+
+
+@pytest.mark.parametrize("suffix", ["yml", "yaml"])
+def test_catalog_path_matches_name_for_recheck_and_browser(project, suffix):
+    from conftest import fake_preflight
+
+    from comitia import engine, service, web
+
+    ref = f"recipes/sample.{suffix}"
+    file = project.write(ref, REVIEW)
+
+    def check(name, prior=None):
+        return service.check(
+            project.root,
+            name,
+            service.load(project.root, name),
+            [project.root / "PRD.md"],
+            prior=prior,
+            preflight=fake_preflight,
+        )
+
+    p, i = check(str(file))
+    assert p.recipe == "sample" and p.plan_id == check(ref)[0].plan_id == check("sample")[0].plan_id
+    run = engine.prepare(project.root, p, i)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    assert check("sample", "last")[0].prior == run.id
+    assert check(ref, "last")[0].prior == run.id
+    browser = web.Service(project.root, can_approve=False, preflight=fake_preflight)
+    assert browser.run(str(run.id))["repeat"]["recipe"] == "sample"
+    external = project.write("other/sample.yml", REVIEW)
+    with pytest.raises(plan.PlanError, match="No compatible earlier"):
+        check(str(external), "last")
