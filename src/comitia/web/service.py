@@ -196,6 +196,7 @@ class Service:
                 "asks_before_runs": asks,
                 "on_path": host.on_path(),
                 "install": host.INSTALL,
+                "install_help": host.INSTALL_HELP,
             },
         }
 

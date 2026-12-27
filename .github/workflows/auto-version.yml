@@ -23,7 +23,13 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Validate an optional version override
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.release_as == ''
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Select release version for the current main branch
+        id: version
         env:
           RELEASE_AS: ${{ inputs.release_as }}
         run: |
@@ -31,6 +37,10 @@ jobs:
             echo "Version override must be exactly MAJOR.MINOR.PATCH." >&2
             exit 1
           fi
+          if [[ -z "$RELEASE_AS" ]]; then
+            RELEASE_AS="$(python3 scripts/release.py prepare-version)"
+          fi
+          echo "release_as=$RELEASE_AS" >> "$GITHUB_OUTPUT"
       - name: Generate release App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -41,7 +51,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
       - name: Maintain the release PR or tag its reviewed merge
-        if: inputs.release_as == ''
+        if: steps.version.outputs.release_as == ''
         uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -50,15 +60,15 @@ jobs:
       # The pinned action ignores release-as in manifest mode. Its matching CLI
       # correctly forwards this option to Manifest.fromManifest.
       - name: Install the matching engine for an explicit version override
-        if: inputs.release_as != ''
+        if: steps.version.outputs.release_as != ''
         run: >-
           npm install --prefix "$RUNNER_TEMP/release-engine" --ignore-scripts
           --no-audit --no-fund release-please@17.6.1
-      - name: Prepare the explicitly requested release PR
-        if: inputs.release_as != ''
+      - name: Prepare the exact-version release PR
+        if: steps.version.outputs.release_as != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          RELEASE_AS: ${{ inputs.release_as }}
+          RELEASE_AS: ${{ steps.version.outputs.release_as }}
         run: |
           umask 077
           token_file="$(mktemp "$RUNNER_TEMP/release-token.XXXXXX")"

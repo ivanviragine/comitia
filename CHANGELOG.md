@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.0.0]
+## Upgrading to Comitia 2
 
 ### Breaking changes
 

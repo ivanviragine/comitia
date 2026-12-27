@@ -5,10 +5,10 @@ keeps its own version, compatibility requirements and package checks.
 
 ## Approving a release
 
-The `comitia-v2` branch carries the 2.0.0 package version and its
-[changelog entry](../CHANGELOG.md) for testing. A merge into `comitia-v2`
-runs CI only. Release preparation runs on `main`. The [GitHub releases](https://github.com/ivanviragine/comitia/releases)
-list shows published versions.
+The `comitia-v2` branch builds an unpublished 2.0.0 package. Merges to this
+branch run CI only. Release preparation runs on `main`. The
+[GitHub releases](https://github.com/ivanviragine/comitia/releases) list shows
+published versions. See [the 2.0.0 transition](#the-200-transition) below.
 
 Normal PR merges update one pending release PR. They do not independently bump
 the version on `main` or publish a package. Release Please collects unreleased
@@ -59,7 +59,9 @@ gh workflow run auto-version.yml --ref main -f release_as=X.Y.Z
 ```
 
 Use a real `MAJOR.MINOR.PATCH` value above the published version. Review the
-resulting release PR. The override chooses the version for that refresh; if
+resulting release PR. An explicit override skips automatic version selection so it can
+repair a stale baseline. It still requires a reviewed release PR, passing CI
+and matching tagged metadata before publication. The override chooses the version for that refresh; if
 another merge refreshes the PR, request the override again before merging the
 release. Do not edit the manifest as an ordinary version-bump
 shortcut. Keep the explicit package and lockfile updaters in
@@ -68,6 +70,34 @@ bundled in the pinned action and verifies that dependency resolutions survive
 the update. The explicit override uses the matching CLI because the pinned
 action does not forward that input in manifest mode. The contract also exercises
 this CLI path. Update both engine pins alongside any release-action upgrade.
+
+## The 2.0.0 transition
+
+The wheel and CLI already report 2.0.0. Until the release PR, the manifest and
+changelog retain the published 0.8.0 baseline. This prevents Release Please
+from treating 2.0.0 as an existing release and proposing 3.0.0.
+
+1. Use a release-worthy conventional commit such as `feat!: introduce Comitia v2`
+   for the future integration squash. The preparation workflow selects the
+   pinned CLI with `--release-as 2.0.0` while the package is at 2.0.0 and the
+   manifest is at 0.8.0. No special commit footer is required.
+2. Check the release PR for one 2.0.0 section comparing `v0.8.0...v2.0.0`.
+   The [upgrade notes](../CHANGELOG.md#upgrading-to-comitia-2) stay above the
+   generated releases. For a link in the draft too, include this footer in the
+   integration squash body after a blank line. The CI release simulation
+   checks that Release Please preserves it. When publishing 2.0.0, the finalizer
+   adds a link to the tagged upgrade guide if the draft or recovery notes
+   lack one.
+
+   ```text
+   BREAKING CHANGE: See https://github.com/ivanviragine/comitia/blob/main/README.md#upgrading-from-0x
+   ```
+
+   The manifest must advance to 2.0.0. Tagged builds always require matching
+   package, lockfile, module, manifest and changelog.
+3. Once the release PR merges, the versions match and the standard action
+   resumes automatically. Verify the draft and tag point at the reviewed merge
+   before treating the release as published.
 
 ## One-time GitHub App configuration
 

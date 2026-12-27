@@ -175,4 +175,22 @@ def test_release_version():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert comitia.__version__ == data["project"]["version"]
     changelog = (ROOT / "CHANGELOG.md").read_text()
-    assert re.search(r"^## \[v?" + re.escape(comitia.__version__) + r"\]", changelog, re.MULTILINE)
+    import json
+
+    manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())["."]
+    assert re.search(r"^## \[v?" + re.escape(manifest) + r"\]", changelog, re.MULTILINE)
+    if manifest != comitia.__version__:
+        assert (manifest, comitia.__version__) == ("0.8.0", "2.0.0")
+        assert "## [2.0.0]" not in changelog
+    assert "## Upgrading to Comitia 2" in changelog
+    assert "(README.md#upgrading-from-0x)" in changelog
+
+
+def test_runtime_install_help_targets_the_build_version(monkeypatch):
+    from comitia import __version__, host
+
+    monkeypatch.setattr(host, "on_path", lambda: False)
+    assert f"uv tool install comitia=={__version__}" == host.INSTALL
+    assert "comitia.git@COMMIT" in host.path_warning()
+    assert "comitia-v2" not in host.path_warning()
+    assert host.INSTALL in host.path_warning() and "uv tool install ." in host.path_warning()

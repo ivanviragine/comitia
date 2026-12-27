@@ -51,6 +51,16 @@ def git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
 
+def preparing_v2(root: Path, info: dict[str, str]) -> bool:
+    """The only allowed advance over the manifest is the unpublished v2 checkout."""
+    if info["name"] != "comitia" or info["version"] != "2.0.0":
+        return False
+    if json.loads((root / ".release-please-manifest.json").read_text()) != {".": "0.8.0"}:
+        return False
+    versions = re.findall(r"^## \[v?([^\]]+)\]", (root / "CHANGELOG.md").read_text(), re.MULTILINE)
+    return versions[:1] == ["0.8.0"] and "2.0.0" not in versions
+
+
 def check(root: Path = ROOT, tag: str | None = None) -> dict[str, str]:
     info = project(root)
     version = info["version"]
@@ -61,7 +71,7 @@ def check(root: Path = ROOT, tag: str | None = None) -> dict[str, str]:
     manifest = json.loads((root / ".release-please-manifest.json").read_text())
     if matches != [version] or len(entries) != 1 or entries[0].get("version") != version:
         raise ValueError("pyproject.toml, package __version__ and uv.lock must agree")
-    if manifest != {".": version}:
+    if manifest != {".": version} and (tag is not None or not preparing_v2(root, info)):
         raise ValueError("Release manifest must match the package version")
     config = json.loads((root / "release-please-config.json").read_text())
     if config["packages"]["."]["package-name"] != info["name"]:
@@ -167,21 +177,33 @@ def check_registry(directory: Path, *, require_all: bool = False) -> None:
             time.sleep(PROPAGATION_DELAY)
 
 
+def public_notes(repo: str, tag: str, notes: str) -> str:
+    """Keep the migration guide visible even for a squash without a footer."""
+    if tag != "v2.0.0" or "README.md#upgrading-from-0x" in notes:
+        return notes
+    guide = f"https://github.com/{repo}/blob/{tag}/README.md#upgrading-from-0x"
+    return f"{notes.rstrip()}\n\n[Upgrading from 0.x]({guide})".lstrip()
+
+
 def finalize(tag: str) -> None:
     check(tag=tag)
     repo = os.environ["GITHUB_REPOSITORY"]
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         raise ValueError("Invalid GitHub repository")
     result = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft"],
+        ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft,body"],
         capture_output=True,
         text=True,
     )
     if result.returncode == 0:
-        if json.loads(result.stdout)["isDraft"]:
-            subprocess.run(
-                ["gh", "release", "edit", tag, "--repo", repo, "--draft=false"], check=True
-            )
+        draft = json.loads(result.stdout)
+        if draft["isDraft"]:
+            command = ["gh", "release", "edit", tag, "--repo", repo, "--draft=false"]
+            body = draft["body"] or ""
+            notes = public_notes(repo, tag, body)
+            if notes != body:
+                command.extend(["--notes", notes])
+            subprocess.run(command, check=True)
     elif "release not found" in result.stderr.lower():
         notes = (ROOT / "CHANGELOG.md").read_text()
         section = re.search(
@@ -200,7 +222,7 @@ def finalize(tag: str) -> None:
                 repo,
                 "--verify-tag",
                 "--notes",
-                section.group().strip(),
+                public_notes(repo, tag, section.group().strip()),
             ],
             check=True,
         )
@@ -213,6 +235,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     source = commands.add_parser("check")
     source.add_argument("--tag")
+    commands.add_parser("prepare-version")
     upload = commands.add_parser("registry")
     upload.add_argument("--dist-dir", type=Path, default=Path("dist"))
     upload.add_argument("--require-all", action="store_true")
@@ -222,7 +245,10 @@ def main() -> None:
     try:
         if args.command == "check":
             info = check(tag=args.tag)
-            print("Release metadata agrees: " + info["name"] + " " + info["version"])
+            print("Release metadata checked: " + info["name"] + " " + info["version"])
+        elif args.command == "prepare-version":
+            info = check()
+            print(info["version"] if preparing_v2(ROOT, info) else "")
         elif args.command == "registry":
             check_registry(args.dist_dir, require_all=args.require_all)
             print("Registry artifact checks passed")

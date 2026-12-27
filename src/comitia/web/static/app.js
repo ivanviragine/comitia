@@ -585,7 +585,7 @@ async function viewSetup(mine) {
         : h("p", { class: "small" }, project.approval === "none"
           ? "This project allows unattended runs. Existing host rules still apply."
           : "Claude Code uses its own permission settings. A recipe can require strict approval."),
-      mark(host.on_path, "Comitia is on PATH.", `Install the v2 checkout on PATH with ${host.install}.`),
+      mark(host.on_path, "Comitia is on PATH.", host.install_help),
       h("div", {}, button),
       result,
       h("p", { class: "hint" }, "Claude Code applies a project's rules only after you accept its trust dialog there, so open it in this project once."),
