@@ -133,18 +133,17 @@ def resume_versions(
     return checked.versions, changes
 
 
-def preview_resume(
-    run: store.RunFolder, *, preflight: plan.Preflight | None = None
+def _resume_work(
+    run: store.RunFolder,
+    p: plan.Plan,
+    ledger: records.Ledger,
+    *,
+    hidden: bool,
+    uncertain: str | None = None,
 ) -> dict[str, Any]:
-    """Read the ledger and repeat preflight without approval, dispatch or recovery."""
-    p, _ = records.verify(run)
+    """Use the same schedule for a dry run and a locked interactive approval."""
     assert p.spec
-    state = control.current_status(run.read_state())
-    if state not in {"interrupted", "waiting", "stopped", "failed"}:
-        raise plan.PlanError("Run cannot resume")
-    ledger = records.Ledger(run)
     calls = ledger.data["calls"]
-    hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
     kept, todo, missing = [], [], []
     budget = 0
     lost = ledger.uncertain(p)
@@ -159,12 +158,38 @@ def preview_resume(
         human = p.seat(who).tool == "human"
         if call.get("state") == "committed":
             kept.append(name)
-        elif call.get("skip") or (left <= 0 and not (human and call.get("state") == "started")):
+        elif (
+            (key in lost and uncertain == "skip")
+            or call.get("skip")
+            or (left <= 0 and not (human and call.get("state") == "started"))
+        ):
             missing.append(name)
         else:
             todo.append(name)
             if not human:
                 budget += left
+    choices = []
+    if lost:
+        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
+            choices.append("retry")
+        choices.append("skip")
+    return dict(
+        run=run.id, kept=kept, todo=todo, missing=missing, max_sessions=budget, uncertain=choices
+    )
+
+
+def preview_resume(
+    run: store.RunFolder, *, preflight: plan.Preflight | None = None
+) -> dict[str, Any]:
+    """Read the ledger and repeat preflight without approval, dispatch or recovery."""
+    p, _ = records.verify(run)
+    assert p.spec
+    state = control.current_status(run.read_state())
+    if state not in {"interrupted", "waiting", "stopped", "failed"}:
+        raise plan.PlanError("Run cannot resume")
+    ledger = records.Ledger(run)
+    hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
+    work = _resume_work(run, p, ledger, hidden=hidden)
     changes: list[str] = []
     refusals: list[str] = []
     try:
@@ -174,25 +199,15 @@ def preview_resume(
             _, changes = resume_versions(run, preflight or api.preflight)
     except plan.PlanError as exc:
         refusals.append("Preflight refused for private run." if hidden else str(exc))
-    choices = []
-    if lost:
-        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
-            choices.append("retry")
-        choices.append("skip")
     request = ledger.pending_request
     awaiting_reply = request is not None and request["expires"] > time.time()
     return dict(
+        **work,
         awaiting_reply=awaiting_reply,
-        run=run.id,
-        kept=kept,
-        todo=todo,
-        missing=missing,
-        max_sessions=budget,
-        uncertain=choices,
         changes=changes,
         refusals=refusals,
         resume_command=None
-        if choices or refusals or awaiting_reply
+        if work["uncertain"] or refusals or awaiting_reply
         else f"comitia resume {run.id}",
     )
 
@@ -207,6 +222,7 @@ def resume(
     uncertain: str | None = None,
     preflight: plan.Preflight | None = None,
     show_changes: Callable[[list[str]], None] | None = None,
+    show_work: Callable[[dict[str, Any]], None] | None = None,
     hide_roles: bool = False,
 ) -> None:
     with records.lease(run):
@@ -221,7 +237,8 @@ def resume(
             or "reply" in pending
         ):
             raise plan.PlanError("Stale or mismatched human reply")
-        if control.current_status(run.read_state()) not in {
+        state = control.current_status(run.read_state())
+        if state not in {
             "interrupted",
             "waiting",
             "stopped",
@@ -244,11 +261,16 @@ def resume(
         required = effective_approval(
             load_settings(run.root).approval, records.saved_approval(run, p)
         )
+        private = pending is not None or state == "waiting" or p.format == "delphi"
         versions, changes = resume_versions(run, preflight or api.preflight, hide_roles=hide_roles)
         if show_changes is not None:
             show_changes(changes)
         elif changes:
             raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
+        if show_work is not None:
+            show_work(
+                _resume_work(run, p, ledger, hidden=private or hide_roles, uncertain=uncertain)
+            )
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")

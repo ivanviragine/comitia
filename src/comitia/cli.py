@@ -1,7 +1,7 @@
 """The comitia command line: the contract an agent's skill, or a person, drives.
 
-Every command prints ``--json``. Exit codes: 0 done (a partial result is
-flagged in the output), 1 an error or a failed run, 2 the plan is refused,
+Every command supports ``--json``. Exit codes: 0 success or partial work,
+1 an error, failed run or partial run with no committed call, 2 the plan is refused,
 3 the run was not approved.
 """
 

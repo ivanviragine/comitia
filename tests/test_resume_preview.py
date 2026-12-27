@@ -196,3 +196,49 @@ def test_extraction_preview_uses_sealed_closing_turns(project):
     script = Responses("[]")
     assert runner.execute(child, ask=script)["status"] == "partial"
     assert len(script.prompts) == 1
+
+
+def test_terminal_displays_locked_work_before_approval(project, monkeypatch):
+    from comitia import cli
+
+    run = prepare(project, DIRECT.replace("exchange:", "  peer: {tool: claude}\nexchange:"))
+    ledger = records.Ledger(run)
+    ledger.begin("response-reader", "reader", "response", 2)
+    ledger.finish("response-reader", value="PRIVATE")
+    ledger.begin("response-peer", "peer", "response", 2)
+    run.update_state(status="stopped")
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+
+    def decline(question):
+        print(question)
+        return False
+
+    monkeypatch.setattr(cli, "_confirm", decline)
+    for choice, remaining in [("retry", 1), ("skip", 0)]:
+        result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--uncertain", choice])
+        assert result.exit_code == cli.EXIT_NOT_APPROVED
+        shown = result.output.split("Approve resume?")[0]
+        assert "Keeps     response-reader" in shown
+        assert f"at most {remaining} more" in shown and "PRIVATE" not in shown
+        if choice == "skip":
+            assert "Missing   response-peer" in shown
+        else:
+            assert "May run   response-peer" in shown and "duplicate work" in shown
+        assert run.read_state()["status"] == "stopped"
+
+
+def test_interactive_resume_does_not_reveal_private_schedule(project, monkeypatch):
+    from test_runner import Responses
+    from test_synthesis import BUNDLE
+
+    from comitia import cli
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_confirm", lambda question: False)
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    assert "private turn" in result.stderr
+    assert "analyst" not in result.output and "PRIVATE" not in result.output
+    assert json.loads(result.stdout)["error"]
