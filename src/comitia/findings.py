@@ -244,7 +244,18 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
             entry = json.loads(line.decode("utf-8")) if line.strip() else None
         except ValueError:
             continue
-        if isinstance(entry, dict) and "text" in entry and "at" in entry:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") == "dismiss_many":
+            batch = entry.get("entries")
+            if isinstance(batch, list) and all(
+                isinstance(item, dict)
+                and item.get("kind") == "dismiss"
+                and all(k in item for k in ("finding", "text", "at"))
+                for item in batch
+            ):
+                entries.extend(batch)
+        elif "text" in entry and "at" in entry:
             entries.append(entry)
     return entries
 
@@ -261,15 +272,35 @@ def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
 
 def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
-    if not note.strip():
-        raise FindingError("A dismissal needs a note saying why.")
-    finding = load(run).get(finding_id)
-    if finding.status != "open":
-        raise FindingError(f"{finding.id} is {finding.status}; only an open finding is dismissed.")
-    _append(
-        run, {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
-    )
-    return load(run).get(finding.id)
+    return dismiss_many(run, [(finding_id, note)])[0]
+
+
+def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Finding]:
+    """Revalidate the whole approval and exclude posts until every dismissal is saved."""
+    from comitia import records
+
+    with records.lease(run):
+        current = load(run)
+        if not pairs or len({key.strip().upper() for key, _ in pairs}) != len(pairs):
+            raise FindingError("Choose one or more distinct findings.")
+        entries = []
+        for finding_id, note in pairs:
+            if not note.strip():
+                raise FindingError("A dismissal needs a note saying why.")
+            finding = current.get(finding_id)
+            if finding.status != "open":
+                raise FindingError(
+                    f"{finding.id} is {finding.status}; only an open finding is dismissed."
+                )
+            entries.append(
+                {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
+            )
+        # One JSON line per approval. A torn append cannot apply a prefix of a batch.
+        _append(
+            run, entries[0] if len(entries) == 1 else {"kind": "dismiss_many", "entries": entries}
+        )
+        updated = load(run)
+        return [updated.get(finding_id) for finding_id, _ in pairs]
 
 
 def note(run: store.RunFolder, finding_id: str, text: str) -> Finding:

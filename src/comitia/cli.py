@@ -296,12 +296,10 @@ def dismiss(
             _approval_policy(root, as_json=as_json), records.saved_approval(folder)
         ),
     )
-    updated: list[fd.Finding] = []
-    for target, text in targets:
-        try:
-            updated.append(fd.dismiss(folder, target.id, text))
-        except fd.FindingError as exc:
-            _fail(str(exc), as_json=as_json)
+    try:
+        updated = fd.dismiss_many(folder, [(target.id, text) for target, text in targets])
+    except (fd.FindingError, store.StoreError) as exc:
+        _fail(str(exc), as_json=as_json)
     runner.write(folder)
     _out(
         as_json,
@@ -362,6 +360,8 @@ def post(
             )
             return
         composed = posting.compose(root, folder, list(finding or []), local=as_markdown)
+        if composed.closed and composed.destination and not as_markdown:
+            raise posting.PostError("Only open findings can be posted. Preview a new selection.")
     except (store.StoreError, posting.PostError) as exc:
         _fail(str(exc), as_json=as_json)
     described = {
@@ -427,7 +427,7 @@ def note(
     for target, given in _targets(folder, pairs, as_json=as_json):
         try:
             updated.append(fd.note(folder, target.id, given))
-        except fd.FindingError as exc:
+        except (fd.FindingError, store.StoreError) as exc:
             _fail(str(exc), as_json=as_json)
     runner.write(folder)
     _out(
@@ -546,8 +546,10 @@ def ui(
     root = _root()
     # Under `host` and `none` the host let `comitia ui` start, as it lets any command.
     policy = _approval_policy(root, as_json=False)
-    can_approve = interactive or policy == "none" or (
-        policy == "host" and not host.grok_approval_refusal("ui")
+    can_approve = (
+        interactive
+        or policy == "none"
+        or (policy == "host" and not host.grok_approval_refusal("ui"))
     )
     service = web.Service(root, can_approve=can_approve, from_terminal=interactive)
     try:

@@ -351,3 +351,89 @@ def test_ambiguous_submission_cannot_be_retried(reviewed, monkeypatch, response)
         posting.send(project.root, folder, preview, approved_via="first")
     with pytest.raises(posting.PostError, match="attempted"):
         posting.send(project.root, folder, preview, approved_via="second")
+
+
+def test_browser_preview_expires_on_dismissal(reviewed, monkeypatch):
+    from comitia import findings
+
+    project, _ = reviewed
+    page = web.Service(project.root, can_approve=True)
+    folder = store.find_run(project.root, 1)
+    monkeypatch.setattr(posting, "_gh", lambda *a: pytest.fail("no external delivery"))
+    payload = {"findings": ["F2"]}
+    post = posting.compose(project.root, folder, payload["findings"])
+    payload["digest"] = page.post_preview("1", payload)["digest"]
+    findings.dismiss(folder, "F2", "withdrawn")
+    with pytest.raises(web.ApiError, match="selection changed") as exc:
+        page.post("1", payload)
+    assert exc.value.status == 409
+    with pytest.raises(posting.PostError, match="changed"):
+        posting.send(project.root, folder, post, approved_via="user")
+    assert page.post_preview("1", {})["findings"] == ["F1"]
+    refreshed = posting.compose(project.root, folder, ["F2"])
+    with pytest.raises(posting.PostError, match="changed"):
+        posting.send(project.root, folder, refreshed, approved_via="user")
+
+
+def test_journal_recovers_success_from_receipt_without_reposting(reviewed, monkeypatch):
+    from comitia import records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    preview = posting.compose(project.root, folder, ["F1"])
+    sent = []
+
+    def fake(*args):
+        sent.append(1)
+        return {"html_url": "https://example.invalid/review"}
+
+    monkeypatch.setattr(posting, "_gh", fake)
+    (folder.path / "posts.jsonl").write_bytes(b'{"url":"\xc3')
+    deliver = posting._deliver
+
+    def interrupt(*args):
+        deliver(*args)
+        raise InterruptedError()
+
+    monkeypatch.setattr(posting, "_deliver", interrupt)
+    with pytest.raises(InterruptedError):
+        posting.send(project.root, folder, preview, approved_via="user")
+    assert records.Ledger(folder).data["delivery"][preview.digest]["state"] == "sending"
+    again = posting.compose(project.root, folder)
+    assert not any("mark-undelivered" in w for w in again.warnings)
+    with pytest.raises(posting.PostError, match="recorded"):
+        posting.send(project.root, folder, preview, approved_via="user")
+    entry = records.Ledger(folder).data["delivery"][preview.digest]
+    assert entry["state"] == "posted" and entry["url"] == "https://example.invalid/review"
+    assert sent == [1]
+
+
+def test_dismiss_batch_revalidates_all_findings_under_one_lease(reviewed):
+    from comitia import findings, records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    pairs = [("F1", "one"), ("F2", "two")]
+    with records.lease(folder), pytest.raises(store.StoreError, match="already owned"):
+        findings.dismiss_many(folder, pairs)
+    assert not folder.author.exists()
+    findings.dismiss(folder, "F2", "withdrawn")
+    with pytest.raises(findings.FindingError, match="dismissed"):
+        findings.dismiss_many(folder, pairs)
+    assert findings.load(folder).get("F1").status == "open"
+
+
+def test_dismiss_batch_is_a_single_recoverable_record(reviewed):
+    from comitia import findings
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    with pytest.raises(findings.FindingError, match="distinct"):
+        findings.dismiss_many(folder, [("F1", "one"), (" f1 ", "two")])
+    assert not folder.author.exists()
+    saved = findings.dismiss_many(folder, [("F1", "one"), ("F2", "two")])
+    assert [item.dismissal.note for item in saved] == ["one", "two"]
+    raw = folder.author.read_bytes()
+    assert len(raw.splitlines()) == 1
+    folder.author.write_bytes(raw[:-4])
+    assert [item.status for item in findings.load(folder).findings] == ["open", "open"]
