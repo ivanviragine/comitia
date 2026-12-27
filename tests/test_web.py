@@ -149,6 +149,7 @@ def test_setup_from_the_page(project: Project) -> None:
         "asks_before_runs": False,
         "on_path": True,
         "install": host.INSTALL,
+        "install_help": host.INSTALL_HELP,
     }
     # Under `host`, the default, only the skill: Claude Code's own settings decide.
     assert service.setup()["changes"]

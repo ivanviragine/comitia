@@ -85,7 +85,9 @@ from treating 2.0.0 as an existing release and proposing 3.0.0.
    The [upgrade notes](../CHANGELOG.md#upgrading-to-comitia-2) stay above the
    generated releases. For a link in the draft too, include this footer in the
    integration squash body after a blank line. The CI release simulation
-   checks that Release Please preserves it.
+   checks that Release Please preserves it. When publishing 2.0.0, the finalizer
+   adds a link to the tagged upgrade guide if the draft or recovery notes
+   lack one.
 
    ```text
    BREAKING CHANGE: See https://github.com/ivanviragine/comitia/blob/main/README.md#upgrading-from-0x

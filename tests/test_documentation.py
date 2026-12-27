@@ -191,4 +191,6 @@ def test_runtime_install_help_targets_the_build_version(monkeypatch):
 
     monkeypatch.setattr(host, "on_path", lambda: False)
     assert f"uv tool install comitia=={__version__}" == host.INSTALL
+    assert "comitia.git@COMMIT" in host.path_warning()
+    assert "comitia-v2" not in host.path_warning()
     assert host.INSTALL in host.path_warning() and "uv tool install ." in host.path_warning()

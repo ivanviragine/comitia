@@ -285,3 +285,37 @@ def test_only_the_untagged_v2_transition_allows_a_published_baseline(
         release.check(source)
     manifest.write_text('{".":"2.0.0"}')
     assert not release.preparing_v2(source, release.check(source))
+
+
+@pytest.mark.parametrize("mode", ["draft", "recovery", "linked", "published"])
+def test_public_v2_notes_include_the_upgrade_guide_once(
+    release: ModuleType, source: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/test")
+    monkeypatch.setattr(release, "ROOT", source)
+    monkeypatch.setattr(release, "check", lambda **kwargs: None)
+    (source / "CHANGELOG.md").write_text("## [2.0.0]\n\nReviewed notes.\n")
+    commands: list[list[str]] = []
+    body = "Reviewed notes."
+    if mode == "linked":
+        body += " See https://github.com/test/test/blob/main/README.md#upgrading-from-0x"
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(args)
+        if args[2] == "view" and mode == "recovery":
+            return subprocess.CompletedProcess(args, 1, "", "release not found")
+        draft = json.dumps({"isDraft": mode != "published", "body": body})
+        return subprocess.CompletedProcess(args, 0, draft, "")
+
+    monkeypatch.setattr(release.subprocess, "run", run)
+    release.finalize("v2.0.0")
+    if mode == "published":
+        assert len(commands) == 1
+        return
+    assert commands[-1][2] == ("create" if mode == "recovery" else "edit")
+    if mode == "linked":
+        assert "--notes" not in commands[-1]
+    else:
+        notes = commands[-1][commands[-1].index("--notes") + 1]
+        assert "Reviewed notes." in notes
+        assert "github.com/test/test/blob/v2.0.0/README.md#upgrading-from-0x" in notes

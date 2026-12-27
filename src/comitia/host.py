@@ -73,6 +73,11 @@ COMMAND = "comitia"
 HOOK = "comitia hook"
 # How comitia becomes a plain command on PATH, which Claude Code's rule needs.
 INSTALL = f"uv tool install comitia=={__version__}"
+INSTALL_HELP = (
+    f"For a published build run {INSTALL}. For a checkout run uv tool install . from its root. "
+    "For an unpublished Git build run uv tool install git+https://github.com/ivanviragine/"
+    "comitia.git@COMMIT with COMMIT replaced by the reviewed commit SHA."
+)
 # Programs that start comitia for someone; a rule for `comitia run` does not see past them.
 _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "conda", "mamba"})
 # What Codex puts in the environment of a command it runs: its conversation's ID, and,
@@ -432,8 +437,7 @@ def path_warning() -> str | None:
         return None
     return (
         "`comitia` is not on PATH, so an agent cannot run it as the plain command Claude "
-        "Code's rule asks you about, and a run it starts is refused. For a published build "
-        f"run `{INSTALL}`. For a checkout run `uv tool install .` from its root."
+        f"Code's rule asks you about, and a run it starts is refused. {INSTALL_HELP}"
     )
 
 

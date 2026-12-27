@@ -177,21 +177,33 @@ def check_registry(directory: Path, *, require_all: bool = False) -> None:
             time.sleep(PROPAGATION_DELAY)
 
 
+def public_notes(repo: str, tag: str, notes: str) -> str:
+    """Keep the migration guide visible even for a squash without a footer."""
+    if tag != "v2.0.0" or "README.md#upgrading-from-0x" in notes:
+        return notes
+    guide = f"https://github.com/{repo}/blob/{tag}/README.md#upgrading-from-0x"
+    return f"{notes.rstrip()}\n\n[Upgrading from 0.x]({guide})".lstrip()
+
+
 def finalize(tag: str) -> None:
     check(tag=tag)
     repo = os.environ["GITHUB_REPOSITORY"]
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         raise ValueError("Invalid GitHub repository")
     result = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft"],
+        ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft,body"],
         capture_output=True,
         text=True,
     )
     if result.returncode == 0:
-        if json.loads(result.stdout)["isDraft"]:
-            subprocess.run(
-                ["gh", "release", "edit", tag, "--repo", repo, "--draft=false"], check=True
-            )
+        draft = json.loads(result.stdout)
+        if draft["isDraft"]:
+            command = ["gh", "release", "edit", tag, "--repo", repo, "--draft=false"]
+            body = draft["body"] or ""
+            notes = public_notes(repo, tag, body)
+            if notes != body:
+                command.extend(["--notes", notes])
+            subprocess.run(command, check=True)
     elif "release not found" in result.stderr.lower():
         notes = (ROOT / "CHANGELOG.md").read_text()
         section = re.search(
@@ -210,7 +222,7 @@ def finalize(tag: str) -> None:
                 repo,
                 "--verify-tag",
                 "--notes",
-                section.group().strip(),
+                public_notes(repo, tag, section.group().strip()),
             ],
             check=True,
         )
