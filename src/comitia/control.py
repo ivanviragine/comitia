@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import secrets
 import subprocess
@@ -10,6 +11,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +130,91 @@ def run_label(run: int, material: list[str], goal: str | None) -> str:
     return text or f"Run {run}"
 
 
+def turn_state(folder: store.RunFolder) -> tuple[str, str | None]:
+    """A queued answer is private even after the public request disappears."""
+    try:
+        status = folder.read_state()["status"]
+        ledger = records.Ledger(folder)
+        if not ledger.path.exists():
+            # A worker stopped before writing its first call can still resume.
+            if status in ("starting", "running", "stopped", "failed", "interrupted"):
+                # Older workers could fail before the first ledger save. A verified
+                # all-agent plan cannot be waiting for a private human turn.
+                try:
+                    approved = records.verify_plan(folder)
+                except (ValueError, planning.PlanError):
+                    return "restricted", None
+                if approved.seats and not any(seat.tool == "human" for seat in approved.seats):
+                    return "owner", None
+                return "unstarted", None
+            return "restricted", None
+        if status not in {
+            "running",
+            "waiting",
+            "starting",
+            "stopped",
+            "interrupted",
+            "failed",
+            "done",
+            "partial",
+        }:
+            return "restricted", None
+        request = ledger.data["pending"]
+        if request is not None:
+            if (
+                status in ("done", "partial")
+                or not isinstance(request, dict)
+                or not all(
+                    isinstance(request.get(k), str) and request[k]
+                    for k in ("id", "role", "prompt", "phase", "key")
+                )
+                or isinstance(request.get("expires"), bool)
+                or not isinstance(request.get("expires"), (int, float))
+                or not math.isfinite(request["expires"])
+            ):
+                return "restricted", None
+            if "reply" in request:
+                return "queued", None
+            return "actionable", request["id"]
+        if status == "waiting":
+            return "restricted", None
+    except (store.StoreError, KeyError, TypeError, OSError, OverflowError):
+        return "restricted", None
+    return "owner", None
+
+
+@lru_cache(maxsize=256)
+def _list_state(root: Path, run_id: int, stamps: tuple[tuple[int, ...], ...]) -> str:
+    # Cache only the audience, never the prompt. Writes replace the files atomically.
+    audience = turn_state(store.RunFolder(root, run_id))[0]
+    if audience == "restricted":
+        # A transient read failure should be checked again even when stamps match.
+        raise store.StoreError("Run unavailable")
+    return audience
+
+
+def _listed_audience(folder: store.RunFolder) -> str:
+    try:
+        stamps = tuple(
+            (s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+            for s in (folder.state.stat(), (folder.path / "records.json").stat())
+        )
+    except OSError:
+        return turn_state(folder)[0]
+    try:
+        return _list_state(folder.root, folder.id, stamps)
+    except store.StoreError:
+        return "restricted"
+
+
+def finished(folder: store.RunFolder) -> bool:
+    """Only owners of finished runs may annotate or export findings."""
+    return (
+        folder.read_state().get("status") in {"done", "partial"}
+        and turn_state(folder)[0] == "owner"
+    )
+
+
 def list_runs(root: Path) -> list[dict[str, Any]]:
     rows = []
     for run_id in store.run_ids(root):
@@ -178,6 +265,19 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
                 row["counts"] = counts(fd.load(folder), plan.get("prior"))
             except (fd.FindingError, store.StoreError, ValueError):
                 row["counts"] = None
+        # Check the audience last, in case a turn arrived while reading the row.
+        audience = _listed_audience(folder)
+        if audience != "owner":
+            if audience == "restricted":
+                row["status"] = "unavailable"
+            row.update(
+                label=f"Run {run_id}",
+                goal=None,
+                material=[],
+                counts=None,
+                prior=None,
+                reusable=False,
+            )
         rows.append(row)
     return rows
 

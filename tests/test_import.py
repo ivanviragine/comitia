@@ -34,3 +34,15 @@ def test_historical_run_is_read_only(project, action):
 def test_v1_input():
     with pytest.raises(ValueError):
         contract.parse("format: answers\nparticipants: [{id: critic, tool: claude}]")
+
+
+def test_historical_browser_detail_reports_permanent_format_error(project):
+    from comitia.web.service import ApiError, Service
+
+    folder = store.create_run(project.root)
+    store.write_json(folder.plan, {"version": 1})
+    folder.update_state(status="done")
+    with pytest.raises(ApiError, match="Unsupported run format") as exc:
+        Service(project.root, can_approve=False).run(str(folder.id))
+    assert exc.value.status == 410
+    assert not (folder.path / "records.json").exists()

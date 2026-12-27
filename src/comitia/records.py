@@ -19,9 +19,15 @@ def digest(value: Any) -> str:
     return store.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode())
 
 
+class HistoricalRunError(PlanError):
+    """A known older format cannot be opened by this release."""
+
+
 def verify_plan(run: store.RunFolder) -> Plan:
     """Verify a saved plan before following its links, without rereading material."""
     data = store.read_json(run.plan)
+    if isinstance(data, dict) and data.get("version") == 1:
+        raise HistoricalRunError("Unsupported run format. Historical run left untouched.")
     if not isinstance(data, dict) or data.get("version") != 2:
         raise PlanError("Unsupported run format. Historical run left untouched.")
     plan = Plan.model_validate(data)

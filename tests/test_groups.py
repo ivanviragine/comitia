@@ -108,3 +108,18 @@ def test_resume_claim_saved_without_optional_link(project):
     reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert fd.load(run).get("F1").title == "risk"
+
+
+def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
+    from comitia import service
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    runner.execute(first, ask=Responses(CLAIM))
+    run = prepare(project, GROUP, goal=None, source=first.id)
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    fd.dismiss(first, "F1", "later change")
+    assert not service.preview_resume(run)["refusals"]
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert fd.load(run).get("F1").status == "open"
+    assert fd.load(first).get("F1").status == "dismissed"

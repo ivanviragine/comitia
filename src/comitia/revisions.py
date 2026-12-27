@@ -105,6 +105,8 @@ def load_prior_evidence(
     spec: contract.Recipe,
     items: list[plan.MaterialItem],
     revisions: list[dict[str, Any]],
+    *,
+    captured: dict[str, Any] | None = None,
 ) -> tuple[plan.Plan, dict[str, Any]]:
     root, prior = folder.root, folder.id
     old, inputs = records.verify(folder)
@@ -113,7 +115,10 @@ def load_prior_evidence(
     if not _compatible(folder, old, spec, _origins(root, items), revisions):
         raise plan.PlanError("Incompatible prior run for these findings")
     sealed = records.Ledger(folder).snapshot()
-    outcome = fd.load(folder)
+    # Recheck sealed evidence and origins, freezing only the approved author overlay.
+    outcome = (
+        fd.Outcome.model_validate(captured["outcome"]) if captured is not None else fd.load(folder)
+    )
     material = next(
         ({"draft": r["value"]} for r in reversed(sealed["records"]) if r["kind"] == "artifact"),
         inputs.material,
