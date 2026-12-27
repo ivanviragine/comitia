@@ -223,7 +223,11 @@ outputs: {views: {type: responses, source: participants}}
     ref = str(run.id)
     with pytest.raises(web.ApiError, match="quota"):
         page.resumption(ref, "retry")
+    from comitia import service
+
     preview = page.resumption(ref, "skip")
+    dry = service.preview_resume(run, preflight=enforced, uncertain="skip")
+    assert not dry["refusals"] and dry["max_sessions"] == 0
     work = preview["resume_work"]
     assert work["max_sessions"] == 0 and work["missing"] == ["response-analyst"]
     assert not records.Ledger(run).data["calls"]["response-analyst"].get("skip")

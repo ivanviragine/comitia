@@ -154,7 +154,9 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
             const summary = [...changes];
             if (work) {
               const list = items => items.join(", ") || "none";
-              summary.push("Keeps: " + list(work.kept), "May run: " + list(work.todo),
+              if (work.anonymous) {
+                summary.push("Delphi progress stays private. Original session limit: " + work.max_sessions + ".");
+              } else summary.push("Keeps: " + list(work.kept), "May run: " + list(work.todo),
                 "Missing: " + list(work.missing), "At most " + work.max_sessions + " more provider sessions.");
               if (payload.uncertain === "retry") summary.push("Retrying may duplicate earlier work.");
               if (payload.uncertain === "skip") summary.push("Skipped calls will stay missing.");

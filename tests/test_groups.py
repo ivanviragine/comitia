@@ -212,3 +212,4 @@ def test_paused_synthesis_honors_previously_sealed_attribution(project):
     reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert records.Ledger(run).snapshot(sealed["digest"]) == sealed["body"]
+    assert fd.load(run).get("F1").families == ["anthropic"]

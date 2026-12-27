@@ -206,6 +206,12 @@ def execute(reference: str) -> None:
 
 
 def _work_lines(data: dict[str, Any]) -> list[str]:
+    if data.get("anonymous"):
+        return [
+            f"Resume run {data['run']}",
+            "Delphi progress stays private.",
+            f"Original session limit: {data['max_sessions']}",
+        ]
     lines = [
         f"Resume run {data['run']}",
         "Keeps     " + (", ".join(data["kept"]) or "nothing"),
@@ -238,12 +244,17 @@ def resume(
     folder = store.find_run(cli._root(), reference)
     if check_only:
         if background or any(
-            arg is not None for arg in (role, request_id, reply, uncertain, confirm_versions)
+            arg is not None for arg in (role, request_id, reply, confirm_versions)
         ):
             cli._fail("Use --check alone or with --json.", as_json=as_json)
-        data = service.preview_resume(folder)
+        try:
+            data = service.preview_resume(folder, uncertain=uncertain)
+        except plan.PlanError as exc:
+            cli._fail(str(exc), as_json=as_json)
         lines = _work_lines(data)
-        if data["uncertain"]:
+        if uncertain:
+            lines.append(f"Previewing --uncertain {uncertain}.")
+        elif data["uncertain"]:
             lines.append(
                 "Uncertain calls. Choose --uncertain "
                 + " or ".join(data["uncertain"])

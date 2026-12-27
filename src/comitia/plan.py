@@ -1094,7 +1094,11 @@ def bind(
             is_synthesizer = who == contract.SYNTHESIZER_ID
             label = "synthesizer" if is_synthesizer else "participant"
             if role.instructions:
-                inputs.instructions[who] = _instructions(root, role.instructions)
+                if captured_only:
+                    assert approved_inputs is not None
+                    inputs.instructions[who] = approved_inputs.instructions[who]
+                else:
+                    inputs.instructions[who] = _instructions(root, role.instructions)
             if role.tool is None:
                 groups.append(
                     [

@@ -197,6 +197,7 @@ def collect(work: Runner) -> None:
                     )
                 sequence += 1
                 outcome.findings.append(finding)
+    store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     if work.data.get("sealed"):
         # A paused synthesis must see precisely the claims it approved, even
         # when a newer build knows how to add more attribution metadata.
@@ -209,7 +210,6 @@ def collect(work: Runner) -> None:
             if finding.id in saved:
                 finding.families = saved[finding.id]["families"]
                 finding.remarks = saved[finding.id]["remarks"]
-    store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     for finding in outcome.findings:
         audience = list(finding.raised_by)
         if not interactive_private(work):

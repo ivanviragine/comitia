@@ -181,13 +181,24 @@ def _resume_work(
         if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
             choices.append("retry")
         choices.append("skip")
+    if p.format == "delphi":
+        # Even the number of placeholder rows reveals private participation.
+        return dict(
+            run=run.id,
+            anonymous=True,
+            kept=[],
+            todo=[],
+            missing=[],
+            max_sessions=p.max_sessions,
+            uncertain=choices,
+        )
     return dict(
         run=run.id, kept=kept, todo=todo, missing=missing, max_sessions=budget, uncertain=choices
     )
 
 
 def preview_resume(
-    run: store.RunFolder, *, preflight: plan.Preflight | None = None
+    run: store.RunFolder, *, preflight: plan.Preflight | None = None, uncertain: str | None = None
 ) -> dict[str, Any]:
     """Read the ledger and repeat preflight without approval, dispatch or recovery."""
     p, _ = records.verify(run)
@@ -197,11 +208,17 @@ def preview_resume(
         raise plan.PlanError("Run cannot resume")
     ledger = records.Ledger(run)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
-    work = _resume_work(run, p, ledger, hidden=hidden)
+    work = _resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain)
+    if uncertain is not None and uncertain not in work["uncertain"]:
+        raise plan.PlanError("Use --check alone to see the available recovery choices.")
     changes: list[str] = []
     refusals: list[str] = []
     try:
-        if hidden and p.format != "delphi":
+        if uncertain is not None:
+            _, changes = resume_versions(
+                run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
+            )
+        elif hidden and p.format != "delphi":
             _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
         else:
             _, changes = resume_versions(run, preflight or api.preflight)

@@ -20,6 +20,11 @@ def test_check_keeps_turns_and_counts_attempts_without_mutating(project):
         return {p: p.read_bytes() for p in run.path.rglob("*") if p.is_file()}
 
     before = snapshot()
+    skipped = CliRunner().invoke(
+        commands.app, ["resume", str(run.id), "--check", "--uncertain", "skip", "--json"]
+    )
+    assert skipped.exit_code == 0 and json.loads(skipped.output)["max_sessions"] == 0
+    assert before == snapshot()
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
@@ -66,6 +71,12 @@ def test_anonymous_preview(project):
     run.update_state(status="stopped")
     out = service.preview_resume(run, preflight=enforced)
     assert out["max_sessions"] == 6 and "secret" not in json.dumps(out)
+    from comitia import web
+
+    page = web.Service(project.root, can_approve=True, preflight=enforced)
+    work = page.resumption(str(run.id))["resume_work"]
+    assert work["anonymous"] and work["max_sessions"] == 6
+    assert not (work["kept"] or work["todo"] or work["missing"])
 
 
 def test_anonymous_preview_redacts_preflight_refusal(project, monkeypatch):
@@ -267,8 +278,10 @@ def test_human_only_recovery_reads_verified_copies(project):
     from comitia import plan
 
     spec = DIRECT.replace(
-        "  reader: {tool: claude}", "  reader: {human: true}\n  peer: {human: true}"
+        "  reader: {tool: claude}",
+        "  reader: {human: true}\n  peer: {human: true, instructions: private.md}",
     )
+    instructions = project.write("private.md", "Check the approved copy")
     path = project.root / "PRD.md"
     run = prepare(project, spec, material=[path])
     assert runner.execute(run)["status"] == "waiting"
@@ -282,6 +295,7 @@ def test_human_only_recovery_reads_verified_copies(project):
     reply()
     assert runner.execute(run)["status"] == "waiting"
     path.unlink()
+    instructions.unlink()
     assert not service.preview_resume(run)["refusals"]
     reply()
     service.revalidate(run)

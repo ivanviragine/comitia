@@ -364,3 +364,14 @@ def test_repeated_matching_failure_keeps_duplicate_warning(project):
     third = prepare(project, REVIEW, material=[path], prior=second.id)
     assert runner.execute(third, ask=Responses("[]", "invalid", "invalid"))["status"] == "partial"
     assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]
+
+
+def test_vote_without_matching_does_not_clear_duplicate_warning(project):
+    path, first = original(project)
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    bad = Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+    assert runner.execute(second, ask=bad)["status"] == "partial"
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    votes = {key: {"verdict": "open", "reason": "still"} for key in ("F1", "F2")}
+    assert runner.execute(third, ask=Responses("[]", json.dumps(votes)))["status"] == "done"
+    assert "Prior matching failed" in fd.load(third).get("F2").remarks[0]

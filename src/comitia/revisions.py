@@ -332,7 +332,7 @@ def recheck(
             vote = Vote.model_validate(item)
             turn = fd.TurnRef(run=work.run.id, turn=key, participant=who)
             target = earlier[fid]
-            if who in target.raised_by:
+            if who in target.raised_by and fresh and fresh.get(who):
                 validated.add(fid)
             for index in vote.matches:
                 links[who, index] = fid
@@ -357,7 +357,7 @@ def recheck(
                 )
     for f in outcome.findings:
         # Preserve the approved prompt and retain the warning when the new
-        # matching pass also failed. Only successful judgments supersede it.
+        # matching pass also failed. A status vote alone cannot resolve a duplicate.
         if f.id in validated and f.id not in unmatched:
             f.remarks.clear()
         if f.id in votes and f.id not in disputed:

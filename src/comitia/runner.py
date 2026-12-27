@@ -592,10 +592,14 @@ class Runner:
     def batch(self, tasks: Mapping[str, Callable[[], Any]]) -> Iterator[tuple[str, Any]]:
         """Commit agent calls as they finish and publish results in recipe order."""
 
+        metered = {self.plan.seat(who).tool for who in tasks if who in self.plan.capacity_seats}
+
         def parallel(who: str) -> bool:
             # Callers have already fixed the evidence shared by this wave.
             # A human request is a barrier. Never run a later wave past it.
-            return self.plan.seat(who).tool != "human"
+            # Do not overlap samples from the same provider account.
+            tool = self.plan.seat(who).tool
+            return tool != "human" and tool not in metered
 
         for concurrent, group in groupby(tasks, parallel):
             members = list(group)
