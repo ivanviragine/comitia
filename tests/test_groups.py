@@ -123,7 +123,9 @@ def test_foreground_exit_requires_a_committed_answer(
 ):
     import json
     import shlex
+    from functools import partial
 
+    from conftest import fake_preflight
     from typer.testing import CliRunner
 
     from comitia import cli, commands, service
@@ -132,6 +134,7 @@ def test_foreground_exit_requires_a_committed_answer(
     if "peer" in answers:
         spec = spec.replace("exchange:", "  peer: {tool: claude}\nexchange:")
     project.write("recipes/test.yml", spec)
+    monkeypatch.setattr(service, "check", partial(service.check, preflight=fake_preflight))
     ask = ByRole(**{role: Responses(answer, answer) for role, answer in answers.items()})
     monkeypatch.setattr(
         service, "execute", lambda folder, cancel: runner.execute(folder, cancel=cancel, ask=ask)
@@ -140,6 +143,7 @@ def test_foreground_exit_requires_a_committed_answer(
     monkeypatch.setattr(cli, "_confirm", lambda _: True)
     terminal = CliRunner()
     checked = terminal.invoke(commands.app, ["check", "test", "--material", "PRD.md", "--json"])
+    assert checked.exit_code == 0, checked.output
     args = shlex.split(json.loads(checked.output)["run_command"])[1:]
     result = terminal.invoke(commands.app, [*args, "--json"])
     assert result.exit_code == exit_code, result.output
