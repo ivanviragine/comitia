@@ -82,7 +82,7 @@ def report(run: store.RunFolder) -> dict[str, Any]:
         or (pending.get("id") if pending else None) != audience[1]
     ):
         raise store.StoreError("The active request changed. Refresh the run.")
-    if audience[0] in {"queued", "actionable"}:
+    if audience[0] != "owner":
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
         if data["status"] != "waiting":
             data["reason"] = None

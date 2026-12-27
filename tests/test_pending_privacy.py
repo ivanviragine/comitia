@@ -257,6 +257,7 @@ def test_missing_or_malformed_ledger_stays_restricted(project):
     run.update_state(status="waiting")
     ledger = records.Ledger(run)
     ledger.path.unlink()
+    assert runner.report(run)["roster"] == []
     page = web.Service(project.root, can_approve=False)
     assert page.runs()["runs"][0]["status"] == "unavailable"
     assert page.run(str(run.id))["turn_state"] == "restricted"
@@ -418,6 +419,7 @@ def test_cli_output_holds_the_publication_lock(project, monkeypatch):
 
     run = prepare(project)
     run.update_state(status="stopped")
+    (run.path / ".handoff").unlink()  # older run
     previous = commands.typer.echo
     seen = []
 

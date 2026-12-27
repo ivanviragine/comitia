@@ -340,8 +340,8 @@ def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = Fal
     # Completed runs are immutable with respect to audience. Keep read-only
     # archives readable and avoid tying ordinary ledger commits to stdout.
     gate = folder.path / ".handoff"
-    mutable = data["status"] not in {"done", "partial"} and gate.exists()
-    with locking.exclusive(gate, wait=False) if mutable else nullcontext():
+    mutable = data["status"] not in {"done", "partial"}
+    with locking.publication(gate) if mutable else nullcontext():
         if control.turn_state(folder) != audience or (
             audience[0] != "owner" and control.ledger_stamp(folder) != stamp
         ):
