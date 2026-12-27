@@ -80,26 +80,14 @@ from treating 2.0.0 as an existing release and proposing 3.0.0.
    pinned CLI with `--release-as 2.0.0` while the package is at 2.0.0 and the
    manifest is at 0.8.0. No special commit footer is required.
 2. Check the release PR for one 2.0.0 section comparing `v0.8.0...v2.0.0`.
-   Include the migration notes below in that section when reviewing the release.
+   The [upgrade notes](../CHANGELOG.md#upgrading-to-comitia-2) stay above the
+   generated releases. Include a link to the upgrade guide in the breaking
+   change description so readers of the GitHub draft can find it too.
    The manifest must advance to 2.0.0. Tagged builds always require matching
    package, lockfile, module, manifest and changelog.
 3. Once the release PR merges, the versions match and the standard action
    resumes automatically. Verify the draft and tag point at the reviewed merge
    before treating the release as published.
-
-### Migration notes for 2.0.0
-
-#### Breaking changes
-
-* Replace 0.x recipe formats, standalone panels and journal imports with named participants, an exchange and explicit outputs. Move `panels:` out of `.comitia.yml` before setup. Keep the old environment for reading historical runs and journals. See [Upgrading from 0.x](../README.md#upgrading-from-0x).
-* Choose a lead explicitly for consultations and panels. Only a lead with `authority: decide` can issue a binding decision. A single optional synthesizer writes the requested sections together.
-
-#### Features
-
-* Run independent reviews, consultations, panels, discussions, debates, critiques and Delphi estimates with human or AI participants. The CLI, Python API and browser share the same checked plan.
-* Chair a panel in the local browser, direct questions with mentions, inspect evidence and build recipes with a form or YAML.
-* Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
-* Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
 ## One-time GitHub App configuration
 

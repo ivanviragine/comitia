@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.release_as == ''
         with:
           ref: main
           persist-credentials: false
@@ -36,8 +37,10 @@ jobs:
             echo "Version override must be exactly MAJOR.MINOR.PATCH." >&2
             exit 1
           fi
-          automatic="$(python3 scripts/release.py prepare-version)"
-          echo "release_as=${RELEASE_AS:-$automatic}" >> "$GITHUB_OUTPUT"
+          if [[ -z "$RELEASE_AS" ]]; then
+            RELEASE_AS="$(python3 scripts/release.py prepare-version)"
+          fi
+          echo "release_as=$RELEASE_AS" >> "$GITHUB_OUTPUT"
       - name: Generate release App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

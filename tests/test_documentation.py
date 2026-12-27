@@ -182,7 +182,8 @@ def test_release_version():
     if manifest != comitia.__version__:
         assert (manifest, comitia.__version__) == ("0.8.0", "2.0.0")
         assert "## [2.0.0]" not in changelog
-        assert "Migration notes for 2.0.0" in (ROOT / "docs/releases.md").read_text()
+    assert "## Upgrading to Comitia 2" in changelog
+    assert "(README.md#upgrading-from-0x)" in changelog
 
 
 def test_runtime_install_help_targets_the_build_version(monkeypatch):

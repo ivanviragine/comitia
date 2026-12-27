@@ -156,6 +156,9 @@ async function checkTransition(Manifest) {
   }
   assert.equal(JSON.parse(content('.release-please-manifest.json'))['.'], '2.0.0');
   assert.equal(content('CHANGELOG.md').match(/^## \[v?2\.0\.0\]/gm)?.length, 1);
+  const upgrade = read('CHANGELOG.md').split('## [0.8.0]')[0].trim();
+  assert.match(upgrade, /README\.md#upgrading-from-0x/);
+  assert.ok(content('CHANGELOG.md').startsWith(upgrade), 'Preserve the reviewed upgrade notes');
   for (const file of ['pyproject.toml', 'src/comitia/__init__.py', 'uv.lock']) {
     assert.equal(content(file), read(file));
   }
