@@ -129,3 +129,31 @@ def test_every_approved_plan_field_is_bound(project):
         with pytest.raises(plan.PlanError):
             service.start(changed, inputs, shown, lambda _, field=field: pytest.fail(field))
     assert store.run_ids(project.root) == []
+
+
+def test_isolated_route_does_not_inherit_project_provider_override(project, monkeypatch):
+    from test_delphi import DELPHI, enforced
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.home))
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    project.write(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}')
+    spec = contract.parse(DELPHI + "providers: [anthropic]\n")
+    checked, _ = plan.bind(project.root, "isolated", spec, [], goal="estimate", preflight=enforced)
+    assert "amazon" in checked.seat("secret").companies
+    assert any("outside the requested providers" in reason for reason in checked.refusals)
+
+
+def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
+    from test_delphi import DELPHI, build
+    from test_runner import Responses
+
+    from comitia import records, runner
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.home))
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "0")
+    run = build(project, DELPHI + "providers: [anthropic]\n")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    script = Responses()
+    result = runner.execute(run, ask=script)
+    assert result["status"] == "failed" and not script.prompts
+    assert not records.Ledger(run).data["calls"]

@@ -162,8 +162,7 @@ def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    data = runner.report(folder)
-    cli._out(as_json, data, runner.render(data))
+    _show_report(folder, as_json)
     # Keep partial diagnostics and session accounting. A valid empty review
     # commits a claims call, unlike an exchange where every attempt failed.
     empty = state["status"] == "partial" and not any(
@@ -313,18 +312,28 @@ def resume(
     launch(folder, background, as_json)
 
 
+def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = False) -> None:
+    audience = control.turn_state(folder)
+    try:
+        data = runner.report(folder)
+        if progress:
+            data["seats"] = control.progress(folder) if audience[0] != "restricted" else []
+        text = json.dumps(data, indent=2, ensure_ascii=False) if as_json else runner.render(data)
+    except store.StoreError as exc:
+        cli._fail(str(exc), as_json=as_json)
+    if control.turn_state(folder) != audience:
+        cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+    typer.echo(text)
+
+
 @app.command()
 def report(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
-    data = runner.report(store.find_run(cli._root(), reference))
-    cli._out(as_json, data, runner.render(data))
+    _show_report(store.find_run(cli._root(), reference), as_json)
 
 
 @app.command()
 def status(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
-    folder = store.find_run(cli._root(), reference)
-    data = runner.report(folder)
-    data["seats"] = control.progress(folder)
-    cli._out(as_json, data, runner.render(data))
+    _show_report(store.find_run(cli._root(), reference), as_json, progress=True)
 
 
 def main() -> None:

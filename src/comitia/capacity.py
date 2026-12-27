@@ -269,11 +269,15 @@ class LaunchRefusedError(Exception):
     """No provider was contacted for this attempt."""
 
 
-def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
+def verify_launch(seat: PlanSeat, path: Path) -> None:
     try:
         check_route(seat, path)
     except ValueError as exc:
         raise LaunchRefusedError(str(exc)) from exc
+
+
+def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
+    verify_launch(seat, path)
     current = target(seat, path, kind)
     probe = Load(seat=seat.id, target=current, sessions=1)
     reading = observations([probe], estimate_runs=False)[current]
