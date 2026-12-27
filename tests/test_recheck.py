@@ -331,3 +331,26 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     child = prepare(project, REVIEW, material=[path], prior="last")
     captured = records.verify(child)[1].prior_evidence
     assert captured["outcome"]["findings"][0]["status"] == "dismissed"
+
+
+def test_families_and_remarks_are_scoped_to_their_claims(project):
+    path, first = original(project)
+    assert fd.load(first).get("F1").families == ["anthropic"]
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    assert (
+        runner.execute(
+            second, ask=Responses('[{"title":"new","severity":"advice"}]', "invalid", "invalid")
+        )["status"]
+        == "partial"
+    )
+    assert fd.load(second).get("F2").remarks
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    votes = {
+        "F1": {"verdict": "open", "reason": "still", "matches": [1]},
+        "F2": {"verdict": "open", "reason": "still", "matches": []},
+    }
+    assert runner.execute(third, ask=Responses(CLAIM, json.dumps(votes)))["status"] == "done"
+    assert not fd.load(third).get("F2").remarks
+    assert "Prior matching failed" not in third.report_md.read_text()
+    assert fd.load(third).get("F1").families == ["anthropic"]
+    assert fd.load(second).get("F2").remarks

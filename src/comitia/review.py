@@ -144,6 +144,7 @@ def collect(work: Runner) -> None:
                 fd.TurnRef(run=work.plan.source or work.run.id, turn=k, participant=who)
                 for k in item["turns"]
             ] + [fd.TurnRef(run=work.run.id, turn=key, participant=who)]
+            family = work.plan.seat(who).family
             finding = fd.Finding(
                 id=f"F{sequence + 1}",
                 title=item["title"],
@@ -152,6 +153,7 @@ def collect(work: Runner) -> None:
                 quotes=[item["quote"]] if item["quote"] else [],
                 first_run=work.run.id,
                 raised_by=[who],
+                families=[family] if family else [],
                 turns=refs,
                 history=[fd.HistoryEntry(run=work.run.id, status="open", note="raised")],
             )
@@ -168,6 +170,8 @@ def collect(work: Runner) -> None:
             )
             if earlier:
                 earlier.turns.extend(refs)
+                if family and family not in earlier.families:
+                    earlier.families.append(family)
                 if earlier.status == "dismissed":
                     earlier.objections.append(
                         fd.Objection(

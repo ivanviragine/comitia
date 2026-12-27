@@ -259,3 +259,34 @@ def test_terminal_skip_prunes_unreachable_chair_dispatches(project, monkeypatch)
     assert "Missing   lead-0" in result.output
     assert "May run   nothing" in result.output and "at most 0 more" in result.output
     assert "reply-0" not in result.output
+
+
+def test_human_only_recovery_reads_verified_copies(project):
+    import pytest
+
+    from comitia import plan
+
+    spec = DIRECT.replace(
+        "  reader: {tool: claude}", "  reader: {human: true}\n  peer: {human: true}"
+    )
+    path = project.root / "PRD.md"
+    run = prepare(project, spec, material=[path])
+    assert runner.execute(run)["status"] == "waiting"
+
+    def reply():
+        req = runner.report(run)["pending"]
+        service.resume(
+            run, lambda _: "terminal", role=req["role"], request_id=req["id"], reply="fixture"
+        )
+
+    reply()
+    assert runner.execute(run)["status"] == "waiting"
+    path.unlink()
+    assert not service.preview_resume(run)["refusals"]
+    reply()
+    service.revalidate(run)
+    assert runner.execute(run)["status"] == "done"
+    item = records.verify_plan(run).material[0]
+    (run.material / item.copy_name).write_text("changed copy")
+    with pytest.raises(plan.PlanError, match="Captured material changed"):
+        records.verify(run)

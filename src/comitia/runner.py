@@ -589,15 +589,13 @@ class Runner:
         self.failures.append(key)
         return None
 
-    def batch(
-        self, tasks: Mapping[str, Callable[[], Any]], *, dispatch: bool = False
-    ) -> Iterator[tuple[str, Any]]:
+    def batch(self, tasks: Mapping[str, Callable[[], Any]]) -> Iterator[tuple[str, Any]]:
         """Commit agent calls as they finish and publish results in recipe order."""
 
         def parallel(who: str) -> bool:
-            return (dispatch or self.plan.format == "independent") and self.plan.seat(
-                who
-            ).tool != "human"
+            # Callers have already fixed the evidence shared by this wave.
+            # A human request is a barrier. Never run a later wave past it.
+            return self.plan.seat(who).tool != "human"
 
         for concurrent, group in groupby(tasks, parallel):
             members = list(group)
@@ -772,7 +770,7 @@ class Runner:
                 )
                 for who in targets
             }
-            for who, answer in self.batch(tasks, dispatch=True):
+            for who, answer in self.batch(tasks):
                 reply_key = f"reply-{number}-{who}"
                 if answer is not None:
                     self.rows.append(

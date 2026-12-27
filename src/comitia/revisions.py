@@ -211,6 +211,7 @@ def recheck(
     disputed: set[str] = set()
     for f in outcome.findings:
         f.new = False
+        f.remarks.clear()
     tasks = {}
     targets = {}
     for who in work.spec.roles:
