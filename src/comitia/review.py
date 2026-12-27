@@ -264,7 +264,8 @@ def carry_dismissals(work: Runner) -> None:
     # The verified snapshot supplies the finding identities. Only consult
     # dismissal markers in the author log, never mutable parent findings.
     current = fd.apply_annotations(parent, original.model_copy(deep=True))
-    published = fd.load(work.run)
+    # Keep the child's own author log separate. Report rendering applies it once.
+    published = fd.Outcome.model_validate(store.read_json(work.run.findings))
     linked = {(f.id, f.first_run) for f in original.findings if f.status == "open"}
     dismissed = {
         (f.id, f.first_run): f.dismissal for f in current.findings if f.status == "dismissed"

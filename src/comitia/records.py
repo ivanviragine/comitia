@@ -168,11 +168,16 @@ class Ledger:
     @property
     def reusable(self) -> bool:
         sealed = self.data["sealed"]
-        return bool(sealed) and (
-            self.reviewed
-            or any(
-                row["kind"] not in {"goal", "material"} and row["id"] != "v0"
-                for row in sealed["body"]["records"]
+        # Check the same ledger snapshot that the worker will actually consume.
+        return (
+            self.data["pending"] is None
+            and bool(sealed)
+            and (
+                self.reviewed
+                or any(
+                    row["kind"] not in {"goal", "material"} and row["id"] != "v0"
+                    for row in sealed["body"]["records"]
+                )
             )
         )
 

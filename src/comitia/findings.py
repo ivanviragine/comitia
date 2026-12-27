@@ -250,8 +250,13 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
 
 
 def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
-    with run.author.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    line = json.dumps(entry, ensure_ascii=False).encode("utf-8") + b"\n"
+    with run.author.open("a+b") as handle:
+        if handle.tell():
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                line = b"\n" + line
+        handle.write(line)
 
 
 def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:

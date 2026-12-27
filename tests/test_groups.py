@@ -159,6 +159,8 @@ def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
     runner.execute(first, ask=Responses(CLAIM))
     run = prepare(project, GROUP, goal=None, source=first.id)
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    # Older clients permitted annotations while a human turn was pending.
+    fd.note(run, "F1", "existing note")
     fd.dismiss(first, "F1", "later change")
     assert not service.preview_resume(run)["refusals"]
     reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
@@ -168,6 +170,7 @@ def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
     assert fd.load(run).get("F1").status == "dismissed"
     assert fd.load(first).get("F1").status == "dismissed"
     assert "later change" not in run.report_md.read_text()
+    assert [n.text for n in fd.load(run).get("F1").notes] == ["existing note"]
     with pytest.raises(posting.PostError, match="no open finding"):
         posting.compose(project.root, run, local=True)
 

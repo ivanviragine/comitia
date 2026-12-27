@@ -315,6 +315,7 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     fd.dismiss(first, "F1", "later dismissal")
     with first.author.open("ab") as log:
         log.write(b'{"text":"broken \xc3')
+    assert fd.note(first, "F1", "after recovery").notes[-1].text == "after recovery"
     saved = path.read_text()
     path.write_text("changed")
     assert service.preview_resume(run)["refusals"]
