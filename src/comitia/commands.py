@@ -164,7 +164,12 @@ def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
             signal.signal(sig, handler)
     data = runner.report(folder)
     cli._out(as_json, data, runner.render(data))
-    if state["status"] in {"failed", "stopped"}:
+    # Keep partial diagnostics and session accounting. A valid empty review
+    # commits a claims call, unlike an exchange where every attempt failed.
+    empty = state["status"] == "partial" and not any(
+        call["state"] == "committed" for call in records.Ledger(folder).data["calls"].values()
+    )
+    if empty or state["status"] in {"failed", "stopped"}:
         raise typer.Exit(1)
 
 
@@ -200,6 +205,18 @@ def execute(reference: str) -> None:
     launch(store.find_run(cli._root(), reference), False, False)
 
 
+def _work_lines(data: dict[str, Any]) -> list[str]:
+    lines = [
+        f"Resume run {data['run']}",
+        "Keeps     " + (", ".join(data["kept"]) or "nothing"),
+        "May run   " + (", ".join(data["todo"]) or "nothing"),
+        f"Sessions: at most {data['max_sessions']} more",
+    ]
+    if data["missing"]:
+        lines.append("Missing   " + ", ".join(data["missing"]))
+    return lines
+
+
 @app.command()
 def resume(
     reference: str,
@@ -225,14 +242,7 @@ def resume(
         ):
             cli._fail("Use --check alone or with --json.", as_json=as_json)
         data = service.preview_resume(folder)
-        lines = [
-            f"Resume run {folder.id}",
-            "Keeps     " + (", ".join(data["kept"]) or "nothing"),
-            "May run   " + (", ".join(data["todo"]) or "nothing"),
-            f"Sessions: at most {data['max_sessions']} more",
-        ]
-        if data["missing"]:
-            lines.append("Missing   " + ", ".join(data["missing"]))
+        lines = _work_lines(data)
         if data["uncertain"]:
             lines.append(
                 "Uncertain calls. Choose --uncertain "
@@ -249,6 +259,7 @@ def resume(
             raise typer.Exit(cli.EXIT_REFUSED)
         return
     changes: list[str] = []
+    work: dict[str, Any] = {}
 
     def approve_resume(policy: Approval) -> str:
         ask = approve("resume", as_json)
@@ -277,6 +288,16 @@ def resume(
                 code=cli.EXIT_NOT_APPROVED,
                 as_json=as_json,
             )
+        if policy != "none" and cli._interactive():
+            # Called under the execution lease, after preflight, before approval.
+            lines = _work_lines(work)
+            if uncertain:
+                lines.append(
+                    "Uncertain calls will be skipped."
+                    if uncertain == "skip"
+                    else "Retrying uncertain calls could duplicate work."
+                )
+            typer.echo("\n".join(lines), err=True)
         return via if via is not None else ask(policy)
 
     service.resume(
@@ -287,6 +308,7 @@ def resume(
         reply=reply,
         uncertain=uncertain,
         show_changes=changes.extend,
+        show_work=work.update if cli._interactive() else None,
     )
     launch(folder, background, as_json)
 

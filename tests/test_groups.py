@@ -110,6 +110,48 @@ def test_resume_claim_saved_without_optional_link(project):
     assert fd.load(run).get("F1").title == "risk"
 
 
+@pytest.mark.parametrize(
+    "answers,expected_status,exit_code",
+    [
+        ({"reader": "bad"}, "partial", 1),
+        ({"reader": "[]"}, "done", 0),
+        ({"reader": "bad", "peer": "[]"}, "partial", 0),
+    ],
+)
+def test_foreground_exit_requires_a_committed_answer(
+    project, monkeypatch, answers, expected_status, exit_code
+):
+    import json
+    import shlex
+    from functools import partial
+
+    from conftest import fake_preflight
+    from typer.testing import CliRunner
+
+    from comitia import cli, commands, service
+
+    spec = REVIEW
+    if "peer" in answers:
+        spec = spec.replace("exchange:", "  peer: {tool: claude}\nexchange:")
+    project.write("recipes/test.yml", spec)
+    monkeypatch.setattr(service, "check", partial(service.check, preflight=fake_preflight))
+    ask = ByRole(**{role: Responses(answer, answer) for role, answer in answers.items()})
+    monkeypatch.setattr(
+        service, "execute", lambda folder, cancel: runner.execute(folder, cancel=cancel, ask=ask)
+    )
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_confirm", lambda _: True)
+    terminal = CliRunner()
+    checked = terminal.invoke(commands.app, ["check", "test", "--material", "PRD.md", "--json"])
+    assert checked.exit_code == 0, checked.output
+    args = shlex.split(json.loads(checked.output)["run_command"])[1:]
+    result = terminal.invoke(commands.app, [*args, "--json"])
+    assert result.exit_code == exit_code, result.output
+    data = json.loads(result.stdout)
+    assert data["status"] == expected_status
+    assert bool(data["failures"]) == (expected_status == "partial")
+
+
 def test_regroup_keeps_approved_findings_when_parent_is_annotated(project):
     from comitia import service
 

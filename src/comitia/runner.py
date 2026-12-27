@@ -495,7 +495,8 @@ class Runner:
                 try:
                     raw = text_answer(pending["reply"])
                     if parse_json:
-                        json.loads(raw)
+                        if not store.exportable(json.loads(raw)):
+                            raise ValueError("Invalid JSON text")
                         if phase in {"dispatch", "revise", "estimate"}:
                             parse_json(raw)
                 except ValueError as exc:
@@ -529,6 +530,10 @@ class Runner:
                     value = text_answer(answer)
                 else:
                     value = parse_json(answer if human else _json_payload(answer))
+                # Decoding JSON can introduce lone surrogates even from ASCII input.
+                # Reject them while this attempt can still be retried safely.
+                if not store.exportable(value):
+                    raise ValueError("Response cannot be saved as UTF-8 JSON")
             except capacity.LaunchRefusedError as exc:
                 # No ask was sent. Restore the previous ledger entry so a
                 # quota change cannot consume a retry or imply uncertain delivery.
@@ -560,7 +565,9 @@ class Runner:
                     self.ledger.finish(
                         key,
                         undispatched=call.get("undispatched", 0) + int(refused),
-                        error=str(exc) or "invalid result",
+                        error=str(exc)
+                        if str(exc) and store.exportable(str(exc))
+                        else "invalid result",
                         failure_code=code,
                         skip=not retry and code != "cancelled",
                     )

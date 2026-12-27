@@ -135,3 +135,19 @@ def test_synthesizer_has_one_name_across_plan_and_human_resume(project):
     reply(run, {"choice": "yes", "steps": "implement", "minutes": "agreed"})
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert runner.report(run)["outputs"]["choice"]["source"] == "synthesizer"
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_escaped_unpaired_surrogate_is_rejected_before_commit(project, recover):
+    from test_delphi import build
+
+    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    bad = json.dumps({"minutes": chr(0xD800), "choice": "Go", "steps": "Verify"})
+    good = json.dumps({"minutes": "Ready", "choice": "Go", "steps": "Verify"})
+    result = runner.execute(run, ask=Responses("response", bad, good if recover else bad))
+    assert result["status"] == ("done" if recover else "partial")
+    call = records.Ledger(run).data["calls"]["synthesis"]
+    assert call["attempts"] == 2
+    assert call["state"] == ("committed" if recover else "failed")
+    assert run.report_json.exists() and run.report_html.exists()
+    assert runner.report(run)["outputs"]["minutes"]["value"] == ("Ready" if recover else None)
