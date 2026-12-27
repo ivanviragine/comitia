@@ -1,0 +1,8 @@
+participants:
+  cto: {tool: codex, instructions: Assess implementation and support costs.}
+  founder: {tool: cursor, model: composer-2.5, instructions: Assess customer demand and cash flow.}
+lead: {tool: claude, authority: moderate}
+exchange: {type: panel, visibility: private, max_rounds: 5}
+outputs:
+  answer: {type: answer, source: lead, primary: true}
+  record: {type: transcript, source: exchange}

@@ -2,6 +2,8 @@
 
 **Comitia v2.** Recipes use the same contract across the CLI, Python and the browser.
 
+[Example](#example-panel) · [Exchange types](#exchange-types) · [YAML reference](#yaml-reference) · [Outputs](#outputs) · [Reuse](#reuse)
+
 A recipe defines how a group works together and what the caller gets back. A run binds a goal, material, or both, plus any declared parameters. Inputs and policies surround five concepts.
 
 | Concept | Question | Responsibility |
@@ -12,7 +14,7 @@ A recipe defines how a group works together and what the caller gets back. A run
 | Synthesizer | Who writes after the exchange? | One optional author with instructions and one permitted set of inputs. |
 | Outputs | What comes back? | Named outputs, their source, structure, and primary result. |
 
-## Example · advice, minutes and next steps
+## Example panel
 
 ```yaml
 participants:
@@ -60,22 +62,119 @@ The moderator controls questions. Comitia records committed turns. A fresh synth
 | Independent | First opinions must be separate. | No lead. Each participant responds without peer replies. |
 | Consultation | One person or agent needs follow-up questions with one expert. | A lead questions one other role and can close with an answer. |
 | Panel | A chair chooses whom to consult. | A lead directs at least two other roles. Private replies go to the chair. Shared replies become available to peers. |
-| Discussion | Participants should respond to peers over rounds. | Round rules or a facilitator govern turns. Preserve replies and disagreements. |
+| Discussion | Participants should respond to peers over rounds. | Speakers follow a fixed schedule. Use shared visibility for peer feedback. An optional lead closes after the last round. |
 | Debate | Positions require a fair hearing and rebuttal. | Assign stances explicitly and preserve openings, rebuttals and closings. A verdict needs an explicit decider. |
 | Critique | A draft should improve through feedback. | Name the reviser. Record versions, critiques and the accepted revision. |
 | Delphi | Estimates should evolve after anonymous feedback. | Give each round the approved aggregate without peer identities. Keep individual estimates restricted. |
 
-Use shared mechanics for exchange types. A new subject, persona or document format needs no new exchange protocol.
+## YAML reference
+
+Save a recipe as `recipes/NAME.yml`. A project recipe with a built-in name takes precedence. Run `comitia check NAME --goal "Question"` to inspect the resolved plan. A new exchange needs a goal, material or both. Supply files with repeated `--material FILE`, a pull request with `--pr NUMBER` or a Git range with `--diff RANGE`.
+
+Use unique string keys. Quote names that YAML would read as booleans, such as `"on"`. Participant IDs, parameter names and output names start with a lowercase letter and contain up to 32 lowercase letters, digits, underscores or hyphens. Participant IDs `lead`, `synthesizer` and `all` are reserved.
+
+### Top-level fields
+
+| Field | Default | What to supply |
+| --- | --- | --- |
+| `participants` | Required | Mapping of IDs to [roles](#roles). Count 1–16 participants **besides** the lead. A named participant who becomes lead leaves the speaker list. |
+| `exchange` | Required | [Turn rules](#turn-rules), including `type`. |
+| `lead` | None | Required for consultation and panel. Forbidden for independent and Delphi. Optional otherwise. |
+| `synthesizer` | None | Exactly one when requesting authored outputs or grouped findings. Omit otherwise. |
+| `outputs` | Required | Nonempty mapping of names to [output definitions](#outputs). |
+| `parameters` | `{}` | Mapping from names to `string`, `integer`, `number` or `boolean`. Supply exactly those keys and types. For `parameters: {days: integer}` pass `--params '{"days":5}'` with the goal or material. |
+| `reuse_inputs` | `[responses, shared_turns, aggregate, verdict]` | Evidence a later synthesizer can request. [Reuse](#reuse) also checks the original audience. |
+| `approval` | Project policy | `none`, `host` or `strict`, in increasing order. The stricter policy wins. See [host setup](hosts.md). |
+| `providers` | No allowlist | Company IDs, for example `[anthropic, openai]`. Every company on a route must be allowed. Unknown routes are refused with an allowlist. |
+| `require_blocked` | `[]` | Additional restrictions beyond `file_edits` and `shell_writes`. Check that every tool can enforce them. |
+| `turn_timeout` | `900` | Seconds per agent attempt, 1–21,600. |
+| `attempts` | `2` | Total attempts per agent call, 1–4 including the first. Some failures such as rate limits stop early. |
+
+Other restriction names are `shell_commands`, `hooks`, `mcp_tools`, `connectors`, `plugins`, `web` and `reads_outside_workspace`. The last one isolates roles from the project. Comitia requires it for AI synthesizers and AI Delphi respondents. Check the actual plan before approving access.
+
+### Roles
+
+Each participant needs one occupant. Use `human: true` for a person or `tool` for an agent. Optional lists default to empty. Omit unused settings.
+
+| Participant field | Meaning |
+| --- | --- |
+| `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
+| `tool` | Crossby tool ID. The 0.90 catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
+| `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
+| `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. See [shared quota](../README.md#shared-quota-and-usage). |
+| `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
+| `persona` | Agent folder containing `instructions.md` and optional text references. Choose either this or `instructions`. |
+| `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
+| `mcp` | Names under `mcpServers` in the project’s `.mcp.json`. Review tool access before approval. |
+| `stance` | Position to defend. Required for every debate speaker, including human advocates. |
+
+**Lead.** Set `authority` to `moderate` for a nonbinding conclusion or `decide` for a binding decision. Select an existing role with `lead: {participant: cto, authority: decide}`. This form inherits the participant's configuration. For a separate lead use `authority` and an occupant, for example `lead: {human: true, authority: decide}`. A dedicated agent lead accepts `tool`, `model`, `effort`, `capacity_candidates` and `instructions`. A human lead can also have instructions.
+
+**Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
+
+### Turn rules
+
+| `exchange.type` | Speakers besides the lead | Schedule and visibility |
+| --- | --- | --- |
+| `independent` | 1–16 | One independent round. Speakers never see each other’s responses, even with shared visibility. |
+| `consultation` | 1 | The lead asks questions of the sole expert and can close early. |
+| `panel` | 2–16 | The lead selects one or more recipients per question. A question to several recipients counts once. The lead can close at any time. |
+| `discussion` | 1–16 | Each speaker contributes once per round. Shared replies appear in the next round. |
+| `debate` | 2–16 | Exactly three rounds. Set `visibility: shared` so advocates can read earlier arguments before rebuttal and closing. |
+| `critique` | 2–16 | Supply one initial file. Set `reviser` to a participant other than the lead. At least one critic must remain. The reviser supplies a full replacement and reason, even when stopping early. |
+| `delphi` | 2–16 | Private numeric estimates only. A round below `minimum` ends the exchange without publishing that round’s aggregate. |
+
+- `visibility` defaults to `private`. Choose `shared` to let peers read earlier turns when scheduled. Private questions reach the selected recipients. Replies reach the lead. Private critiques also reach the reviser. A published transcript can expose directed turns to the owner. Delphi always requires private visibility.
+- `max_rounds` defaults to 4 and accepts 1–20. It limits questions in a consultation or panel, with a separate closing turn. Independent always uses one round. Debate defaults to 3 and requires exactly 3.
+- Delphi’s `minimum` defaults to 3 and must be between 2 and the respondent count. Set it to 2 for two respondents. `statistic` defaults to `median` and also accepts `mean`. `precision` sets decimal places from 0–8 and defaults to 2. A small group can reveal individual estimates.
+
+### Outputs
+
+Each entry in `outputs` requires a `type` and a `source`. The `primary` flag defaults to `false`. Set `primary: true` on exactly one entry when requesting several. A single output is automatically primary.
+
+| `source` | Allowed `type` values | Requirements |
+| --- | --- | --- |
+| `participants` | `responses`, `findings` | Unavailable for Delphi. Only `findings` can set `grouping: synthesizer`. |
+| `lead` | `answer`, `decision` | Requires the lead’s final turn. A decision requires `authority: decide`. |
+| `exchange` | `transcript`, `artifact`, `aggregate` | Artifact is exclusive to critique. Aggregate is exclusive to Delphi. A Delphi transcript contains only qualifying round aggregates. |
+| `synthesizer` | `recommendation`, `summary`, `comparison`, `ideas`, `plan`, `document`, `custom` | One response supplies every authored section. Each must be nonempty text except for a typed custom result. |
+
+Only one findings output can request `grouping`. Use an independent exchange or shared visibility and include `claims` in `synthesizer.inputs`. Each claim ID must appear exactly once. Each group takes its strongest member’s severity. If validation still fails after the allowed attempts, the report marks grouping partial, shows original findings and marks the accompanying authored sections missing.
+
+For `custom`, define `fields` with 1–64 names and the same types as `parameters`. Field names start with a lowercase letter and contain up to 64 lowercase letters, digits or underscores. Only `custom` and `document` accept an optional `template` of up to 65,536 characters. Reference all declared fields and no others, for example `fields: {owner: string, days: integer}` with `template: "$owner needs $days days"`. Documents use `$body`. Use `$$` for a literal dollar sign.
+
+### Synthesizer inputs
+
+| Input | What it can supply |
+| --- | --- |
+| `goal` | The original question and parameters. |
+| `material` | The captured files or diff. |
+| `responses` | Independent participant responses. |
+| `shared_turns` | Shared questions, replies, round contributions or critiques. Private directed turns are excluded. |
+| `claims` | Findings available from an independent or shared exchange. |
+| `verdict` | A lead’s explicit closing answer or decision. |
+| `aggregate` | Qualifying Delphi statistics. |
+| `artifact` | The latest accepted critique draft. |
+
+For Delphi, select only `goal`, `material` and `aggregate`. Choose inputs that support the requested result. A private panel can supply `verdict` without revealing private replies. See [the chair and summary example](examples/chair-summary.yml).
+
+### Reuse
+
+Run `comitia check docs/examples/summary.yml --source RUN` from the checkout with the ID of a completed [shared discussion](examples/discussion.yml). The [summary recipe](examples/summary.yml) still declares participants and an exchange, but only the new synthesizer runs.
+
+Use the original sealed run as the source. A derived run cannot itself be a source. Omit new goals, materials, parameters and parameter declarations. Each requested input must appear in the original `reuse_inputs` and pass audience checks. To allow a later summary to see the original question, explicitly include `goal` in `reuse_inputs` **before** the first run.
+
+For a different grouping, request grouped findings from an eligible review that allows reuse of `claims`. For extraction from a discussion without findings, keep the original roles, lead and exchange and request only ungrouped findings. Use [`--prior`](../README.md#recovery-and-reuse) for a review of revised material.
 
 ## Rules that instructions cannot enforce
 
-1. Identify roles independently of model names. A lead can have its own seat or explicitly use a participant. Count that person once, exclude them from the other seats and never infer authority from ordering. Reusing a model for synthesis gives it a fresh session without inherited tools, credentials, persona or memory.
+1. Identify roles independently of model names. A lead can have its own seat or explicitly use a participant. Count that person once, exclude them from the other seats and never infer authority from ordering. Even when a participant and the synthesizer use the same model, synthesis starts a fresh session with its own instructions and permitted inputs.
 2. Require at least one output and exactly one primary when several are requested. Infer the only output as primary. Reject duplicate IDs, invalid sources, conflicting authority, missing authors and unused synthesizers before approval. A primary flag selects what to display first.
 3. Resolve who can read each input and where it may flow. Limit prompts, workspaces, files, tools, extraction, retries, rendered results and saved-run reuse to the approved evidence. Carry restrictions through derived text. Shared turns may contain information relayed by a lead. Visibility controls delivery and cannot promise semantic secrecy or human forgetfulness.
 4. Show roles, access, provider exposure, session bounds, retries, human waits, outputs and data flows in the plan. Bind approval to that plan. If isolation cannot be enforced, refuse the configuration. An instruction to ignore sensitive material provides no isolation.
 5. Commit direct records before optional synthesis. Keep the source run, turn IDs, actual author, input references, policy, attempt and validation outcome for every result. Check references and structure programmatically. Neutrality, correctness and faithful paraphrase still require judgment.
 6. Treat the authored set as one unit. An invalid section invalidates the attempted set. Keep attempts restricted and never mix sections from different retries. Stop when the budget is exhausted. Reuse committed exchange records on retry. Changing the synthesizer, view or instructions requires a new plan.
-7. When grouping and prose are requested together, propose groups by claim reference in the same response. Comitia verifies coverage and severity, restores omitted claims and owns the tracking ledger. Prose may cite stable claim references. It cannot assign finding IDs or resolve findings.
+7. When grouping and prose are requested together, propose groups by claim reference in the same response. Comitia rejects missing, repeated or unknown claims and incorrect severity. The original findings remain in the ledger even when grouping fails. Prose may cite stable claim references. It cannot assign finding IDs or resolve findings.
 
 ## Why one synthesizer, and where it stops working
 

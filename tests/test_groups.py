@@ -39,6 +39,20 @@ def test_grouping(project, members, severity):
     assert bool(out["view"]["value"]) == valid
 
 
+def test_omitted_claim_rejects_authored_sections_and_keeps_originals(project):
+    run = prepare(project, GROUP)
+    claims = '[{"title":"risk","severity":"blocker"},{"title":"cost","severity":"advice"}]'
+    ask = Responses(claims)
+    assert runner.execute(run, ask=ask)["status"] == "waiting"
+    reply(run, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "incomplete"})
+    assert runner.execute(run, ask=ask)["status"] == "partial"
+    outputs = runner.report(run)["outputs"]
+    assert outputs["views"]["status"] == "partial"
+    assert outputs["views"]["groups"] == []
+    assert [item["id"] for item in outputs["views"]["value"]] == ["F1", "F2"]
+    assert outputs["view"]["status"] == "missing"
+
+
 def test_regroup(project):
     first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
     runner.execute(first, ask=Responses(CLAIM))

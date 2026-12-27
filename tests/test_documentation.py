@@ -1,12 +1,13 @@
 """Run the recipes in the guide with scripted replies and real validation."""
 
+import re
 from pathlib import Path
 
 import pytest
 from test_delphi import enforced
 from test_runner import Responses
 
-from comitia import api, runner
+from comitia import api, contract, runner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +62,38 @@ def test_discussion_and_summary(project):
     assert len(script.prompts) == 1 and "pilot" in script.prompts[0]
 
 
+def test_migrated_pricing_panel(project):
+    from comitia.settings import SettingsError, load_settings
+
+    project.write(".comitia.yml", "approval: strict\npanels: {pricing: {}}\n")
+    with pytest.raises(SettingsError, match="panels"):
+        load_settings(project.root)
+    project.write(".comitia.yml", "approval: strict\n")
+    project.write("recipes/pricing.yml", (ROOT / "docs/examples/pricing.yml").read_text())
+    spec = api.load(project.root, "pricing")
+    p, inputs = api.check(
+        project.root,
+        "pricing",
+        spec,
+        [],
+        goal="Should we offer annual billing?",
+        preflight=enforced,
+    )
+    assert p.approval == "strict" and p.visibility == "private"
+    shown = api.present(p, inputs, lambda text: None)
+    run = api.start(p, inputs, shown, lambda policy: "fixture")
+    script = Responses(
+        '{"to":["cto"],"question":"Cost?"}',
+        "Two weeks",
+        '{"to":["founder"],"question":"Demand?"}',
+        "Unclear",
+        '{"final":"Test demand first."}',
+    )
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert "Two weeks" not in script.prompts[3]
+    assert api.report(run)["outputs"]["answer"]["value"] == "Test demand first."
+
+
 def test_revision(project):
     path = project.write("README.md", "First")
     run = example(project, "critique", material=path)
@@ -104,10 +137,8 @@ def test_installed_skill_example(project):
 
 
 def test_local_documentation_links():
-    import re
-
     pages = [
-        ROOT / "README.md",
+        *sorted(ROOT.glob("*.md")),
         *sorted((ROOT / "docs").rglob("*.md")),
         ROOT / "src/comitia/skill/SKILL.md",
     ]
@@ -118,6 +149,24 @@ def test_local_documentation_links():
                 assert path.is_relative_to(ROOT) and path.exists(), (page.name, target)
 
 
+def test_recipe_reference_coverage():
+    text = (ROOT / "docs/recipes.md").read_text().split("## YAML reference\n", 1)[1]
+    for model in (
+        contract.Recipe,
+        contract.Participant,
+        contract.Lead,
+        contract.Synthesizer,
+        contract.CapacityCandidate,
+        contract.Exchange,
+        contract.Output,
+    ):
+        for field in model.model_fields:
+            assert f"`{field}`" in text, (model.__name__, field)
+    for source, kinds in contract.SOURCES.items():
+        for name in {source, *kinds}:
+            assert f"`{name}`" in text, (source, name)
+
+
 def test_release_version():
     import tomllib
 
@@ -125,3 +174,5 @@ def test_release_version():
 
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert comitia.__version__ == data["project"]["version"]
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    assert re.search(r"^## \[v?" + re.escape(comitia.__version__) + r"\]", changelog, re.MULTILINE)

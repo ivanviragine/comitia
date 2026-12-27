@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.0.0]
+
+### Breaking changes
+
+* Replace 0.x recipe formats, standalone panels and journal imports with named participants, an exchange and explicit outputs. Move `panels:` out of `.comitia.yml` before setup. Keep the old environment for reading historical runs and journals. See [Upgrading from 0.x](README.md#upgrading-from-0x).
+* Choose a lead explicitly for consultations and panels. Only a lead with `authority: decide` can issue a binding decision. A single optional synthesizer writes the requested sections together.
+
+### Features
+
+* Run independent reviews, consultations, panels, discussions, debates, critiques and Delphi estimates with human or AI participants. The CLI, Python API and browser share the same checked plan.
+* Chair a panel in the local browser, direct questions with mentions, inspect evidence and build recipes with a form or YAML.
+* Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
+* Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
+
 ## [0.8.0](https://github.com/ivanviragine/comitia/compare/v0.7.0...v0.8.0) (2026-12-22)
 
 

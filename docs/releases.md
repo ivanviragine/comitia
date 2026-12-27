@@ -5,6 +5,11 @@ keeps its own version, compatibility requirements and package checks.
 
 ## Approving a release
 
+The `comitia-v2` branch carries the 2.0.0 package version and its
+[changelog entry](../CHANGELOG.md) for testing. A merge into `comitia-v2`
+runs CI only. Release preparation runs on `main`. The [GitHub releases](https://github.com/ivanviragine/comitia/releases)
+list shows published versions.
+
 Normal PR merges update one pending release PR. They do not independently bump
 the version on `main` or publish a package. Release Please collects unreleased
 Conventional Commits and updates `pyproject.toml`, the package `__version__`,
