@@ -42,8 +42,22 @@ def spawn_background(run: store.RunFolder) -> None:
 
 
 def alive(pid: Any) -> bool:
-    if not isinstance(pid, int):
+    if not isinstance(pid, int) or pid <= 0 or pid > 0x7FFFFFFF:
         return False
+    if sys.platform == "win32":
+        # kill(pid, 0) can terminate a Windows process. Inspect a wait handle.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied
+        try:
+            return kernel.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 258  # WAIT_TIMEOUT
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

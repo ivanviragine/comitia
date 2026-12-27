@@ -864,7 +864,10 @@ class Service:
             raise ApiError(400, "Name the findings to post as a list.")
         try:
             try:
-                return folder, posting.compose(self.root, folder, wanted)
+                post = posting.compose(self.root, folder, wanted)
+                if post.closed:
+                    raise ApiError(409, "The selection changed. Review the open findings again.")
+                return folder, post
             except posting.StalePullRequestError as exc:
                 if not preview:
                     raise

@@ -263,6 +263,13 @@ def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
     if not note.strip():
         raise FindingError("A dismissal needs a note saying why.")
+    from comitia import records
+
+    with records.lease(run):
+        return _dismiss(run, finding_id, note)
+
+
+def _dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
     finding = load(run).get(finding_id)
     if finding.status != "open":
         raise FindingError(f"{finding.id} is {finding.status}; only an open finding is dismissed.")

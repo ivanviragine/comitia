@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import copy
-import fcntl
 import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from comitia import store
+from comitia import locking, store
 from comitia.plan import Inputs, Plan, PlanError, _hash
 from comitia.settings import Approval, effective_approval
 
@@ -65,11 +64,7 @@ def saved_approval(run: store.RunFolder, plan: Plan | None = None) -> Approval:
 @contextmanager
 def lease(run: store.RunFolder) -> Iterator[None]:
     verify(run)
-    with (run.path / ".execution").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise store.StoreError("Execution already owned") from exc
+    with locking.exclusive(run.path / ".execution", wait=False):
         yield
 
 
@@ -100,8 +95,10 @@ class Ledger:
 
     def save(self) -> None:
         store.write_json(self.path, self.data)
-        with self.path.open("rb") as f:
+        with self.path.open("r+b") as f:
             os.fsync(f.fileno())
+        if os.name == "nt":
+            return  # Opening a directory for fsync requires a POSIX descriptor.
         parent = os.open(self.path.parent, os.O_RDONLY)
         try:
             os.fsync(parent)

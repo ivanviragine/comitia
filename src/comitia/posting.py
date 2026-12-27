@@ -10,6 +10,7 @@ text shown to them, and every post is recorded in the run.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -60,6 +61,7 @@ class Post:
     body: str
     comments: tuple[Comment, ...] = ()
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    closed: tuple[str, ...] = ()
 
     @property
     def digest(self) -> str:
@@ -269,6 +271,7 @@ def compose(
         body="\n".join(lines).rstrip() + "\n",
         comments=tuple(comments),
         warnings=tuple(warnings),
+        closed=tuple(f.id for f in chosen if f.status != "open"),
     )
 
 
@@ -337,10 +340,31 @@ def _gh(root: Path, arguments: list[str], payload: dict[str, Any]) -> dict[str, 
     return answer
 
 
+def _receipts(folder: store.RunFolder) -> dict[str, str]:
+    return {
+        item["digest"]: item["url"]
+        for item in posts(folder)
+        if isinstance(item.get("digest"), str) and isinstance(item.get("url"), str) and item["url"]
+    }
+
+
+def _reconcile(folder: store.RunFolder, ledger: records.Ledger) -> None:
+    """Repair the journal after an interruption following a durable receipt."""
+    receipts = _receipts(folder)
+    changed = False
+    for digest, entry in ledger.data.get("delivery", {}).items():
+        if entry["state"] == "sending" and digest in receipts:
+            entry.update(state="posted", url=receipts[digest])
+            changed = True
+    if changed:
+        ledger.save()
+
+
 def _uncertain(folder: store.RunFolder, selected: set[str]) -> list[str]:
     notices = []
+    receipts = _receipts(folder)
     for digest, entry in records.Ledger(folder).data.get("delivery", {}).items():
-        if entry["state"] != "sending":
+        if entry["state"] != "sending" or digest in receipts:
             continue
         # An older journal has no selection, so any selection could overlap.
         if entry.get("findings") and selected.isdisjoint(entry["findings"]):
@@ -357,6 +381,7 @@ def mark_undelivered(folder: store.RunFolder, token: str, *, approved_via: str) 
     """Record manual verification, without submitting a review."""
     with records.lease(folder):
         ledger = records.Ledger(folder)
+        _reconcile(folder, ledger)
         for digest, entry in ledger.data.get("delivery", {}).items():
             if entry.get("attempt", digest) != token or entry["state"] != "sending":
                 continue
@@ -379,9 +404,17 @@ def send(root: Path, folder: store.RunFolder, post: Post, *, approved_via: str) 
         raise PostError(f"Run {post.run} did not review a pull request; there is nowhere to post.")
     with records.lease(folder):
         actual = compose(root, folder, list(post.findings))
-        if not approved_via or post.digest != actual.digest or post.run != folder.id:
+        if (
+            not approved_via
+            or post.digest != actual.digest
+            or post.run != folder.id
+            or post.closed != actual.closed
+        ):
             raise PostError("Post changed or not approved")
         journal = records.Ledger(folder)
+        _reconcile(folder, journal)
+        if post.digest in _receipts(folder):
+            raise PostError("Already attempted. The delivery is recorded.")
         if notices := _uncertain(folder, set(post.findings)):
             raise PostError(" ".join(notices))
         pending = journal.data.setdefault("delivery", {})
@@ -445,6 +478,8 @@ def _deliver(root: Path, folder: store.RunFolder, post: Post, approved_via: str)
     }
     with (folder.path / "posts.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps(entry) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
     return url
 
 

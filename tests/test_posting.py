@@ -351,3 +351,54 @@ def test_ambiguous_submission_cannot_be_retried(reviewed, monkeypatch, response)
         posting.send(project.root, folder, preview, approved_via="first")
     with pytest.raises(posting.PostError, match="attempted"):
         posting.send(project.root, folder, preview, approved_via="second")
+
+
+def test_browser_preview_expires_on_dismissal(reviewed, monkeypatch):
+    from comitia import findings
+
+    project, _ = reviewed
+    page = web.Service(project.root, can_approve=True)
+    folder = store.find_run(project.root, 1)
+    monkeypatch.setattr(posting, "_gh", lambda *a: pytest.fail("no external delivery"))
+    payload = {"findings": ["F2"]}
+    post = posting.compose(project.root, folder, payload["findings"])
+    payload["digest"] = page.post_preview("1", payload)["digest"]
+    findings.dismiss(folder, "F2", "withdrawn")
+    with pytest.raises(web.ApiError, match="selection changed") as exc:
+        page.post("1", payload)
+    assert exc.value.status == 409
+    with pytest.raises(posting.PostError, match="changed"):
+        posting.send(project.root, folder, post, approved_via="user")
+    assert page.post_preview("1", {})["findings"] == ["F1"]
+
+
+def test_journal_recovers_success_from_receipt_without_reposting(reviewed, monkeypatch):
+    from comitia import records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    preview = posting.compose(project.root, folder, ["F1"])
+    sent = []
+
+    def fake(*args):
+        sent.append(1)
+        return {"html_url": "https://example.invalid/review"}
+
+    monkeypatch.setattr(posting, "_gh", fake)
+    deliver = posting._deliver
+
+    def interrupt(*args):
+        deliver(*args)
+        raise InterruptedError()
+
+    monkeypatch.setattr(posting, "_deliver", interrupt)
+    with pytest.raises(InterruptedError):
+        posting.send(project.root, folder, preview, approved_via="user")
+    assert records.Ledger(folder).data["delivery"][preview.digest]["state"] == "sending"
+    again = posting.compose(project.root, folder)
+    assert not any("mark-undelivered" in w for w in again.warnings)
+    with pytest.raises(posting.PostError, match="recorded"):
+        posting.send(project.root, folder, preview, approved_via="user")
+    entry = records.Ledger(folder).data["delivery"][preview.digest]
+    assert entry["state"] == "posted" and entry["url"] == "https://example.invalid/review"
+    assert sent == [1]

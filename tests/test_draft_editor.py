@@ -197,3 +197,46 @@ def test_removed_shadow_never_falls_back_during_check(project):
     with pytest.raises(web.ApiError, match="removed") as error:
         service.check({"recipe": "brief", "expected_revision": stamp, "goal": "Test"})
     assert error.value.status == 409
+
+
+@pytest.mark.parametrize("update", ["# web\n" + DIRECT, None])
+def test_external_writer_before_claim_keeps_its_new_revision(project, monkeypatch, update):
+    from comitia.web import drafts
+
+    original = project.write("recipes/notes.yml", DIRECT)
+    newer = "# external\n" + DIRECT
+    rename = drafts.os.rename
+
+    def interleave(*args, **kwargs):
+        original.write_text(newer)
+        return rename(*args, **kwargs)
+
+    monkeypatch.setattr(drafts.os, "rename", interleave)
+    with pytest.raises(drafts.Conflict):
+        drafts.edit(project.root, "notes", {"expected_revision": drafts.revision(DIRECT)}, update)
+    assert original.read_text() == newer
+
+
+def test_external_writer_after_claim_never_gets_replaced(project, monkeypatch):
+    from comitia.web import drafts
+
+    original = project.write("recipes/notes.yml", DIRECT)
+    newer = "# external\n" + DIRECT
+    link = drafts._Directory.link
+
+    def interleave(directory, source, target):
+        if not original.exists():
+            original.write_text(newer)
+        return link(directory, source, target)
+
+    monkeypatch.setattr(drafts._Directory, "link", interleave)
+    with pytest.raises(drafts.Conflict, match="Recover"):
+        drafts.edit(
+            project.root,
+            "notes",
+            {"expected_revision": drafts.revision(DIRECT)},
+            "# web\n" + DIRECT,
+        )
+    assert original.read_text() == newer
+    [saved] = original.parent.glob(".notes.yml.*.saved")
+    assert saved.read_text() == DIRECT
