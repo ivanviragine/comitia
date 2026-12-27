@@ -81,6 +81,9 @@ async function verifyBundledEngine() {
   const { GitHub } = require(path.join(engine, 'build/src/github.js'));
   const { Manifest } = require(path.join(engine, 'build/src/manifest.js'));
   const { parser } = require(path.join(engine, 'build/src/bin/release-please.js'));
+  assert.match(workflow, /python3 scripts\/release\.py prepare-version/);
+  assert.match(workflow, /RELEASE_AS: \$\{\{ steps\.version\.outputs\.release_as \}\}/);
+  await checkTransition(Manifest);
   const originalCreate = GitHub.create;
   const originalCreatePRs = Manifest.prototype.createPullRequests;
   let overrideChecked = false;
@@ -108,3 +111,57 @@ async function verifyBundledEngine() {
   console.log('Pinned engine, version updaters, override and draft/tag lifecycle checks passed');
 }
 verifyBundledEngine().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Exercise version selection as well as the updaters. These GitHub boundaries
+// are read-only fixtures. No token, GitHub mutation or real tag is involved.
+async function checkTransition(Manifest) {
+  const { execFileSync } = require('node:child_process');
+  const selected = execFileSync('python3', ['scripts/release.py', 'prepare-version'],
+    { cwd: root, encoding: 'utf8' }).trim();
+  const baseline = JSON.parse(read('.release-please-manifest.json'))['.'];
+  if (baseline !== '0.8.0') {
+    assert.equal(selected, '', 'A completed transition must return to normal version selection');
+    return;
+  }
+  assert.equal(selected, '2.0.0');
+  const files = new Map();
+  const content = name => files.has(name) ? files.get(name) : read(name);
+  const prior = '1'.repeat(40);
+  const squash = '2'.repeat(40);
+  const merge = '3'.repeat(40);
+  let reviewed;
+  const github = {
+    repository: {owner: 'test', repo: 'test', defaultBranch: 'main'},
+    getFileJson: async name => JSON.parse(content(name)),
+    getFileContentsOnBranch: async name => ({parsedContent: content(name)}),
+    findFilesByFilenameAndRef: async () => [],
+    async *releaseIterator() { yield {sha: prior, tagName: 'v0.8.0'}; },
+    async *tagIterator() { yield {sha: prior, name: 'v0.8.0'}; },
+    async *mergeCommitIterator() {
+      yield {sha: squash, message: 'feat!: introduce Comitia v2', files: ['pyproject.toml']};
+      yield {sha: prior, message: 'feat: previous release', files: ['pyproject.toml']};
+    },
+    async *pullRequestIterator() { if (reviewed) yield reviewed; },
+  };
+  const manifest = await Manifest.fromManifest(github, 'main', undefined, undefined, {}, undefined, selected);
+  const prs = await manifest.buildPullRequests();
+  assert.equal(prs.length, 1);
+  const [pr] = prs;
+  assert.equal(pr.version.toString(), '2.0.0');
+  assert.match(pr.body.toString(), /compare\/v0\.8\.0\.\.\.v2\.0\.0/);
+  assert.doesNotMatch(pr.body.toString(), /previous release/);
+  for (const {path: name, updater, createIfMissing} of pr.updates) {
+    if (!createIfMissing && !fs.existsSync(path.join(root, name))) continue;
+    files.set(name, updater.updateContent(content(name)));
+  }
+  assert.equal(JSON.parse(content('.release-please-manifest.json'))['.'], '2.0.0');
+  assert.equal(content('CHANGELOG.md').match(/^## \[v?2\.0\.0\]/gm)?.length, 1);
+  for (const file of ['pyproject.toml', 'src/comitia/__init__.py', 'uv.lock']) {
+    assert.equal(content(file), read(file));
+  }
+  reviewed = {number: 1, title: pr.title.toString(), body: pr.body.toString(), sha: merge,
+    headBranchName: pr.headRefName, baseBranchName: 'main', labels: pr.labels, files: pr.filesChanged};
+  const releases = await (await Manifest.fromManifest(github, 'main')).buildReleases();
+  assert.deepEqual(releases.map(r => [r.tag.toString(), r.sha, r.draft, r.forceTag]),
+    [['v2.0.0', merge, true, true]]);
+}

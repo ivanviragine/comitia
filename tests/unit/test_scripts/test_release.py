@@ -260,3 +260,28 @@ def test_recovery_release_uses_reviewed_changelog_notes(
     release.finalize("v1.2.3")
     assert "--verify-tag" in commands[-1]
     assert commands[-1][-2:] == ["--notes", "## [1.2.3]\n\nFixed a bug."]
+
+
+def test_only_the_untagged_v2_transition_allows_a_published_baseline(
+    release: ModuleType, source: Path
+) -> None:
+    for name in [
+        "pyproject.toml",
+        "src/sample/__init__.py",
+        "uv.lock",
+        "release-please-config.json",
+    ]:
+        file = source / name
+        file.write_text(file.read_text().replace("sample-cli", "comitia").replace("1.2.3", "2.0.0"))
+    manifest = source / ".release-please-manifest.json"
+    manifest.write_text('{".":"0.8.0"}')
+    notes = source / "CHANGELOG.md"
+    notes.write_text("# Changelog\n\n## [0.8.0]\n")
+    assert release.preparing_v2(source, release.check(source))
+    with pytest.raises(ValueError, match="manifest"):
+        release.check(source, "v2.0.0")
+    notes.write_text("# Changelog\n\n## [2.0.0]\n\n## [0.8.0]\n")
+    with pytest.raises(ValueError, match="manifest"):
+        release.check(source)
+    manifest.write_text('{".":"2.0.0"}')
+    assert not release.preparing_v2(source, release.check(source))

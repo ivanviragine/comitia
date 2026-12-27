@@ -51,6 +51,16 @@ def git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
 
+def preparing_v2(root: Path, info: dict[str, str]) -> bool:
+    """The only allowed advance over the manifest is the unpublished v2 checkout."""
+    if info["name"] != "comitia" or info["version"] != "2.0.0":
+        return False
+    if json.loads((root / ".release-please-manifest.json").read_text()) != {".": "0.8.0"}:
+        return False
+    versions = re.findall(r"^## \[v?([^\]]+)\]", (root / "CHANGELOG.md").read_text(), re.MULTILINE)
+    return versions[:1] == ["0.8.0"] and "2.0.0" not in versions
+
+
 def check(root: Path = ROOT, tag: str | None = None) -> dict[str, str]:
     info = project(root)
     version = info["version"]
@@ -61,7 +71,7 @@ def check(root: Path = ROOT, tag: str | None = None) -> dict[str, str]:
     manifest = json.loads((root / ".release-please-manifest.json").read_text())
     if matches != [version] or len(entries) != 1 or entries[0].get("version") != version:
         raise ValueError("pyproject.toml, package __version__ and uv.lock must agree")
-    if manifest != {".": version}:
+    if manifest != {".": version} and (tag is not None or not preparing_v2(root, info)):
         raise ValueError("Release manifest must match the package version")
     config = json.loads((root / "release-please-config.json").read_text())
     if config["packages"]["."]["package-name"] != info["name"]:
@@ -213,6 +223,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     source = commands.add_parser("check")
     source.add_argument("--tag")
+    commands.add_parser("prepare-version")
     upload = commands.add_parser("registry")
     upload.add_argument("--dist-dir", type=Path, default=Path("dist"))
     upload.add_argument("--require-all", action="store_true")
@@ -222,7 +233,10 @@ def main() -> None:
     try:
         if args.command == "check":
             info = check(tag=args.tag)
-            print("Release metadata agrees: " + info["name"] + " " + info["version"])
+            print("Release metadata checked: " + info["name"] + " " + info["version"])
+        elif args.command == "prepare-version":
+            info = check()
+            print(info["version"] if preparing_v2(ROOT, info) else "")
         elif args.command == "registry":
             check_registry(args.dist_dir, require_all=args.require_all)
             print("Registry artifact checks passed")

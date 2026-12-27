@@ -56,7 +56,7 @@ from crossby.api import (
 )
 from crossby.api import under_agent as under_agent
 
-from comitia import store
+from comitia import __version__, store
 
 SKILL_NAME = "discuss"
 _SHARED_SKILL_DIR = Path(".agents/skills")
@@ -72,7 +72,7 @@ COMMAND = "comitia"
 # The hook `setup` installs; Claude Code runs it before every shell command.
 HOOK = "comitia hook"
 # How comitia becomes a plain command on PATH, which Claude Code's rule needs.
-INSTALL = "uv tool install git+https://github.com/ivanviragine/comitia.git@comitia-v2"
+INSTALL = f"uv tool install comitia=={__version__}"
 # Programs that start comitia for someone; a rule for `comitia run` does not see past them.
 _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "conda", "mamba"})
 # What Codex puts in the environment of a command it runs: its conversation's ID, and,
@@ -432,8 +432,8 @@ def path_warning() -> str | None:
         return None
     return (
         "`comitia` is not on PATH, so an agent cannot run it as the plain command Claude "
-        "Code's rule asks you about, and a run it starts is refused. Install it as a "
-        f"command: `{INSTALL}`."
+        "Code's rule asks you about, and a run it starts is refused. For a published build "
+        f"run `{INSTALL}`. For a checkout run `uv tool install .` from its root."
     )
 
 
