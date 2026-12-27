@@ -296,12 +296,10 @@ def dismiss(
             _approval_policy(root, as_json=as_json), records.saved_approval(folder)
         ),
     )
-    updated: list[fd.Finding] = []
-    for target, text in targets:
-        try:
-            updated.append(fd.dismiss(folder, target.id, text))
-        except (fd.FindingError, store.StoreError) as exc:
-            _fail(str(exc), as_json=as_json)
+    try:
+        updated = fd.dismiss_many(folder, [(target.id, text) for target, text in targets])
+    except (fd.FindingError, store.StoreError) as exc:
+        _fail(str(exc), as_json=as_json)
     runner.write(folder)
     _out(
         as_json,

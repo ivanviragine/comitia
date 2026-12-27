@@ -63,7 +63,17 @@ class _Directory:
                 None,
                 None,
             ):
-                raise ctypes.WinError(ctypes.get_last_error())
+                error = ctypes.WinError(ctypes.get_last_error())
+                # A failed Windows replacement can already have moved the old
+                # file to backup. Never replace a writer that recreated it.
+                if self.child(saved).exists():
+                    try:
+                        os.rename(self.child(saved), self.child(target))
+                    except OSError as exc:
+                        raise Conflict(
+                            f"Replacement failed. Recover the original from {saved}."
+                        ) from exc
+                raise error
             return saved
         libc = ctypes.CDLL(None, use_errno=True)
         # RENAME_SWAP on macOS and RENAME_EXCHANGE on Linux both use flag 2.
@@ -80,6 +90,10 @@ class _Directory:
         os.unlink(self.child(name), dir_fd=self.fd)
 
     def read(self, name: str) -> tuple[str, int]:
+        raw, mode = self.contents(name)
+        return raw.decode("utf-8"), mode
+
+    def contents(self, name: str) -> tuple[bytes, int]:
         path = self.child(name)
         before = os.stat(path, dir_fd=self.fd, follow_symlinks=False)
         if not stat.S_ISREG(before.st_mode) or _reparse(before):
@@ -92,7 +106,7 @@ class _Directory:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or not os.path.samestat(before, info):
                 raise Conflict("Recipe changed. Reload or save a copy.")
-            return stream.read().decode("utf-8"), info.st_mode & 0o777
+            return stream.read(), info.st_mode & 0o777
 
 
 def _reparse(info: os.stat_result) -> bool:
@@ -217,13 +231,13 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
                 old, mode = directory.read(current.name)
                 if payload.get("new") or revision(old) != expected:
                     raise Conflict("Recipe already exists or changed. Reload or save a copy.")
+                if text == old:
+                    return current
                 if sys.platform == "win32" and not mode & stat.S_IWRITE:
                     raise Conflict("Recipe is read-only. Save a copy instead.")
                 if text is None:
                     with _claim(directory, current.name, old):
                         return current
-                if text == old:
-                    return current
             elif text is None or expected is not None:
                 raise Conflict("Recipe removed. Reload or save a copy.")
             elif name in recipe.builtins() and payload.get("shadow") is not True:
@@ -261,20 +275,28 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
                         )
                         if os.path.samestat(initial, current_file):
                             directory.remove(temp)
+            assert mode is not None
             try:
-                if directory.read(saved)[0] == old:
+                displaced = directory.contents(saved)
+                if displaced == (old.encode("utf-8"), mode):
                     directory.remove(saved)
                     return target
-                # Restore a competing edit if our version is still live. Check
-                # the second displaced file too, in case a third writer won.
-                if directory.read(target.name)[0] == text:
+                # Compare bytes even for a half-written or non-UTF-8 revision.
+                # An editor can also race the rollback. Keep moving the latest
+                # observed save back into place, without spinning indefinitely.
+                ours = (text.encode("utf-8"), mode)
+                for _ in range(3):
+                    if directory.contents(target.name) != ours:
+                        break
                     saved = directory.swap(saved, target.name)
-                    if directory.read(saved)[0] == text:
+                    newer = directory.contents(saved)
+                    if newer == ours:
                         directory.remove(saved)
                         raise Conflict("Recipe changed. Reload or save a copy.")
+                    ours, displaced = displaced, newer
             except Conflict:
                 raise
-            except (OSError, UnicodeError, recipe.RecipeError) as exc:
+            except (OSError, recipe.RecipeError) as exc:
                 raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.") from exc
             raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.")
 

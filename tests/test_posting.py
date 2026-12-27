@@ -406,3 +406,18 @@ def test_journal_recovers_success_from_receipt_without_reposting(reviewed, monke
     entry = records.Ledger(folder).data["delivery"][preview.digest]
     assert entry["state"] == "posted" and entry["url"] == "https://example.invalid/review"
     assert sent == [1]
+
+
+def test_dismiss_batch_revalidates_all_findings_under_one_lease(reviewed):
+    from comitia import findings, records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    pairs = [("F1", "one"), ("F2", "two")]
+    with records.lease(folder), pytest.raises(store.StoreError, match="already owned"):
+        findings.dismiss_many(folder, pairs)
+    assert not folder.author.exists()
+    findings.dismiss(folder, "F2", "withdrawn")
+    with pytest.raises(findings.FindingError, match="dismissed"):
+        findings.dismiss_many(folder, pairs)
+    assert findings.load(folder).get("F1").status == "open"

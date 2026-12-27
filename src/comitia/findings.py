@@ -261,22 +261,35 @@ def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
 
 def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
-    if not note.strip():
-        raise FindingError("A dismissal needs a note saying why.")
+    return dismiss_many(run, [(finding_id, note)])[0]
+
+
+def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Finding]:
+    """Revalidate the whole approval and exclude posts until every dismissal is saved."""
     from comitia import records
 
     with records.lease(run):
-        return _dismiss(run, finding_id, note)
-
-
-def _dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
-    finding = load(run).get(finding_id)
-    if finding.status != "open":
-        raise FindingError(f"{finding.id} is {finding.status}; only an open finding is dismissed.")
-    _append(
-        run, {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
-    )
-    return load(run).get(finding.id)
+        current = load(run)
+        for finding_id, note in pairs:
+            if not note.strip():
+                raise FindingError("A dismissal needs a note saying why.")
+            finding = current.get(finding_id)
+            if finding.status != "open":
+                raise FindingError(
+                    f"{finding.id} is {finding.status}; only an open finding is dismissed."
+                )
+        for finding_id, note in pairs:
+            _append(
+                run,
+                {
+                    "kind": "dismiss",
+                    "finding": current.get(finding_id).id,
+                    "text": note.strip(),
+                    "at": store.now(),
+                },
+            )
+        updated = load(run)
+        return [updated.get(finding_id) for finding_id, _ in pairs]
 
 
 def note(run: store.RunFolder, finding_id: str, text: str) -> Finding:

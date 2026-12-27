@@ -262,3 +262,27 @@ def test_interruption_never_removes_live_recipe(project, monkeypatch):
     assert original.is_file()
     [backup] = original.parent.glob(".notes.yml.*.saved")
     assert backup.read_text() == DIRECT
+
+
+@pytest.mark.parametrize("updates", [[b"\xff"], [b"second", b"third"]])
+def test_interleaved_writes_during_rollback(project, monkeypatch, updates):
+    from comitia.web import drafts
+
+    original = project.write("recipes/notes.yml", DIRECT)
+    swap = drafts._Directory.swap
+    pending = iter(updates)
+
+    def interleave(directory, source, target):
+        if (data := next(pending, None)) is not None:
+            original.write_bytes(data)
+        return swap(directory, source, target)
+
+    monkeypatch.setattr(drafts._Directory, "swap", interleave)
+    with pytest.raises(drafts.Conflict):
+        drafts.edit(
+            project.root,
+            "notes",
+            {"expected_revision": drafts.revision(DIRECT)},
+            "# edit\n" + DIRECT,
+        )
+    assert original.read_bytes() == updates[-1]
