@@ -59,7 +59,9 @@ gh workflow run auto-version.yml --ref main -f release_as=X.Y.Z
 ```
 
 Use a real `MAJOR.MINOR.PATCH` value above the published version. Review the
-resulting release PR. The override chooses the version for that refresh; if
+resulting release PR. An explicit override skips automatic version selection so it can
+repair a stale baseline. It still requires a reviewed release PR, passing CI
+and matching tagged metadata before publication. The override chooses the version for that refresh; if
 another merge refreshes the PR, request the override again before merging the
 release. Do not edit the manifest as an ordinary version-bump
 shortcut. Keep the explicit package and lockfile updaters in
@@ -81,8 +83,14 @@ from treating 2.0.0 as an existing release and proposing 3.0.0.
    manifest is at 0.8.0. No special commit footer is required.
 2. Check the release PR for one 2.0.0 section comparing `v0.8.0...v2.0.0`.
    The [upgrade notes](../CHANGELOG.md#upgrading-to-comitia-2) stay above the
-   generated releases. Include a link to the upgrade guide in the breaking
-   change description so readers of the GitHub draft can find it too.
+   generated releases. For a link in the draft too, include this footer in the
+   integration squash body after a blank line. The CI release simulation
+   checks that Release Please preserves it.
+
+   ```text
+   BREAKING CHANGE: See https://github.com/ivanviragine/comitia/blob/main/README.md#upgrading-from-0x
+   ```
+
    The manifest must advance to 2.0.0. Tagged builds always require matching
    package, lockfile, module, manifest and changelog.
 3. Once the release PR merges, the versions match and the standard action

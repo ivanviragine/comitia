@@ -126,6 +126,7 @@ async function checkTransition(Manifest) {
   assert.equal(selected, '2.0.0');
   const files = new Map();
   const content = name => files.has(name) ? files.get(name) : read(name);
+  const guide = 'https://github.com/ivanviragine/comitia/blob/main/README.md#upgrading-from-0x';
   const prior = '1'.repeat(40);
   const squash = '2'.repeat(40);
   const merge = '3'.repeat(40);
@@ -138,7 +139,8 @@ async function checkTransition(Manifest) {
     async *releaseIterator() { yield {sha: prior, tagName: 'v0.8.0'}; },
     async *tagIterator() { yield {sha: prior, name: 'v0.8.0'}; },
     async *mergeCommitIterator() {
-      yield {sha: squash, message: 'feat!: introduce Comitia v2', files: ['pyproject.toml']};
+      yield {sha: squash, message: 'feat!: introduce Comitia v2\n\nBREAKING CHANGE: See ' + guide,
+        files: ['pyproject.toml']};
       yield {sha: prior, message: 'feat: previous release', files: ['pyproject.toml']};
     },
     async *pullRequestIterator() { if (reviewed) yield reviewed; },
@@ -156,7 +158,7 @@ async function checkTransition(Manifest) {
   }
   assert.equal(JSON.parse(content('.release-please-manifest.json'))['.'], '2.0.0');
   assert.equal(content('CHANGELOG.md').match(/^## \[v?2\.0\.0\]/gm)?.length, 1);
-  const upgrade = read('CHANGELOG.md').split('## [0.8.0]')[0].trim();
+  const upgrade = read('CHANGELOG.md').split(/^## \[v?0\.8\.0\]/m)[0].trim();
   assert.match(upgrade, /README\.md#upgrading-from-0x/);
   assert.ok(content('CHANGELOG.md').startsWith(upgrade), 'Preserve the reviewed upgrade notes');
   for (const file of ['pyproject.toml', 'src/comitia/__init__.py', 'uv.lock']) {
@@ -165,6 +167,7 @@ async function checkTransition(Manifest) {
   reviewed = {number: 1, title: pr.title.toString(), body: pr.body.toString(), sha: merge,
     headBranchName: pr.headRefName, baseBranchName: 'main', labels: pr.labels, files: pr.filesChanged};
   const releases = await (await Manifest.fromManifest(github, 'main')).buildReleases();
+  assert.ok(releases[0].notes.includes(guide), 'Preserve the upgrade link in the draft release');
   assert.deepEqual(releases.map(r => [r.tag.toString(), r.sha, r.draft, r.forceTag]),
     [['v2.0.0', merge, true, true]]);
 }
