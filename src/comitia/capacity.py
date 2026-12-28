@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from itertools import product
+from math import prod
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from crossby import api
 from pydantic import BaseModel, Field
 
+if TYPE_CHECKING:
+    from comitia.plan import PlanSeat
+
+MAX_CAPACITY_ALLOCATIONS = 4096
 REVIEW_WORKFLOW = "comitia.review"
 DISCUSSION_WORKFLOW = "comitia.discussion"
 
@@ -228,3 +236,172 @@ def describe(panel: PanelCapacity) -> list[str]:
         lines.append(f"  {pool.source or 'Provider'} reading at {freshness}.")
     lines.extend(f"Unknown · {reason}" for reason in panel.unknown)
     return lines
+
+
+def workflow(exchange: str, key: str) -> str:
+    if exchange == "independent" or key.startswith(("claims-", "judge-")) or key == "synthesis":
+        return REVIEW_WORKFLOW
+    return DISCUSSION_WORKFLOW
+
+
+def target(seat: PlanSeat, path: Path, kind: str) -> api.CapacityTarget:
+    assert seat.model
+    return api.CapacityTarget(
+        tool=api.AIToolID(seat.tool),
+        model=seat.model,
+        working_dir=path,
+        effort=api.EffortLevel(seat.effort) if seat.effort else None,
+        workflow=kind,
+    )
+
+
+def check_route(seat: PlanSeat, path: Path) -> None:
+    if seat.companies:
+        try:
+            actual = api.route(api.AIToolID(seat.tool), seat.model, project=path)
+        except api.RouteError as exc:
+            raise ValueError(f"{seat.id}: cannot confirm the launch route") from exc
+        if set(actual.companies) != set(seat.companies) or actual.family != seat.family:
+            raise ValueError(f"{seat.id}: the native launch route differs from the planned route")
+
+
+class LaunchRefusedError(Exception):
+    """No provider was contacted for this attempt."""
+
+
+def verify_launch(seat: PlanSeat, path: Path) -> None:
+    try:
+        check_route(seat, path)
+    except ValueError as exc:
+        raise LaunchRefusedError(str(exc)) from exc
+
+
+def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
+    verify_launch(seat, path)
+    current = target(seat, path, kind)
+    probe = Load(seat=seat.id, target=current, sessions=1)
+    reading = observations([probe], estimate_runs=False)[current]
+    if not eligible(reading):
+        raise LaunchRefusedError("Quota unavailable for the approved binding. Check again.")
+    return reading
+
+
+@dataclass
+class Option:
+    seat: PlanSeat
+    path: Path | None = None
+    refusals: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    loads: list[Load] = field(default_factory=list)
+
+    def prepare(self, demand: dict[str, int]) -> None:
+        if self.path and not self.refusals:
+            try:
+                check_route(self.seat, self.path)
+            except ValueError as exc:
+                self.refusals.append(str(exc))
+        for kind, count in demand.items():
+            # V2 issues fresh asks for every turn, including after a human pause.
+            if self.refusals or not self.path or not self.seat.model:
+                self.loads.append(
+                    Load(
+                        seat=self.seat.id,
+                        sessions=count,
+                        reason="No explicit model or verified launch workspace.",
+                    )
+                )
+            else:
+                self.loads.append(
+                    Load(
+                        seat=self.seat.id, sessions=count, target=target(self.seat, self.path, kind)
+                    )
+                )
+
+
+def allocate(
+    groups: list[list[Option]],
+    required: set[str],
+    demand: dict[str, dict[str, int]],
+    refusals: list[str],
+    *,
+    pinned: bool,
+) -> tuple[tuple[Option, ...], PanelCapacity]:
+    """Compare complete assignments so seats on the same account compete for headroom."""
+    for group in groups:
+        for option in group:
+            option.prepare(demand.get(option.seat.id, {}))
+    readings = observations([load for group in groups for option in group for load in option.loads])
+    unavailable: list[str] = []
+    viable_groups = []
+    for group in groups:
+        who = group[0].seat.id
+        viable = [
+            option
+            for option in group
+            if not option.refusals
+            and (
+                who not in required
+                or all(load.target and eligible(readings[load.target]) for load in option.loads)
+            )
+        ]
+        if not viable:
+            refusals.extend(dict.fromkeys(reason for o in group for reason in o.refusals))
+            if who in required:
+                for option in group:
+                    for load in option.loads:
+                        if load.target is None or eligible(readings[load.target]):
+                            continue
+                        reading = readings[load.target]
+                        detail = reading.reason or "No verified remaining quota."
+                        unavailable.append(
+                            f"{who} · {option.seat.tool} · {option.seat.model} · {detail}"
+                        )
+                if (
+                    demand.get(who)
+                    and all(o.seat.folder == "own" and not o.seat.project for o in group)
+                    and not any(
+                        load.target and readings[load.target].windows
+                        for o in group
+                        for load in o.loads
+                    )
+                ):
+                    refusals.append(
+                        f"{who}: no candidate combines workspace isolation with verified quota. "
+                        "Remove capacity_candidates for this role and choose a fixed tool "
+                        "that enforces isolation, such as Claude Code. Check the new plan."
+                    )
+                    viable_groups.append(group[:1])
+                    continue
+                refusals.append(
+                    f"{who}: approved binding lacks verified headroom. Check again."
+                    if pinned
+                    else f"{who}: no candidate passed preflight with verified headroom."
+                )
+            viable = group[:1]
+        viable_groups.append(viable)
+
+    def evidence(options: tuple[Option, ...]) -> PanelCapacity:
+        return assess([load for choice in options for load in choice.loads], readings)
+
+    total = prod(len(group) for group in viable_groups)
+    if total > MAX_CAPACITY_ALLOCATIONS:
+        refusals.append(
+            f"{total} allocations exceed the exact preview limit of "
+            f"{MAX_CAPACITY_ALLOCATIONS}. Narrow the candidate lists and check again."
+        )
+        chosen = tuple(group[0] for group in viable_groups)
+        searched = 0
+    else:
+        chosen = min(product(*viable_groups), key=lambda options: rank(evidence(options)))
+        searched = total
+    preview = evidence(chosen)
+    preview.unknown.extend(dict.fromkeys(unavailable))
+    preview.total_allocations = total
+    preview.searched_allocations = searched
+    if preview.exceeded:
+        refusals.append(
+            "The approved plan exceeds current quota. Check again."
+            if pinned
+            else "No allocation within the estimated headroom was found."
+        )
+    return chosen, preview

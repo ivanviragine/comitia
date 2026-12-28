@@ -7,10 +7,10 @@ what this file sets, and there is no flag or environment variable for it.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 SETTINGS_FILE = ".comitia.yml"
 
@@ -28,8 +28,6 @@ class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     approval: Approval = "host"
-    # Read by `comitia panel` (#36); validated there.
-    panels: dict[str, Any] = Field(default_factory=dict)
 
 
 def load_settings(root: Path) -> ProjectSettings:
@@ -60,7 +58,7 @@ def load_settings(root: Path) -> ProjectSettings:
 
 
 def effective_approval(project: Approval, recipe: Approval | None) -> Approval:
-    """The stricter of the project's preset and the recipe's; a recipe only tightens."""
+    """The stricter of the project's policy and the recipe's; a recipe only tightens."""
     if recipe is None:
         return project
     return recipe if _RANK[recipe] > _RANK[project] else project

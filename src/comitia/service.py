@@ -1,0 +1,438 @@
+"""One approval and execution boundary for the CLI, UI and embedded callers."""
+
+from __future__ import annotations
+
+import hmac
+import secrets
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from crossby import api
+
+from comitia import contract, control, engine, plan, recipe, records, runner, store
+from comitia.settings import Approval, effective_approval, load_settings
+
+Approve = Callable[[Approval], str]
+
+_PREVIEW_KEY = secrets.token_bytes(32)
+_PRIVATE_REFUSAL = (
+    "Preflight refused for private run. Ask the owner to check the approved "
+    "inputs, provider routes, access and installed tools."
+)
+
+
+def load(root: Path, ref: str) -> contract.Recipe:
+    for path in (root / ref, root / "recipes" / f"{ref}.yml", root / "recipes" / f"{ref}.yaml"):
+        if path.is_file():
+            return contract.parse(path.read_text(encoding="utf-8"))
+    if ref in recipe.builtins():
+        return contract.parse(recipe.builtins()[ref])
+    raise plan.PlanError(f"Unknown recipe {ref}")
+
+
+def check(
+    root: Path,
+    name: str,
+    spec: contract.Recipe,
+    materials: list[Path],
+    *,
+    goal: str | None = None,
+    origin: str | None = None,
+    launch_key: str | None = None,
+    prior: str | int | None = None,
+    source: int | None = None,
+    params: dict[str, Any] | None = None,
+    preflight: plan.Preflight = api.preflight,
+    catalog: tuple[str, str | None] | None = None,
+) -> tuple[plan.Plan, plan.Inputs]:
+    if params is not None and not isinstance(params, dict):
+        raise plan.PlanError("Parameters must be a JSON object")
+    return plan.bind(
+        root,
+        name,
+        spec,
+        materials,
+        goal=goal,
+        origin=origin,
+        launch_key=launch_key,
+        prior=prior,
+        source=source,
+        params=params,
+        preflight=preflight,
+        catalog=catalog,
+    )
+
+
+def present(p: plan.Plan, inputs: plan.Inputs, show: Callable[[str], None]) -> str:
+    """Record the plan only when presentation succeeds."""
+    if (
+        p.refusals
+        or p.plan_id != plan._hash(p)
+        or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+    ):
+        raise plan.PlanError("Cannot present a changed or refused plan")
+    shown = p.plan_id
+    show(plan.render(p, inputs.instructions))
+    store.record_shown(Path(p.root), shown)
+    return shown
+
+
+def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> store.RunFolder:
+    root = Path(p.root)
+    if (
+        p.version != 2
+        or not p.spec
+        or p.refusals
+        or shown != p.plan_id
+        or plan._hash(p) != shown
+        or not store.was_shown(root, shown)
+        or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+    ):
+        raise plan.PlanError("Plan changed or refused. Check again.")
+    required = effective_approval(load_settings(root).approval, p.approval)
+    via = approve(required)
+    if not via:
+        raise plan.PlanError("Approval required")
+    if plan._hash(p) != shown or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha:
+        raise plan.PlanError("Approval inputs changed")
+    if p.launch_key:
+        from comitia.integration import reserve
+
+        return reserve(p, inputs, required, via)
+    folder = engine.prepare(root, p, inputs)
+    folder.update_state(approval=required, approved_via=via)
+    return folder
+
+
+class PreflightRefusedError(plan.PlanError):
+    """An otherwise valid request failed the approved plan's recheck."""
+
+
+class FreshPlanRequiredError(PreflightRefusedError):
+    """Fixed recovery guidance safe for a private handoff."""
+
+    def __init__(self) -> None:
+        super().__init__("Approved inputs or routes changed. Check a new plan.")
+
+
+def _checked_versions(
+    p: plan.Plan,
+    inputs: plan.Inputs,
+    preflight: plan.Preflight,
+    *,
+    approved: Approval,
+    resuming: bool,
+    calls: dict[str, Any] | None,
+    private: bool,
+) -> dict[str, str | None]:
+    """Apply the same disclosure policy before approval and at worker startup."""
+    try:
+        checked = plan.recheck(
+            p, inputs, preflight=preflight, approved=approved, resuming=resuming, calls=calls
+        )
+    except (plan.PlanError, OSError) as exc:
+        if private:
+            raise PreflightRefusedError(_PRIVATE_REFUSAL) from None
+        if isinstance(exc, OSError):
+            raise PreflightRefusedError(
+                "Cannot recheck the plan. Check file access and storage, then retry."
+            ) from exc
+        raise PreflightRefusedError(str(exc)) from exc
+    if checked.refusals:
+        if private:
+            if checked.requires_new_plan:
+                raise FreshPlanRequiredError()
+            raise PreflightRefusedError(_PRIVATE_REFUSAL)
+        raise PreflightRefusedError(" ".join(checked.refusals))
+    return checked.versions
+
+
+def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) -> plan.Plan:
+    p, inputs = records.verify(run)
+    assert p.spec
+    latest = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
+    if latest != run.read_state().get("approval"):
+        raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
+    state = run.read_state()
+    ledger = records.Ledger(run, require_existing=True)
+    versions = _checked_versions(
+        p,
+        inputs,
+        preflight,
+        approved=latest,
+        resuming=bool(state.get("resuming")),
+        calls=ledger.data["calls"] if p.capacity_seats else None,
+        private=ledger.data["pending"] is not None or p.format == "delphi",
+    )
+    if versions != state.get("approved_versions", {}):
+        raise PreflightRefusedError("Tool versions changed after approval. Resume to reapprove.")
+    return p
+
+
+def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) -> dict[str, Any]:
+    """Quota preflight and approval must use the same remaining schedule."""
+    calls: dict[str, Any] = ledger.data["calls"]
+    if uncertain != "skip":
+        return calls
+    return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}
+
+
+def resume_versions(
+    run: store.RunFolder,
+    preflight: plan.Preflight,
+    *,
+    hide_roles: bool = False,
+    uncertain: str | None = None,
+) -> tuple[dict[str, str | None], list[str]]:
+    p, inputs = records.verify(run)
+    required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
+    ledger = records.Ledger(run, require_existing=True)
+    private = hide_roles or p.format == "delphi" or ledger.data["pending"] is not None
+    versions = _checked_versions(
+        p,
+        inputs,
+        preflight,
+        approved=required,
+        resuming=True,
+        calls=_project_calls(p, ledger, uncertain) if p.capacity_seats else None,
+        private=private,
+    )
+    changes = []
+    for who, version in versions.items():
+        seat = p.seat(who)
+        label = seat.tool if private else f"{who} ({seat.tool})"
+        changes.append(f"{label} changed from {seat.version} to {version}")
+    if private and changes:
+        # Different seats can share the same tool and versions. Bind the
+        # redacted CLI and browser confirmations to the exact preflight.
+        revision = records.digest([str(run.path), p.plan_id, versions])[:16]
+        changes.append(f"Version confirmation ID {revision}")
+    return versions, changes
+
+
+def _resume_work(
+    run: store.RunFolder,
+    p: plan.Plan,
+    ledger: records.Ledger,
+    *,
+    prior_evidence: dict[str, Any] | None,
+    hidden: bool,
+    uncertain: str | None = None,
+) -> dict[str, Any]:
+    """Use the same schedule for a dry run and a locked interactive approval."""
+    assert p.spec
+    calls = _project_calls(p, ledger, uncertain)
+    kept, todo, missing = [], [], []
+    budget = 0
+    lost = ledger.uncertain(p)
+    source_rows = None
+    if p.source is not None:
+        parent = records.Ledger(store.find_run(run.root, p.source))
+        source_rows = parent.snapshot(p.source_digest)["records"]
+    for key, who in plan.schedule(
+        p.spec, p.seats, source_rows, p.prior, calls, prior_evidence
+    ).items():
+        call = calls.get(key, {})
+        name = "private turn" if hidden else key
+        left = p.spec.attempts - call.get("attempts", 0)
+        human = p.seat(who).tool == "human"
+        if call.get("state") == "committed":
+            kept.append(name)
+        elif call.get("skip") or (left <= 0 and not (human and call.get("state") == "started")):
+            missing.append(name)
+        else:
+            todo.append(name)
+            if not human:
+                budget += left
+    choices = []
+    if lost:
+        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
+            choices.append("retry")
+        choices.append("skip")
+    if p.format == "delphi":
+        # Even the number of placeholder rows reveals private participation.
+        # Bind approval to these exact calls, without returning a guessable
+        # digest of anonymous estimates. A restart requires a fresh preview.
+        snapshot = records.digest([run.id, p.plan_id, ledger.data["calls"], uncertain])
+        return dict(
+            run=run.id,
+            revision=hmac.digest(_PREVIEW_KEY, snapshot.encode(), "sha256").hex(),
+            anonymous=True,
+            kept=[],
+            todo=[],
+            missing=[],
+            max_sessions=p.max_sessions,
+            uncertain=choices,
+        )
+    return dict(
+        run=run.id, kept=kept, todo=todo, missing=missing, max_sessions=budget, uncertain=choices
+    )
+
+
+def preview_resume(
+    run: store.RunFolder, *, preflight: plan.Preflight | None = None, uncertain: str | None = None
+) -> dict[str, Any]:
+    """Read the ledger and repeat preflight without approval, dispatch or recovery."""
+    p, inputs = records.verify(run)
+    assert p.spec
+    state = control.current_status(run.read_state())
+    if state not in {"interrupted", "waiting", "stopped", "failed"}:
+        raise plan.PlanError("Run cannot resume")
+    ledger = records.Ledger(run, require_existing=True)
+    hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
+    work = _resume_work(
+        run, p, ledger, prior_evidence=inputs.prior_evidence, hidden=hidden, uncertain=uncertain
+    )
+    if uncertain is not None and uncertain not in work["uncertain"]:
+        raise plan.PlanError("Use --check alone to see the available recovery choices.")
+    changes: list[str] = []
+    refusals: list[str] = []
+    try:
+        if uncertain is not None:
+            _, changes = resume_versions(
+                run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
+            )
+        elif hidden and p.format != "delphi":
+            _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
+        else:
+            _, changes = resume_versions(run, preflight or api.preflight)
+    except FreshPlanRequiredError as exc:
+        refusals.append(str(exc))
+    except plan.PlanError as exc:
+        refusals.append(_PRIVATE_REFUSAL if hidden else str(exc))
+    request = ledger.pending_request
+    if request and request.get("blocked"):
+        refusals.append(records.WRITER_DAMAGED)
+    awaiting_reply = request is not None and request["expires"] > time.time()
+    return dict(
+        **work,
+        awaiting_reply=awaiting_reply,
+        changes=changes,
+        refusals=refusals,
+        resume_command=None
+        if work["uncertain"] or refusals or awaiting_reply
+        else f"comitia resume {run.id}",
+    )
+
+
+def resume(
+    run: store.RunFolder,
+    approve: Approve,
+    *,
+    role: str | None = None,
+    request_id: str | None = None,
+    reply: str | None = None,
+    uncertain: str | None = None,
+    preflight: plan.Preflight | None = None,
+    show_changes: Callable[[list[str]], None] | None = None,
+    show_work: Callable[[dict[str, Any]], None] | None = None,
+    hide_roles: bool = False,
+) -> None:
+    with records.lease(run):
+        p, inputs = records.verify(run)
+        ledger = records.Ledger(run, require_existing=True)
+        pending = ledger.data["pending"]
+        if ledger.obsolete_writer(p) and reply is not None:
+            raise plan.PlanError("No synthesis is needed. Resume without a reply.")
+        if reply is not None and (not isinstance(reply, str) or not store.exportable(reply)):
+            raise plan.PlanError("A human reply must be UTF-8 text.")
+        if reply is not None and (
+            not pending
+            or role != pending["role"]
+            or request_id != pending["id"]
+            or pending["expires"] <= time.time()
+            or "reply" in pending
+        ):
+            raise plan.PlanError("Stale or mismatched human reply")
+        state = control.current_status(run.read_state())
+        if state not in {
+            "interrupted",
+            "waiting",
+            "stopped",
+            "failed",
+        }:
+            raise plan.PlanError("Run cannot resume")
+        lost = ledger.uncertain(p)
+        if lost:
+            assert p.spec
+            if uncertain not in ("retry", "skip"):
+                raise plan.PlanError(
+                    "Uncertain agent calls. Check status and choose retry or skip."
+                )
+            if uncertain == "retry" and all(
+                ledger.data["calls"][key]["attempts"] >= p.spec.attempts for key in lost
+            ):
+                raise plan.PlanError("No attempts left. Use --uncertain skip.")
+        elif uncertain is not None:
+            raise plan.PlanError("No uncertain agent calls")
+        required = effective_approval(
+            load_settings(run.root).approval, records.saved_approval(run, p)
+        )
+        private = pending is not None or state == "waiting" or p.format == "delphi"
+        hidden = private or hide_roles
+        versions, changes = resume_versions(
+            run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
+        )
+        if show_changes is not None:
+            show_changes(changes)
+        elif changes:
+            raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
+        if show_work is not None:
+            show_work(
+                _resume_work(
+                    run,
+                    p,
+                    ledger,
+                    prior_evidence=inputs.prior_evidence,
+                    hidden=hidden,
+                    uncertain=uncertain,
+                )
+            )
+        via = approve(required)
+        if not via:
+            raise plan.PlanError("Approval required")
+        if reply is not None and pending["expires"] <= time.time():
+            raise plan.PlanError("Stale or mismatched human reply")
+        for key in lost:
+            ledger.data["calls"][key].update(
+                state="failed",
+                failure_code="uncertain",
+                finished=store.now(),
+                skip=uncertain == "skip",
+                resolved_via=via,
+            )
+        if reply is not None:
+            pending["reply"] = reply
+        if lost or reply is not None:
+            ledger.save()
+        run.update_state(
+            status="starting",
+            reason=None,
+            ended=None,
+            pid=None,
+            approved_via=via,
+            approval=required,
+            resumed_at=store.now(),
+            resuming=True,
+            approved_versions=versions,
+        )
+
+
+def _start_worker(run: store.RunFolder) -> None:
+    try:
+        if not run.read_state().get("approved_via"):
+            raise plan.PlanError("Approval required")
+        revalidate(run)
+    except Exception as exc:
+        if (
+            run.read_state().get("status") == "starting"
+            and store.read_json(run.plan).get("version") == 2
+        ):
+            run.update_state(status="failed", reason=str(exc), pid=None, stop_token=None)
+        raise
+
+
+def execute(run: store.RunFolder, **kwargs: Any) -> dict[str, Any]:
+    return runner.execute(run, before_start=_start_worker, **kwargs)

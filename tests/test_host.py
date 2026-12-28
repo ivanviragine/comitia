@@ -13,6 +13,7 @@ from crossby.api import AgentProcess, AIToolID
 from typer.testing import CliRunner
 
 from comitia import cli, host
+from comitia import commands as cmd
 
 runner = CliRunner()
 
@@ -32,7 +33,7 @@ def _decide(command: str) -> str | None:
         "comitia run review --material PRD.md --plan 0123456789ab",
         "cd ~/proj && comitia run review --plan 0123456789ab",
         "comitia resume 7",
-        "comitia import-journal .crossby/c/events.jsonl -m PRD.md --plan 0123456789ab",
+        "comitia resume 3 --role reader --reply ready",
         # Code that imports comitia's modules starts nothing.
         'python -c "from comitia import engine; print(engine.DISCUSSION_FILE)"',
         "python3 - <<'PY'\nfrom comitia import plan\nPY",
@@ -44,7 +45,7 @@ def _decide(command: str) -> str | None:
         "comitia note F2 --text 'moved the gate'",
         "git status",
         "ls ~/comitia-test && npm run build",
-        "cd ~/projects/comitia; uv run pytest",
+        "cd ~/Documents/workspace/comitia; uv run pytest",
         'git commit -m "docs: how comitia run asks the user"',
         "gh pr create --title x --body 'a wrapped comitia run is refused'",
         "cat > notes.md <<'EOF'\ncomitia's report is in.\nEOF",
@@ -97,7 +98,7 @@ def test_the_hook_lets_the_plain_command_and_everything_else_through(command: st
         "COMITIA_HOME=/tmp/x comitia dismiss F3 --note 'their call'",
         'COMITIA_HOME="$(mktemp -d)" comitia run review --plan 0123456789ab',
         "cd proj && A=1 B=2 comitia run review --plan 0123456789ab",
-        "uv run comitia import-journal j.jsonl -m PRD.md --plan 0123456789ab",
+        "uv run comitia resume 3 --role reader --reply ready",
         'bash -lc "cd proj && comitia dismiss F3 --note x"',
         "uv run comitia run review --plan 0123456789ab",
         "uvx comitia post",
@@ -198,8 +199,8 @@ def test_comitia_hook_answers_claude_code(project: Project) -> None:
     wrapped = json.dumps({"tool_input": {"command": "env comitia run review"}})
     plain = json.dumps({"tool_input": {"command": "comitia run review"}})
 
-    refused = runner.invoke(cli.app, ["hook"], input=wrapped)
-    allowed = runner.invoke(cli.app, ["hook"], input=plain)
+    refused = runner.invoke(cmd.app, ["hook"], input=wrapped)
+    allowed = runner.invoke(cmd.app, ["hook"], input=plain)
 
     assert refused.exit_code == 0 and allowed.exit_code == 0
     output = json.loads(refused.output)["hookSpecificOutput"]
@@ -418,12 +419,13 @@ def test_inside_codexs_sandbox_comitia_says_to_run_outside_it(project: Project) 
 def test_an_invalid_participant_is_named_once(project: Project) -> None:
     project.write(
         "recipes/bad.yml",
-        "participants:\n  - {id: c, tool: claude, effort: turbo}\nproviders: [anthropic]\n",
+        "participants:\n  c: {tool: claude, effort: turbo}\n"
+        "exchange: {type: independent}\noutputs: {x: {source: participants, type: responses}}\n",
     )
 
-    result = runner.invoke(cli.app, ["check", "bad", "--material", "PRD.md"])
+    result = runner.invoke(cmd.app, ["check", "bad", "--material", "PRD.md"])
 
-    assert "participants.0.effort" in result.output
+    assert "participants.c.effort" in result.output
     assert "at least 1 item" not in result.output
 
 

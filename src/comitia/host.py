@@ -42,21 +42,24 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import TYPE_CHECKING, Any
 
 from crossby.ai_tools import AbstractAITool
 from crossby.api import (
     AgentProcess,
     AIToolID,
     agent_ancestors,
-    nearest_agent,
     parent_program,
     tool_display_name,
 )
+from crossby.api import nearest_agent as _nearest_agent
 from crossby.api import under_agent as under_agent
 
-from comitia import store
+from comitia import __version__, store
+
+if TYPE_CHECKING:
+    import psutil
 
 SKILL_NAME = "discuss"
 _SHARED_SKILL_DIR = Path(".agents/skills")
@@ -64,7 +67,7 @@ _CLAUDE_SKILL_DIR = Path(".claude/skills")
 # Commands only the user may approve.
 # Each a whole word after `comitia`, never one that follows a module name in code
 # (`from comitia import ...`): the hook reads those as starts.
-ASKED = ("run", "dismiss", "post", "resume", "import-journal", "converse", "panel")
+ASKED = ("run", "dismiss", "post", "resume")
 # Commands that start no session and change nothing of the user's.
 ALLOWED = ("check", "status", "report", "runs", "note")
 SANDBOX_EXCLUDED = "comitia"
@@ -72,7 +75,12 @@ COMMAND = "comitia"
 # The hook `setup` installs; Claude Code runs it before every shell command.
 HOOK = "comitia hook"
 # How comitia becomes a plain command on PATH, which Claude Code's rule needs.
-INSTALL = "uv tool install comitia"
+INSTALL = f"uv tool install comitia=={__version__}"
+INSTALL_HELP = (
+    f"For a published build run {INSTALL}. For a checkout run uv tool install . from its root. "
+    "For an unpublished Git build run uv tool install git+https://github.com/ivanviragine/"
+    "comitia.git@COMMIT with COMMIT replaced by the reviewed commit SHA."
+)
 # Programs that start comitia for someone; a rule for `comitia run` does not see past them.
 _LAUNCHERS = frozenset({"uv", "uvx", "pipx", "poetry", "pdm", "hatch", "rye", "conda", "mamba"})
 # What Codex puts in the environment of a command it runs: its conversation's ID, and,
@@ -136,8 +144,8 @@ CODEX_SANDBOXED = (
     "anywhere else to get around the sandbox."
 )
 HOOK_REASON = (
-    "comitia refuses a wrapped `comitia run`, `dismiss`, `post`, `resume`, "
-    "`import-journal`, `converse` or `panel` (through `env`, `sh -c`, `uv run`, "
+    "comitia refuses a wrapped `comitia run`, `dismiss`, `post` or `resume` "
+    "(through `env`, `sh -c`, `uv run`, "
     "`python -m`, a path, or a variable set in front of it): the host asks the user only "
     "about the plain command. Run it on its own, exactly as `comitia check` printed it, "
     "starting with `comitia`."
@@ -286,6 +294,194 @@ def _codex_marked(env: Mapping[str, str]) -> bool:
     return bool(env.get(_CODEX_THREAD) or env.get(_CODEX_SANDBOX))
 
 
+def _windows_lineage() -> Iterator[tuple[psutil.Process, str]]:
+    """Walk live parents, checking for PID reuse and stopping on lost access."""
+    import psutil
+
+    try:
+        process = psutil.Process()
+        for _ in range(64):
+            parent = process.parent()
+            if parent is None:
+                break
+            yield parent, parent.exe()
+            process = parent
+    except (psutil.Error, OSError):
+        return
+
+
+def _windows_parents() -> Iterator[tuple[int, str]]:
+    for process, executable in _windows_lineage():
+        yield process.pid, executable
+
+
+def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
+    """Recognize installed CLIs, never a desktop app or a bare agent/node process."""
+    if not executable.is_absolute():
+        return None
+    executable = executable.resolve()
+    name = executable.name.casefold()
+    # A checkout can put a same-named tool in a local bin directory. Even
+    # when it is on PATH, it cannot vouch for approval of its own project.
+    project = store.project_root()
+    if executable.is_relative_to(project) or not executable.is_file():
+        return None
+    grok = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok").resolve()
+    if executable.is_relative_to(grok):
+        if executable.parent == grok / "bin" and name in {
+            "agent.exe",
+            "agent-host.exe",
+            "grok.exe",
+            "cursor-agent.exe",
+        }:
+            return AIToolID.GROK
+        return None
+    launchers = {
+        "agy.exe": AIToolID.ANTIGRAVITY_CLI,
+        "cursor-agent.exe": AIToolID.CURSOR,
+        "grok.exe": AIToolID.GROK,
+    }
+    if name in launchers:
+        for entry in os.get_exec_path():
+            folder = Path(entry.strip('"'))
+            candidate = folder / name
+            if candidate.is_file():
+                if folder.is_absolute() and candidate.resolve() == executable:
+                    return launchers[name]
+                # A separate Cursor launcher can start a versioned binary.
+                # Never search subsequent PATH entries for a match.
+                break
+    # Cursor also ships a versioned launcher or runs its entry point via Node.
+    if name in {"node.exe", "bun.exe"}:
+        if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
+            return None
+        script = Path(argv[1])
+        if not script.is_absolute() or ".." in script.parts:
+            return None
+        executable = script.resolve()
+        if executable.is_relative_to(project) or not executable.is_file():
+            return None
+    elif name not in {"agent.exe", "agent-host.exe", "cursor-agent.exe"}:
+        return None
+    for root in (Path.home() / ".local/share", Path(os.getenv("LOCALAPPDATA", ""))):
+        if not root.is_absolute():
+            continue
+        install = root / "cursor-agent"
+        if executable.parent in {install, install / "bin"} or (
+            executable.parent.parent == install / "versions"
+        ):
+            return AIToolID.CURSOR
+    return None
+
+
+def nearest_agent() -> AgentProcess | None:
+    """Use Crossby on POSIX. Its process readers cannot inspect native Windows."""
+    if sys.platform != "win32":
+        return _nearest_agent()
+    import psutil
+
+    for process, executable in _windows_lineage():
+        path = Path(executable)
+        name = path.name.casefold()
+        if name in {"explorer.exe", "windowsterminal.exe", "claude.exe", "codex.exe"}:
+            break
+        if name not in {
+            "agy.exe",
+            "cursor-agent.exe",
+            "agent.exe",
+            "agent-host.exe",
+            "node.exe",
+            "bun.exe",
+            "grok.exe",
+        }:
+            continue
+        try:
+            argv = tuple(process.cmdline())
+            tool = _windows_tool(path, argv)
+            if tool and argv and process.is_running():
+                return AgentProcess(process.pid, tool, argv, Path(process.cwd()))
+            # A task runner can sit between a shell and the CLI under host
+            # approval. Never skip a rejected installation of an inner CLI.
+            if name in {"node.exe", "bun.exe"} and len(argv) >= 2:
+                if path.resolve().is_relative_to(store.project_root()) or any(
+                    part.casefold() in {"cursor-agent", ".grok"}
+                    for argument in argv[1:]
+                    for part in PureWindowsPath(argument).parts
+                ):
+                    break
+                continue
+        except (psutil.Error, OSError, RuntimeError):
+            return None
+        # Never attribute an unidentified inner launcher to a host further up.
+        break
+    return None
+
+
+def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
+    """Check Windows' own installation and package records, independent of the shell's PATH."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    buffer = ctypes.create_unicode_buffer(512)
+    if path.name.casefold() == "explorer.exe":
+        size = kernel.GetSystemWindowsDirectoryW(buffer, len(buffer))
+        return 0 < size < len(buffer) and path == PureWindowsPath(buffer.value) / "explorer.exe"
+    # A packaged Windows Terminal can be on any volume. Check the package
+    # family on the live process instead of guessing its installation path.
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        length = wintypes.DWORD(len(buffer))
+        status = kernel.GetPackageFamilyName(wintypes.HANDLE(handle), ctypes.byref(length), buffer)
+        return status == 0 and buffer.value in {
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+            "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe",
+        }
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def interactive_terminal() -> bool:
+    """Use the same terminal test for the approval forecast and the prompt."""
+    return (
+        sys.stdin is not None
+        and sys.stdin.isatty()
+        and any(stream is not None and stream.isatty() for stream in (sys.stderr, sys.stdout))
+        and personal_terminal()
+    )
+
+
+def personal_terminal() -> bool:
+    """Whether a TTY can ask the user. This never grants host approval."""
+    if sys.platform != "win32":
+        return not under_agent()
+    # Crossby's POSIX readers cannot distinguish a Windows console from an
+    # unreadable tree. Require a shell attached to a known desktop launcher.
+    if (
+        os.environ.get("CLAUDECODE") == "1"
+        or os.environ.get("AI_AGENT")
+        or _codex_marked(os.environ)
+        or nearest_agent() is not None
+    ):
+        return False
+    shell = False
+    for pid, executable in _windows_parents():
+        path = PureWindowsPath(executable)
+        name = path.name.casefold()
+        if name in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
+            shell = True
+        elif name in {"explorer.exe", "windowsterminal.exe"}:
+            return shell and _windows_desktop(pid, path)
+        elif shell or name not in {"python.exe", "py.exe", "uv.exe", "uvx.exe", "comitia.exe"}:
+            return False
+    return False
+
+
 def _parents_unreadable() -> bool:
     """Whether not even this process's parent can be read, so no agent above it shows.
 
@@ -402,22 +598,49 @@ def project_asks(
 # -- how this process was started ----------------------------------------------------------
 
 
-def _invocation() -> tuple[str, str | None]:
-    """How this process was started: its ``argv[0]``, and the program that started it."""
-    return sys.argv[0], parent_program()
+def _program_name(value: str) -> str:
+    if sys.platform == "win32":
+        return PureWindowsPath(value).name.casefold().removesuffix(".exe")
+    return Path(value).name
 
 
-def started_as_command() -> bool:
+def _invocation(agent_pid: int | None = None) -> tuple[str, str | None]:
+    """Identify the program outside the Windows console entry point and venv shim."""
+    if sys.platform != "win32":
+        return sys.argv[0], parent_program()
+    parents = iter(_windows_parents())
+    parent = next(parents, None)
+    if parent and _program_name(parent[1]) == "python":
+        parent = next(parents, None)
+        if not parent or _program_name(parent[1]) != COMMAND:
+            return sys.argv[0], None
+    if parent and _program_name(parent[1]) == COMMAND:
+        parent = next(parents, None)
+    if agent_pid is not None and parent and parent[0] != agent_pid:
+        # Strict hooks see a direct command in the host's shell, not a task
+        # that later starts its own shell or calls Comitia itself.
+        if _program_name(parent[1]) not in {"cmd", "pwsh", "powershell", "sh", "bash"}:
+            return sys.argv[0], None
+        caller = next(parents, None)
+        if caller is None or caller[0] != agent_pid:
+            return sys.argv[0], None
+    return sys.argv[0], parent[1] if parent else None
+
+
+def started_as_command(agent: AgentProcess | None = None) -> bool:
     """Whether this process is the plain ``comitia`` command, as a host's rule matches it.
 
     Not ``python -m comitia`` (whose ``argv[0]`` is the module), and not started
     by a launcher such as ``uv run``. When the program that started it cannot be
     named, the answer is no.
     """
-    argv0, parent = _invocation()
-    if Path(argv0).name != COMMAND or parent is None:
+    if sys.platform == "win32" and agent is not None:
+        argv0, parent = _invocation(agent.pid)
+    else:
+        argv0, parent = _invocation()
+    if _program_name(argv0) != COMMAND or parent is None:
         return False
-    launcher = Path(parent).name.lower()
+    launcher = _program_name(parent).lower()
     return launcher not in _LAUNCHERS and not launcher.startswith("python")
 
 
@@ -432,20 +655,24 @@ def path_warning() -> str | None:
         return None
     return (
         "`comitia` is not on PATH, so an agent cannot run it as the plain command Claude "
-        "Code's rule asks you about, and a run it starts is refused. Install it as a "
-        f"command: `{INSTALL}`."
+        f"Code's rule asks you about, and a run it starts is refused. {INSTALL_HELP}"
     )
 
 
 # -- whether the host asked ----------------------------------------------------------------
 
 
-def agent_name() -> str:
-    """The name of the nearest coding agent above this process; \"an agent\" when none shows."""
+def agent_name() -> str | None:
+    """Require a known process or an explicit Crossby host marker for approval."""
     nearest = nearest_agent()
-    if nearest is None:
-        return "an agent"
-    return tool_display_name(nearest.tool)
+    if nearest is not None:
+        return tool_display_name(nearest.tool)
+    # A generic AI_AGENT flag alone identifies no permission flow.
+    if host_name():
+        return "Claude Code"
+    if _codex_marked(os.environ):
+        return "Codex"
+    return None
 
 
 def approved_via() -> str:
@@ -552,12 +779,16 @@ def refusal(
 
 
 def check_warning(
-    root: Path, env: Mapping[str, str] | None = None, *, command: str = "run"
+    root: Path, env: Mapping[str, str] | None = None, *, command: str = "run", as_json: bool = False
 ) -> str | None:
     """Said by ``check`` under an agent host when the command it prints would be refused.
 
     Also where comitia may run under one it cannot see, such as inside Codex's sandbox.
     """
+    if sys.platform == "win32" and env is None and interactive_terminal():
+        if as_json and (sys.stderr is None or not sys.stderr.isatty()):
+            return "For interactive --json approval, keep stderr on the terminal."
+        return None
     environment = os.environ if env is None else env
     if (
         host_name(environment) != "Claude Code"
@@ -1030,8 +1261,7 @@ def setup_codex(
         rules.parent.mkdir(parents=True, exist_ok=True)
         rules.write_text(text, encoding="utf-8")
         changes.append(
-            f"Codex now asks before every `comitia run`, `dismiss`, `post`, "
-            f"`resume` and `import-journal` ({rules})"
+            f"Codex now asks before `comitia run`, `dismiss`, `post` and `resume` ({rules})"
         )
     path = codex_home / "hooks.json"
     settings = _read(path)
@@ -1098,11 +1328,16 @@ def _is_dialect_hook(entry: Any, dialect: str) -> bool:
     if not isinstance(command, str):
         return False
     words = command.split()
-    if len(words) != 3 or Path(words[0]).name != COMMAND or words[1:] != ["hook", dialect]:
+    if sys.platform == "win32" and command.startswith('"'):
+        match = re.fullmatch(r'"([^"]+)"\s+hook\s+(\w+)', command)
+        if not match or not Path(match[1]).is_absolute():
+            return False
+        words = [match[1], "hook", match[2]]
+    if len(words) != 3 or _program_name(words[0]) != COMMAND or words[1:] != ["hook", dialect]:
         return False
     # By its path, the program must be there: a hook that cannot start asks nothing.
     program = Path(words[0]).expanduser()
-    return "/" not in words[0] or (program.is_file() and os.access(program, os.X_OK))
+    return program.name == words[0] or (program.is_file() and os.access(program, os.X_OK))
 
 
 def _matches_tool(matcher: Any, tool: str) -> bool:
@@ -1226,7 +1461,7 @@ def _antigravity_refusal(agent: AgentProcess, command: str, *, home: Path | None
                 f"asks you before `comitia {command}`. Fix or rename it, or run the command "
                 "in a terminal."
             )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Antigravity")
     return None
 
@@ -1261,8 +1496,8 @@ def setup_antigravity(root: Path, *, strict: bool, home: Path | None = None) -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
     changes.append(
-        "Antigravity now always asks you before every `comitia run`, `dismiss`, `post`, "
-        f"`resume` and `import-journal`, and stops a wrapped one ({path})"
+        "Antigravity now always asks you before `comitia run`, `dismiss`, `post` and `resume` "
+        f"and stops wrapped commands ({path})"
     )
     return changes
 
@@ -1363,7 +1598,7 @@ def _cursor_refusal(agent: AgentProcess, command: str, *, home: Path | None) -> 
             f"comitia's hook is not among Cursor's hooks ({hook_files[0]}), so nothing makes "
             f"Cursor ask before `comitia {command}`. Run `comitia setup`."
         )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Cursor")
     return None
 
@@ -1396,8 +1631,8 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     changes.append(
-        "Cursor now asks before every `comitia run`, `dismiss`, `post`, `resume` and "
-        f"`import-journal`, and stops a wrapped one ({path})"
+        "Cursor now asks before `comitia run`, `dismiss`, `post` and `resume` "
+        f"and stops wrapped commands ({path})"
     )
     return changes
 
@@ -1808,6 +2043,8 @@ def _ansi_c(text: str) -> str:
 
 def _unquoted(text: str) -> str:
     """The text without quote marks and backslashes, which a shell drops from a word."""
+    if sys.platform == "win32":
+        text = text.casefold()
     return re.sub(r"[\\'\"]", "", _ansi_c(text))
 
 
@@ -1838,6 +2075,17 @@ def asked_start(command: str) -> str | None:
     """How a shell command starts a comitia command only the user may approve: ``plain``,
     as the host's rule matches it; ``wrapped``, in any other form; ``None`` when it does
     not start one."""
+    if sys.platform == "win32":
+        # Check both native paths and shell escapes (Git Bash). A wrapped
+        # start in either interpretation must never pass as a plain one.
+        command = command.casefold()
+        if "\\" in command:
+            starts = {_asked_start(command), _asked_start(command.replace("\\", "/"))}
+            return "wrapped" if "wrapped" in starts else "plain" if "plain" in starts else None
+    return _asked_start(command)
+
+
+def _asked_start(command: str) -> str | None:
     # A shell drops quotes and backslashes from a name: com'itia' is comitia.
     if COMMAND not in _unquoted(command):
         return None
@@ -2022,7 +2270,7 @@ def setup_claude(root: Path, *, strict: bool) -> list[str]:
     Returns what changed. Existing settings are kept; rules are only added. Unless
     ``strict``, no ``ask`` rules and no hook: Claude Code's own permission settings decide.
     The rules that let the read-only commands run unasked, and running comitia outside
-    the sandbox, are added under every preset: neither approves anything.
+    the sandbox, are added under every policy: neither approves anything.
     """
     changes = _install_skill(root, _CLAUDE_SKILL_DIR)
 

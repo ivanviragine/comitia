@@ -1,0 +1,8 @@
+participants:
+  delivery: {tool: codex}
+  reliability: {tool: claude}
+lead: {human: true, authority: decide}
+exchange: {type: panel, visibility: shared, max_rounds: 3}
+outputs:
+  decision: {type: decision, source: lead, primary: true}
+  record: {type: transcript, source: exchange}

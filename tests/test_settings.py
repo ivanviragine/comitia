@@ -24,9 +24,11 @@ def test_no_file_means_host(tmp_path: Path) -> None:
 def test_the_file_sets_the_preset(tmp_path: Path) -> None:
     _write(tmp_path, "approval: none\n")
     assert load_settings(tmp_path).approval == "none"
-    _write(tmp_path, "approval: strict\npanels: {pricing: {lead: claude}}\n")
-    settings = load_settings(tmp_path)
-    assert settings.approval == "strict" and settings.panels == {"pricing": {"lead": "claude"}}
+    _write(tmp_path, "approval: strict\n")
+    assert load_settings(tmp_path).approval == "strict"
+    _write(tmp_path, "panels: {}")
+    with pytest.raises(SettingsError):
+        load_settings(tmp_path)
 
 
 @pytest.mark.parametrize(

@@ -12,37 +12,47 @@ them. Under ``host`` and ``none`` the host's own permission flow already let
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from dataclasses import replace
+from difflib import unified_diff
 from pathlib import Path
 from typing import Any
 
 import yaml
 from crossby import api
 from crossby.api import RestrictionChannel
+from pydantic import ValidationError
 
 from comitia import (
     __version__,
     catalog,
+    contract,
     control,
     diffs,
-    engine,
     host,
+    inspection,
+    locking,
     posting,
     recipe,
-    report,
+    records,
+    runner,
+    service,
     store,
+    usage,
 )
 from comitia import findings as fd
 from comitia import plan as planning
-from comitia.discussion.journal import EventType
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
+from comitia.web import drafts
+from comitia.web.exchange import discussion_preset, live_turns
 
 APPROVED_VIA = "the comitia page"
 MAX_LISTED = 400
 MAX_PREVIEW = 200_000
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__", "dist", "build", "target"})
 _NOT_APPROVING = (
-    "This page cannot approve anything: it was not started from a terminal, so it cannot "
-    "tell that the request comes from you. Run `comitia ui` in your own terminal."
+    "This page cannot approve this action because it was not started from a terminal. "
+    "Run `comitia ui` in your own terminal."
 )
 
 
@@ -52,16 +62,6 @@ class ApiError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
-
-
-def _clean(value: Any) -> Any:
-    """A form's data without the blanks a form leaves behind."""
-    if isinstance(value, dict):
-        cleaned = {key: _clean(item) for key, item in value.items()}
-        return {key: item for key, item in cleaned.items() if item not in (None, "", [], {})}
-    if isinstance(value, list):
-        return [_clean(item) for item in value]
-    return value.strip() if isinstance(value, str) else value
 
 
 class Service:
@@ -88,30 +88,41 @@ class Service:
 
     # -- the project ---------------------------------------------------------------
 
-    def project(self) -> dict[str, Any]:
+    def project(self, *, include_tools: bool = True) -> dict[str, Any]:
         skill = self.root / ".claude" / "skills" / host.SKILL_NAME / "SKILL.md"
+        try:
+            installed = skill.is_file() and skill.read_bytes() == host.skill_text().encode()
+        except OSError:
+            installed = False
         asks = host.project_asks(self.root, "run", env=self._env, home=self._home)
+        approval = self._project_approval()
         return {
             "version": __version__,
             "root": str(self.root),
             "name": self.root.name,
             "store": str(store.project_store(self.root)),
-            "can_approve": self.can_approve,
-            "tools": catalog.tools(self.root, env=self._env, home=self._home),
+            "can_approve": self._can_approve(approval),
+            "from_terminal": self.from_terminal,
+            "approval": approval,
+            "tools": catalog.tools(self.root, env=self._env, home=self._home)
+            if include_tools
+            else [],
             "personas": catalog.personas(self.root),
             "skills": catalog.skills(self.root),
             "mcp": catalog.mcp(self.root),
             "companies": {company: api.company_name(company) for company in api.COMPANIES},
             # Read-only is required of everyone; these are the ones a recipe may add.
+            "always_blocked": sorted(channel.value for channel in planning.READ_ONLY),
             "channels": sorted(
                 channel.value for channel in RestrictionChannel if channel not in planning.READ_ONLY
             ),
             "host": {
                 "name": "Claude Code",
-                "skill_installed": skill.is_file(),
+                "skill_installed": installed,
                 "asks_before_runs": asks,
                 "on_path": host.on_path(),
                 "install": host.INSTALL,
+                "install_help": host.INSTALL_HELP,
             },
         }
 
@@ -129,86 +140,134 @@ class Service:
     def _describe(self, name: str, source: str, text: str) -> dict[str, Any]:
         entry: dict[str, Any] = {"name": name, "source": source, "error": None, "participants": []}
         try:
-            parsed = recipe.parse(text, name=name)
-        except recipe.RecipeError as exc:
+            spec = contract.parse(text)
+        except (ValueError, yaml.YAMLError) as exc:
             entry["error"] = str(exc)
             return entry
         entry["participants"] = [
-            {
-                "id": item.id,
-                "tool": item.tool.value,
-                "model": item.model,
-                "effort": item.effort.value if item.effort else None,
-            }
-            for item in parsed.participants
+            dict(id=k, tool=r.tool.value if r.tool else "human", model=r.model, effort=r.effort)
+            for k, r in spec.roles.items()
         ]
-        entry["isolated"] = parsed.isolated
+        entry["outputs"] = list(spec.outputs)
+        entry["discussion"] = discussion_preset(spec)
+        entry["chair"] = bool(
+            spec.exchange.type == "panel" and spec.lead_id and spec.roles[spec.lead_id].human
+        )
         return entry
 
+    def _catalog(self) -> tuple[dict[str, Path], str | None]:
+        try:
+            return drafts.project_files(self.root), None
+        except drafts.LinkedDirectoryError as exc:
+            # Do not follow a symlink or junction, even to discover overrides.
+            return {}, str(exc)
+        except (OSError, recipe.RecipeError) as exc:
+            raise ApiError(400, str(exc)) from None
+
     def recipes(self) -> dict[str, Any]:
-        own = recipe.own(self.root)
-        rows = [
-            self._describe(name, "project", path.read_text(encoding="utf-8"))
-            for name, path in own.items()
-        ]
+        own, warning = self._catalog()
+        rows = []
+        for name, path in own.items():
+            try:
+                rows.append(self._describe(name, "project", drafts.read(path)))
+            except (OSError, recipe.RecipeError, UnicodeError) as exc:
+                rows.append(
+                    {"name": name, "source": "project", "participants": [], "error": str(exc)}
+                )
         rows += [
-            self._describe(name, "starter", text)
-            for name, text in recipe.starters().items()
+            self._describe(name, "builtin", text)
+            for name, text in recipe.builtins().items()
             if name not in own
         ]
-        return {"recipes": rows}
+        return {"recipes": rows, "warning": warning}
 
-    def _recipe_text(self, name: str) -> tuple[str, str]:
-        path = recipe.own(self.root).get(name)
-        if path is not None:
-            return "project", path.read_text(encoding="utf-8")
-        shipped = recipe.starters()
+    def _recipe_text(self, name: str) -> tuple[str, str, str | None]:
+        own, warning = self._catalog()
+        try:
+            path = own.get(name)
+            if path is not None:
+                return "project", drafts.read(path), path.name
+        except (OSError, recipe.RecipeError, UnicodeError) as exc:
+            raise ApiError(400, str(exc)) from None
+        shipped = recipe.builtins()
         if name in shipped:
-            return "starter", shipped[name]
+            return "builtin", shipped[name], None
+        if warning:
+            raise ApiError(400, warning)
         raise ApiError(404, f"No recipe `{name}`.")
 
     def recipe(self, name: str) -> dict[str, Any]:
-        source, text = self._recipe_text(name)
-        return {"name": name, "source": source, **self.validate({"text": text})}
+        source, text, filename = self._recipe_text(name)
+        return {
+            "name": name,
+            "source": source,
+            "revision": drafts.revision(text, filename),
+            **self.validate({"text": text}),
+        }
 
     def validate(self, payload: dict[str, Any]) -> dict[str, Any]:
         """A recipe from its YAML (``text``) or from the form (``recipe``), both ways round."""
-        if isinstance(payload.get("recipe"), dict):
-            text = yaml.safe_dump(_clean(payload["recipe"]), sort_keys=False, allow_unicode=True)
-            from_form = True
-        else:
-            text = str(payload.get("text", ""))
-            from_form = False
+        given = payload.get("recipe")
+        text = str(payload.get("text", ""))
+        location: tuple[str | int, ...] = ()
         try:
-            parsed = recipe.parse(text, name="the recipe")
-        except recipe.RecipeError as exc:
-            return {"text": None if from_form else text, "recipe": None, "error": str(exc)}
-        data = parsed.model_dump(mode="json")
-        data["limits"]["turn_timeout"] = recipe.duration(parsed.limits.turn_timeout)
-        data["require_blocked"] = sorted(data["require_blocked"])
+            spec = (
+                contract.Recipe.model_validate(given) if given is not None else contract.parse(text)
+            )
+            rendered = contract.render(spec) if given is not None else text
+            parsed = spec.model_dump(mode="json", exclude_defaults=True)
+            error = None
+        except (ValueError, yaml.YAMLError) as exc:
+            parsed = None
+            if isinstance(exc, ValidationError) and exc.error_count():
+                location = exc.errors()[0]["loc"]
+            error = str(exc)
+            rendered = yaml.safe_dump(given, sort_keys=False) if given is not None else text
+        original = payload.get("original")
+        diff = ""
+        if isinstance(original, str):
+            diff = "".join(
+                unified_diff(
+                    original.splitlines(True),
+                    rendered.splitlines(True),
+                    fromfile="Draft",
+                    tofile="Normalized",
+                )
+            )
         return {
-            "text": recipe.render(parsed) if from_form else text,
-            "recipe": data,
-            "error": None,
+            "text": rendered,
+            "diff": diff,
+            "recipe": parsed,
+            "error": error,
+            "location": location,
+            "flow": drafts.flow(spec) if parsed is not None else [],
         }
+
+    def _edit_recipe(self, name: str, payload: dict[str, Any], text: str | None) -> Path:
+        try:
+            return drafts.edit(self.root, name, payload, text)
+        except drafts.Conflict as exc:
+            raise ApiError(409, str(exc)) from None
+        except (recipe.RecipeError, UnicodeError) as exc:
+            raise ApiError(400, str(exc)) from None
+        except OSError:
+            raise ApiError(
+                500, "Could not update the project recipe. Check file permissions."
+            ) from None
 
     def save_recipe(self, name: str, payload: dict[str, Any]) -> dict[str, Any]:
         checked = self.validate(payload)
         if checked["error"] or checked["text"] is None:
             raise ApiError(400, checked["error"] or "The recipe is empty.")
-        if payload.get("new") and name in recipe.own(self.root):
-            raise ApiError(409, f"A recipe named `{name}` already exists.")
-        try:
-            path = recipe.save(self.root, name, checked["text"])
-        except recipe.RecipeError as exc:
-            raise ApiError(400, str(exc)) from None
-        return {"name": name, "path": str(path)}
+        path = self._edit_recipe(name, payload, checked["text"])
+        return {
+            "name": name,
+            "path": str(path),
+            "revision": drafts.revision(checked["text"], path.name),
+        }
 
-    def delete_recipe(self, name: str) -> dict[str, Any]:
-        try:
-            recipe.delete(self.root, name)
-        except recipe.RecipeError as exc:
-            raise ApiError(404, str(exc)) from None
+    def delete_recipe(self, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._edit_recipe(name, payload, None)
         return {"deleted": name}
 
     # -- the project's files, to choose material from -------------------------------------
@@ -263,14 +322,24 @@ class Service:
             if number not in (None, ""):
                 if not str(number).strip().isdigit():
                     raise ApiError(400, "A pull request is given by its number.")
-                paths.append(diffs.from_pull_request(self.root, int(number)))
-                warning = diffs.pull_request_head(self.root, int(number))
+                repo = None
+                if payload.get("pr_run") is not None:
+                    # Recover the repository from a verified run, never from a
+                    # repository string supplied by a browser.
+                    previous = self._run(str(payload["pr_run"]))
+                    self._require_no_pending(previous)
+                    earlier, _ = records.verify(previous)
+                    self._require_no_pending(previous)
+                    if not earlier.destination or earlier.destination["pr"] != int(number):
+                        raise ApiError(400, "This PR does not match the selected run.")
+                    repo = earlier.destination["repo"]
+                paths.append(diffs.from_pull_request(self.root, int(number), repo))
+                warning = diffs.pull_request_head(self.root, int(number), repo)
                 if warning:
                     warnings.append(warning)
-        except diffs.DiffError as exc:
+        except (diffs.DiffError, planning.PlanError, store.StoreError) as exc:
             raise ApiError(400, str(exc)) from None
-        if not paths:
-            raise ApiError(400, "Choose what to review: files, a pull request or a Git range.")
+
         return paths, warnings
 
     def _build(
@@ -282,21 +351,58 @@ class Service:
         if paths is None:
             paths, _warnings = self._material(payload)
         goal = str(payload.get("goal") or "").strip() or None
-        prior = str(payload.get("prior") or "").strip() or None
         try:
-            loaded = recipe.load(self.root, name)
-            return planning.build(
+            try:
+                origin, text, filename = self._recipe_text(name)
+            except ApiError as exc:
+                if "expected_revision" in payload and exc.status == 404:
+                    raise ApiError(409, "Saved recipe was removed. Save another copy.") from None
+                raise
+            if "expected_revision" in payload and origin != "project":
+                raise ApiError(409, "Saved project recipe was removed. Reload the catalog.")
+            if "expected_revision" in payload and payload["expected_revision"] != drafts.revision(
+                text, filename
+            ):
+                raise ApiError(409, "Saved recipe changed. Reload or save a copy before checking.")
+            if payload.get("origin", origin) != origin:
+                raise ApiError(409, "Recipe source changed. Reload the catalog and check again.")
+            spec = contract.parse(text)
+            if payload.get("shortcut") == "discussion" and not discussion_preset(spec):
+                raise ApiError(409, "The discussion recipe changed. Check the catalog again.")
+            if payload.get("shortcut") == "chair" and not (
+                spec.exchange.type == "panel" and spec.lead_id and spec.roles[spec.lead_id].human
+            ):
+                raise ApiError(409, "This recipe no longer has a human panel lead.")
+            for role in spec.roles.values():
+                for path in [*role.skills, role.persona]:
+                    if path:
+                        self._inside(path)
+            prior = int(payload["prior"]) if payload.get("prior") else None
+            source = int(payload["source"]) if payload.get("source") else None
+            for previous in (source, prior):
+                if previous is not None:
+                    self._require_no_pending(self._run(str(previous)))
+            return service.check(
                 self.root,
-                loaded,
+                name,
+                spec,
                 paths,
                 goal=goal,
                 prior=prior,
+                source=source,
+                params=payload.get("params"),
                 preflight=self._preflight,
-                env=self._env,
-                home=self._home,
+                catalog=(name, filename),
             )
-        except (recipe.RecipeError, planning.PlanError, store.StoreError, fd.FindingError) as exc:
-            raise ApiError(400, str(exc)) from None
+        except (
+            ValueError,
+            TypeError,
+            yaml.YAMLError,
+            planning.PlanError,
+            store.StoreError,
+            fd.FindingError,
+        ) as exc:
+            raise ApiError(400, str(exc)) from exc
 
     def _names(self, plan: planning.Plan) -> dict[str, str]:
         keys = {company for seat in plan.seats for company in seat.companies}
@@ -309,9 +415,10 @@ class Service:
         paths, warnings = self._material(payload)
         plan, inputs = self._build(payload, paths)
         if not plan.refusals:
-            store.record_shown(self.root, plan.plan_id)
+            service.present(plan, inputs, lambda text: None)
         return {
             "plan": plan.preview(),
+            "description": planning.render(plan, inputs.instructions),
             "warnings": warnings,
             # A fetched diff is not a file the user can open, so the plan shows it.
             "previews": {
@@ -321,7 +428,7 @@ class Service:
             },
             "instructions": inputs.instructions,
             "names": self._names(plan),
-            "can_approve": self.can_approve,
+            "can_approve": self._can_approve(plan.approval),
         }
 
     def start(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -340,18 +447,26 @@ class Service:
             )
         if not store.was_shown(self.root, shown):
             raise ApiError(409, f"Plan {shown} was never shown in this project.")
-        via = self._approved_via(plan.approval)
-        folder = engine.prepare(self.root, plan, inputs)
-        folder.update_state(approved_via=via, approval=plan.approval)
-        self._spawn(folder)
+        folder = service.start(plan, inputs, shown, self._approved_via)
+        # Even a failed launch has a durable run. Open it so the user can resume.
+        control.launch_worker(folder, self._spawn)
         return {"run": folder.id}
+
+    def _can_approve(self, approval: Approval) -> bool:
+        if (
+            approval == "host"
+            and not self.from_terminal
+            and (host.agent_name() is None or host.grok_approval_refusal("ui"))
+        ):
+            return False
+        return self.can_approve and (approval != "strict" or self.from_terminal)
 
     def _approved_via(self, approval: Approval) -> str:
         """How the page approves under ``approval``; an error when it cannot.
 
         Under ``strict`` only a page a person started from their own terminal approves.
         """
-        if not self.can_approve or (approval == "strict" and not self.from_terminal):
+        if not self._can_approve(approval):
             raise ApiError(403, _NOT_APPROVING)
         return APPROVED_VIA if approval == "strict" else f"the page (approval: {approval})"
 
@@ -366,8 +481,11 @@ class Service:
         chain: list[int] = []
         current: store.RunFolder | None = folder
         while current is not None:
-            prior = store.read_json(current.plan).get("prior")
-            if not isinstance(prior, int) or prior in chain:
+            try:
+                prior = records.verify_plan(current).prior
+            except (planning.PlanError, store.StoreError, ValueError, OSError):
+                break
+            if prior is None or prior >= current.id or prior < 1:
                 break
             chain.append(prior)
             following = store.RunFolder(self.root, prior)
@@ -376,8 +494,14 @@ class Service:
 
     def _side(self, folder: store.RunFolder) -> dict[str, Any]:
         """One run as the comparison shows it."""
-        plan = planning.Plan.model_validate(store.read_json(folder.plan))
+        self._require_no_pending(folder)
+        try:
+            plan, _ = records.verify(folder)
+        except (planning.PlanError, store.StoreError) as exc:
+            raise ApiError(409, str(exc)) from exc
+        anonymous = plan.format == "delphi"
         state = folder.read_state()
+        ledger = records.Ledger(folder)
         side: dict[str, Any] = {
             "run": folder.id,
             "recipe": plan.recipe,
@@ -387,41 +511,30 @@ class Service:
             "status": control.current_status(state),
             "started": state.get("started"),
             "ended": state.get("ended"),
-            "participants": [
+            "participants": []
+            if anonymous
+            else [
                 {"id": seat.id, "model": planning.seat_label(seat), "family": seat.family}
                 for seat in plan.participants
             ],
-            "sessions": None,
+            "outputs": [
+                {"type": output["type"], "status": output["status"]}
+                for output in ledger.data["outputs"].values()
+            ],
+            "sessions": usage.summarize(plan, ledger.data, control.current_status(state)),
             "counts": None,
             "findings": [],
         }
-        if folder.findings.is_file():
-            try:
-                built = report.build(folder)
-            except (fd.FindingError, store.StoreError):
-                return side
+        side["label"] = control.run_label(
+            folder.id, side["material"], None if anonymous else plan.goal
+        )
+        if not anonymous and folder.findings.is_file():
+            outcome = fd.load(folder)
             side.update(
-                participants=[
-                    {
-                        "id": seat["id"],
-                        "model": seat["model"] or f"{seat['tool']} default",
-                        "family": seat["family"],
-                    }
-                    for seat in built["participants"]
-                ],
-                sessions=built["sessions"],
-                counts=built["counts"],
-                findings=[
-                    {
-                        "id": item["id"],
-                        "title": item["title"],
-                        "severity": item["severity"],
-                        "status": item["status"],
-                        "new": item["new"],
-                    }
-                    for item in built["findings"]
-                ],
+                counts=control.counts(outcome, plan.prior),
+                findings=[f.model_dump(mode="json") for f in outcome.findings],
             )
+        self._require_no_pending(folder)
         return side
 
     def compare(self, first: str, second: str) -> dict[str, Any]:
@@ -458,53 +571,117 @@ class Service:
                         "second": where(after.get(finding_id)),
                     }
                 )
-        return {"runs": sides, "related": related, "rows": rows}
+        # Check both audiences at one point in time. Take mutable runs in
+        # numeric order, once each, after all slow reads and lineage work.
+        with ExitStack() as gates:
+            for folder, side in zip((older, newer), sides, strict=True):
+                if folder is newer and older.id == newer.id:
+                    continue
+                if side["status"] not in {"done", "partial"}:
+                    gates.enter_context(locking.publication(folder.path / ".handoff"))
+            self._require_no_pending(older)
+            self._require_no_pending(newer)
+            return {"runs": sides, "related": related, "rows": rows}
 
-    def _resumption(self, folder: store.RunFolder) -> tuple[engine.Remaining, planning.Recheck]:
-        why = engine.resumable(folder)
-        if why is not None:
-            raise ApiError(409, why)
-        plan = planning.Plan.model_validate(store.read_json(folder.plan))
-        inputs = planning.Inputs.model_validate(store.read_json(folder.inputs))
+    def resumption(self, reference: str, uncertain: str | None = None) -> dict[str, Any]:
+        data = self.run(reference)
+        folder = self._run(str(data["run"]))
+        before = (data["turn_state"], (data["pending"] or {}).get("id"))
+        if before[0] == "restricted":
+            raise ApiError(409, "No verified request. Refresh the run.")
+        private = before[0] != "owner" or data["format"] == "delphi"
         try:
-            checked = planning.recheck(
-                plan, inputs, preflight=self._preflight, env=self._env, home=self._home
+            _, data["version_changes"] = service.resume_versions(
+                folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
-            return engine.remaining(folder), checked
-        except (planning.PlanError, store.StoreError, ValueError) as exc:
-            raise ApiError(409, f"Run {folder.id} cannot be resumed: {exc}") from None
-
-    def resumption(self, reference: str) -> dict[str, Any]:
-        """What resuming a stopped run would keep and run. Starts no agent."""
-        left, checked = self._resumption(self._run(reference))
-        return {
-            "kept": left.kept,
-            "todo": left.todo,
-            "max_sessions": left.max_sessions,
-            "refusals": checked.refusals,
-            "changes": checked.changes,
-            "can_approve": self.can_approve,
-        }
-
-    def resume(self, reference: str) -> dict[str, Any]:
-        """Resume a stopped run on the user's approval, if its plan still holds."""
-        if not self.can_approve:
-            raise ApiError(403, _NOT_APPROVING)
-        folder = self._run(reference)
-        _left, checked = self._resumption(folder)
-        if checked.refusals:
-            raise ApiError(409, "The plan no longer holds: " + " ".join(checked.refusals))
-        # As on the command line: the stricter of the run's plan and the project now.
-        planned = planning.Plan.model_validate(store.read_json(folder.plan)).approval
-        via = self._approved_via(effective_approval(self._project_approval(), planned))
-        try:
-            engine.claim_resume(folder, via, checked.changes)
-        except engine.ResumeError as exc:
+            if before[0] == "owner" and data["status"] in {"interrupted", "stopped", "failed"}:
+                approved, inputs = records.verify(folder)
+                work = service._resume_work(
+                    folder,
+                    approved,
+                    records.Ledger(folder),
+                    prior_evidence=inputs.prior_evidence,
+                    hidden=private,
+                    uncertain=uncertain,
+                )
+                if uncertain is not None and uncertain not in work["uncertain"]:
+                    raise ApiError(409, "Recovery choices changed. Refresh the run.")
+                data["resume_work"] = work
+        except service.FreshPlanRequiredError as exc:
             raise ApiError(409, str(exc)) from None
-        self._spawn(folder)
-        return {"run": folder.id}
+        except (
+            planning.PlanError,
+            store.StoreError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as exc:
+            if private or control.turn_state(folder) != before:
+                raise ApiError(
+                    409, "Resume checks failed. Ask the owner to check the run."
+                ) from None
+            raise ApiError(409, str(exc)) from exc
+        if control.turn_state(folder) != before:
+            raise ApiError(409, "The active request changed. Refresh the run.")
+        return data
 
-    # -- runs ----------------------------------------------------------------------------
+    def resume(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
+        folder = self._run(reference)
+        before = control.turn_state(folder)
+        if before[0] == "restricted":
+            raise ApiError(409, "No verified request. Refresh the run.")
+
+        if "reply" in payload and not isinstance(payload["reply"], str):
+            raise ApiError(400, "A human reply must be text.")
+
+        def confirm_versions(changes: list[str]) -> None:
+            if control.turn_state(folder) != before:
+                raise ApiError(409, "The active request changed. Refresh the run.")
+            if changes != payload.get("version_changes", []):
+                raise ApiError(409, "Tool versions changed. Review them before approval.")
+
+        def confirm_work(work: dict[str, Any]) -> None:
+            if before[0] == "owner" and work != payload.get("resume_work"):
+                raise ApiError(409, "Remaining work changed. Review the run before resuming.")
+
+        private = before[0] != "owner"
+        try:
+            approved = records.verify_plan(folder)
+            self._approved_via(
+                effective_approval(
+                    self._project_approval(), records.saved_approval(folder, approved)
+                )
+            )
+            private = private or approved.format == "delphi"
+            service.resume(
+                folder,
+                self._approved_via,
+                role=payload.get("role"),
+                request_id=payload.get("request_id"),
+                reply=payload.get("reply"),
+                uncertain=payload.get("uncertain"),
+                preflight=self._preflight,
+                show_changes=confirm_versions,
+                show_work=confirm_work,
+                hide_roles=private,
+            )
+        except service.FreshPlanRequiredError as exc:
+            raise ApiError(409, str(exc)) from None
+        except (
+            planning.PlanError,
+            store.StoreError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as exc:
+            if private or control.turn_state(folder) != before:
+                raise ApiError(409, "Could not resume. Refresh and check the request.") from None
+            raise ApiError(409, str(exc)) from exc
+        # Even a failed launch has a durable run. Open it so the user can resume.
+        control.launch_worker(folder, self._spawn)
+        return {"run": folder.id}
 
     def runs(self) -> dict[str, Any]:
         return {"runs": list(reversed(control.list_runs(self.root)))}
@@ -515,87 +692,240 @@ class Service:
         except store.StoreError as exc:
             raise ApiError(404, str(exc)) from None
 
-    @staticmethod
-    def _instructions(folder: store.RunFolder) -> dict[str, str]:
-        """What each participant of a run was told, as captured when its plan was built."""
+    def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
+        """Offer only inputs that can be represented and freshly checked in this form."""
+        # Only the calling integration can supply its origin and a new launch key.
+        if plan.origin is not None:
+            return None
         try:
-            return planning.Inputs.model_validate(store.read_json(folder.inputs)).instructions
-        except (OSError, ValueError):
-            return {}
+            own, _ = self._catalog()
+        except ApiError:
+            return None
+        # Use the same directory snapshot as the catalog. A second path lookup
+        # could cross a newly linked folder or choose a different override.
+        name = plan.recipe
+        if plan.recipe_file or Path(name).name != name:
+            path = (
+                self.root / recipe.RECIPES_DIR / plan.recipe_file
+                if plan.recipe_file
+                else self.root / name
+            )
+            selected = next((key for key, file in own.items() if file == path), None)
+            if selected is None:
+                return None
+            name = selected
+        elif name in own or name not in recipe.builtins():
+            return None
+        form: dict[str, Any] = {
+            "recipe": name,
+            "goal": plan.goal,
+            "params": plan.parameters,
+            "material": [],
+            "exchange": plan.source,
+        }
+        for item in plan.material:
+            origin = diffs.source(self.root, item.path)
+            if origin:
+                if "diff" in form or "pr" in form:
+                    return None
+                if "pr" in origin:
+                    if not plan.destination or plan.destination["pr"] != origin["pr"]:
+                        return None
+                    try:
+                        diffs.repository_parts(plan.destination["repo"])
+                    except diffs.DiffError:
+                        return None
+                    form.update(pr=origin["pr"], pr_run=run, pr_repo=plan.destination["repo"])
+                elif "diff" in origin:
+                    form["diff"] = origin["diff"]
+                else:
+                    return None
+            elif Path(item.path).is_absolute() or "diff" in form or "pr" in form:
+                return None
+            else:
+                form["material"].append(item.path)
+        if plan.spec and "findings" in plan.spec.kinds and plan.material and not plan.source:
+            form["prior"] = run
+        return form
 
-    def run(self, reference: str) -> dict[str, Any]:
+    def run(self, reference: str, *, poll: bool = False) -> dict[str, Any]:
         folder = self._run(reference)
-        plan = planning.Plan.model_validate(store.read_json(folder.plan))
-        state = folder.read_state()
-        data: dict[str, Any] = control.status(folder)
-        data.update(
-            started=state.get("started"),
-            ended=state.get("ended"),
-            approved_via=state.get("approved_via"),
-            plan=plan.dump(),
-            sources={
-                item.path: origin
-                for item in plan.material
-                if (origin := diffs.source(self.root, item.path))
-            },
-            instructions=self._instructions(folder),
-            names=self._names(plan),
-            activity=self._activity(folder),
-            posts=posting.posts(folder),
-            report=None,
-            can_approve=self.can_approve,
-        )
-        if folder.findings.is_file():
-            try:
-                data["report"] = report.build(folder)
-            except (fd.FindingError, store.StoreError) as exc:
-                data["reason"] = data["reason"] or str(exc)
+        before = control.turn_state(folder)
+        try:
+            if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
+                raise ApiError(409, "Run unavailable. Refresh to check its status.")
+            data, p = runner.report_with_plan(folder, poll=poll)
+            data["can_approve"] = self._can_approve(
+                effective_approval(self._project_approval(), records.saved_approval(folder, p))
+            )
+            seats = control.progress(folder, verified=p) if before[0] == "owner" else []
+        except records.HistoricalRunError as exc:
+            raise ApiError(410, str(exc)) from exc
+        except (
+            planning.PlanError,
+            store.StoreError,
+            ValueError,
+            AttributeError,
+            KeyError,
+            TypeError,
+            OSError,
+        ) as exc:
+            if before[0] != "owner" or control.turn_state(folder) != before:
+                raise ApiError(409, "Run unavailable. Refresh to check its status.") from None
+            raise ApiError(409, str(exc)) from exc
+        data["seats"] = seats
+        state, request_id = control.turn_state(folder)
+        pending = data["pending"]
+        if (
+            before != (state, request_id)
+            or (
+                pending is not None
+                and (
+                    not isinstance(pending, dict)
+                    or not request_id
+                    or pending.get("id") != request_id
+                )
+            )
+            or (request_id and not pending)
+        ):
+            raise ApiError(409, "The active request changed. Refresh the run.")
+        if pending and isinstance(pending.get("turn_action"), dict):
+            pending["turn_action"].update(
+                request_id=request_id, role=pending["role"], run=folder.id
+            )
+        if pending and p.format == "delphi":
+            # Keep the role for request binding, off the displayed instructions.
+            header = f"Role {pending['role']} · {pending['phase']}\n"
+            pending["prompt"] = pending["prompt"].removeprefix(header)
+        data["turn_state"] = state
+        if state != "owner":
+            if state == "restricted":
+                data["status"] = "unavailable"
+            if data["recovery"]:
+                data["recovery"] = (
+                    "Some calls have an unknown outcome. Retrying could duplicate work."
+                )
+            if state == "restricted":
+                data["actions"] = []
+                data["recovery"] = None
+            # Allowlist the fields this page needs. No plan, post history or usage.
+            return {
+                **{
+                    k: data[k]
+                    for k in (
+                        "run",
+                        "status",
+                        "recipe",
+                        "can_approve",
+                        "turn_state",
+                        "pending",
+                        "actions",
+                        "recovery",
+                        "format",
+                        "primary",
+                    )
+                },
+                "reason": data["reason"]
+                if state == "queued"
+                and data["reason"] in (locking.HANDOFF_BLOCKED, control.LAUNCH_FAILED)
+                else None,
+                "goal": None,
+                "outputs": {},
+                "diagnostics": ["Turn record missing. Check the run in the terminal."]
+                if state == "unstarted"
+                else [],
+                "report": {"findings": []},
+                "seats": [],
+            }
+        if data["status"] in {"done", "partial"}:
+            data["repeat"] = self._repeat(p, folder.id)
+            if p.format in ("panel", "consultation") and not p.source:
+                self._published_targets(data, p, folder)
+        elif p.format != "delphi":
+            data["turns"] = live_turns(folder, p)
+            if data["turns"]:
+                # Show each turn once, preserving other available checkpoint results.
+                data["outputs"] = {
+                    name: out
+                    for name, out in data["outputs"].items()
+                    if out["type"] != "transcript"
+                }
+        data["sources"] = {"pr": p.destination}
+        data["posts"] = posting.posts(folder)
+        data["report"] = {
+            "findings": next(
+                (o["value"] for o in data["outputs"].values() if o["type"] == "findings"), []
+            )
+        }
+        if p.format == "delphi" and p.spec:
+            data["precision"] = p.spec.exchange.precision
+        elif p.format != "delphi":
+            data["plan"] = p.dump()
+        self._require_no_pending(folder)
         return data
 
-    def _activity(self, folder: store.RunFolder) -> list[dict[str, Any]]:
-        rows = []
-        for event in store.read_events(folder.events):
-            if event.type is EventType.TURN_STARTED:
-                what = "started"
-            elif event.type is EventType.TURN_FINISHED:
-                what = str(event.data.get("status"))
-            else:
+    @staticmethod
+    def _published_targets(
+        data: dict[str, Any], plan: planning.Plan, folder: store.RunFolder
+    ) -> None:
+        """Attach only checked routing to published questions, never guess from mentions."""
+        try:
+            calls = records.Ledger(folder).data.get("calls")
+        except (OSError, ValueError, store.StoreError, AttributeError, TypeError):
+            return
+        if not isinstance(calls, dict) or not plan.spec:
+            return
+        members = set(plan.spec.roles) - {plan.lead}
+        for output in data["outputs"].values():
+            if output["type"] != "transcript" or not isinstance(output.get("value"), list):
                 continue
-            rows.append(
-                {
-                    "at": event.ts.isoformat(timespec="seconds"),
-                    "what": what,
-                    "participant": event.data.get("participant"),
-                    "phase": event.data.get("phase"),
-                    "turn": event.data.get("turn"),
-                    "seconds": round(event.data.get("duration_seconds") or 0),
-                    "error": event.data.get("error"),
-                }
-            )
-        return rows
+            for row in output["value"]:
+                if (
+                    not isinstance(row, dict)
+                    or row.get("kind") != "shared_turns"
+                    or not isinstance(row.get("value"), str)
+                    or row.get("role") != plan.lead
+                    or not isinstance(row.get("id"), str)
+                ):
+                    continue
+                call = calls.get(row["id"])
+                if (
+                    not isinstance(call, dict)
+                    or call.get("state") != "committed"
+                    or call.get("phase") != "dispatch"
+                    or call.get("role") != plan.lead
+                ):
+                    continue
+                value = call.get("value")
+                if isinstance(value, dict) and value.get("question") == row.get("value"):
+                    targets = value.get("to")
+                    if (
+                        isinstance(targets, list)
+                        and targets
+                        and all(isinstance(t, str) and t in members for t in targets)
+                        and len(set(targets)) == len(targets)
+                    ):
+                        row["to"] = targets
 
-    def turn(self, reference: str, turn_id: str) -> dict[str, Any]:
-        found = store.turns(self._run(reference)).get(turn_id)
-        if found is None:
-            raise ApiError(404, "This turn's text is not available.")
-        return {
-            key: found.get(key)
-            for key in ("turn", "participant", "phase", "tool", "model", "effort", "text")
-        }
+    @staticmethod
+    def _require_no_pending(folder: store.RunFolder) -> None:
+        if control.turn_state(folder)[0] != "owner":
+            raise ApiError(409, "Only the pending request is available during a human turn")
 
     def material(self, reference: str) -> dict[str, Any]:
-        """The run's own copy of what it reviewed."""
         folder = self._run(reference)
-        plan = store.read_json(folder.plan)
-        return {
-            "files": [
-                {
-                    "path": item["path"],
-                    "text": (folder.material / item["copy_name"]).read_text(encoding="utf-8"),
-                }
-                for item in plan["material"]
-            ]
-        }
+        self._require_no_pending(folder)
+        p, inputs = records.verify(folder)
+        self._require_no_pending(folder)
+        return {"material": inputs.material, "files": p.material_evidence(inputs.material)}
+
+    def turn(self, reference: str, turn: str) -> dict[str, Any]:
+        folder = self._run(reference)
+        self._require_no_pending(folder)
+        value = inspection.turns(folder, only=turn).get(turn)
+        if not value:
+            raise ApiError(404, "Turn unavailable")
+        return value
 
     def stop(self, reference: str) -> dict[str, Any]:
         folder = self._run(reference)
@@ -607,23 +937,44 @@ class Service:
 
     # -- sending findings out ----------------------------------------------------------
 
+    def _saved_policy(self, folder: store.RunFolder) -> Approval:
+        try:
+            return effective_approval(self._project_approval(), records.saved_approval(folder))
+        except (planning.PlanError, store.StoreError) as exc:
+            raise ApiError(409, str(exc)) from None
+
     def _composed(
-        self, reference: str, payload: dict[str, Any]
+        self, reference: str, payload: dict[str, Any], *, preview: bool = False
     ) -> tuple[store.RunFolder, posting.Post]:
         folder = self._run(reference)
+        self._require_no_pending(folder)
         wanted = payload.get("findings")
         if wanted is not None and not (
             isinstance(wanted, list) and all(isinstance(item, str) for item in wanted)
         ):
             raise ApiError(400, "Name the findings to post as a list.")
         try:
-            return folder, posting.compose(self.root, folder, wanted)
+            try:
+                post = posting.compose(self.root, folder, wanted)
+                if post.closed:
+                    raise ApiError(409, "The selection changed. Review the open findings again.")
+                return folder, post
+            except posting.StalePullRequestError as exc:
+                if not preview:
+                    raise
+                local = posting.compose(self.root, folder, wanted, local=True)
+                warning = (
+                    f"{exc}. Only local Markdown is available. Review the new PR revision to post."
+                )
+                return folder, replace(local, warnings=(warning, *local.warnings))
+        except (planning.PlanError, store.StoreError) as exc:
+            raise ApiError(409, str(exc)) from None
         except posting.PostError as exc:
             raise ApiError(400, str(exc)) from None
 
     def post_preview(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Exactly what posting this run would send; sends nothing."""
-        _folder, post = self._composed(reference, payload)
+        folder, post = self._composed(reference, payload, preview=True)
         return {
             "run": post.run,
             "to": post.where,
@@ -634,7 +985,8 @@ class Service:
             "comments": [vars(item) for item in post.comments],
             "warnings": list(post.warnings),
             "markdown": posting.markdown(post),
-            "can_approve": self.can_approve,
+            "can_approve": post.destination is not None
+            and self._can_approve(self._saved_policy(folder)),
         }
 
     def post(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -643,32 +995,48 @@ class Service:
         folder, post = self._composed(reference, payload)
         if post.digest != payload.get("digest"):
             raise ApiError(409, "The post changed since it was shown. Look at it again.")
-        via = self._approved_via(self._project_approval())
+        via = self._approved_via(self._saved_policy(folder))
         try:
             url = posting.send(self.root, folder, post, approved_via=via)
+        except locking.BusyError:
+            raise ApiError(409, "Run is busy. Refresh the review before trying again.") from None
+        except planning.PlanError as exc:
+            raise ApiError(409, str(exc)) from None
+        except posting.RefusedError as exc:
+            raise ApiError(422, str(exc)) from None
         except posting.PostError as exc:
             raise ApiError(502, str(exc)) from None
         return {"run": folder.id, "to": post.where, "url": url}
 
     # -- the author's word on findings ---------------------------------------------------
 
+    def _finished(self, reference: str) -> store.RunFolder:
+        folder = self._run(reference)
+        self._require_no_pending(folder)
+        if folder.read_state().get("status") not in ("done", "partial"):
+            raise ApiError(409, "Wait until the run finishes to annotate findings.")
+        return folder
+
     def dismiss(self, reference: str, finding: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
-        self._approved_via(self._project_approval())
-        folder = self._run(reference)
+        folder = self._finished(reference)
+        self._approved_via(self._saved_policy(folder))
         try:
             updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
+        except store.StoreError as exc:
+            raise ApiError(409, str(exc)) from None
         except fd.FindingError as exc:
             raise ApiError(400, str(exc)) from None
-        report.write(folder)
+        runner.write(folder)
         return {"finding": updated.model_dump(mode="json")}
 
     def note(self, reference: str, finding: str, payload: dict[str, Any]) -> dict[str, Any]:
-        folder = self._run(reference)
+        folder = self._finished(reference)
         try:
+            records.verify(folder)
             updated = fd.note(folder, finding, str(payload.get("text") or ""))
         except fd.FindingError as exc:
             raise ApiError(400, str(exc)) from None
-        report.write(folder)
+        runner.write(folder)
         return {"finding": updated.model_dump(mode="json")}

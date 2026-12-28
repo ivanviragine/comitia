@@ -1,0 +1,9 @@
+participants:
+  analyst: {tool: claude}
+exchange: {type: independent}
+synthesizer:
+  tool: claude
+  inputs: [shared_turns]
+  instructions: Summarize agreements and unresolved questions. Attribute dissent.
+outputs:
+  minutes: {type: summary, source: synthesizer}

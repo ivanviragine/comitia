@@ -1,0 +1,13 @@
+participants:
+  delivery: {tool: codex}
+  reliability: {tool: claude}
+lead: {human: true, authority: decide}
+exchange: {type: panel, visibility: private, max_rounds: 2}
+synthesizer:
+  tool: claude
+  inputs: [goal, verdict]
+  instructions: Summarize the decision in one sentence. Do not attribute claims to the panel.
+outputs:
+  decision: {type: decision, source: lead, primary: true}
+  record: {type: transcript, source: exchange}
+  notes: {type: summary, source: synthesizer}

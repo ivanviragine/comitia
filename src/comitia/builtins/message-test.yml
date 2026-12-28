@@ -1,0 +1,18 @@
+participants:
+  buyer:
+    tool: claude
+    persona: personas/buyer
+  skeptic:
+    tool: claude
+    persona: personas/skeptic
+exchange:
+  type: independent
+providers:
+- anthropic
+turn_timeout: 600
+require_blocked:
+- reads_outside_workspace
+outputs:
+  reactions:
+    type: responses
+    source: participants

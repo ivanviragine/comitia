@@ -1,0 +1,5 @@
+participants:
+  expert: {tool: claude}
+exchange: {type: independent}
+outputs:
+  opinion: {type: responses, source: participants}

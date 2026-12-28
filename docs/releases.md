@@ -5,6 +5,11 @@ keeps its own version, compatibility requirements and package checks.
 
 ## Approving a release
 
+[GitHub releases](https://github.com/ivanviragine/comitia/releases) lists published versions.
+Release preparation runs on `main`. Other branches, including `comitia-v2`,
+cannot trigger publication. For the breaking changes in 2.0.0, see the
+[upgrade guide](../README.md#upgrading-from-0x).
+
 Normal PR merges update one pending release PR. They do not independently bump
 the version on `main` or publish a package. Release Please collects unreleased
 Conventional Commits and updates `pyproject.toml`, the package `__version__`,
@@ -54,7 +59,9 @@ gh workflow run auto-version.yml --ref main -f release_as=X.Y.Z
 ```
 
 Use a real `MAJOR.MINOR.PATCH` value above the published version. Review the
-resulting release PR. The override chooses the version for that refresh; if
+resulting release PR. An explicit override skips automatic version selection so it can
+repair a stale baseline. It still requires a reviewed release PR, passing CI
+and matching tagged metadata before publication. The override chooses the version for that refresh; if
 another merge refreshes the PR, request the override again before merging the
 release. Do not edit the manifest as an ordinary version-bump
 shortcut. Keep the explicit package and lockfile updaters in
@@ -63,6 +70,21 @@ bundled in the pinned action and verifies that dependency resolutions survive
 the update. The explicit override uses the matching CLI because the pinned
 action does not forward that input in manifest mode. The contract also exercises
 this CLI path. Update both engine pins alongside any release-action upgrade.
+
+## The 2.0.0 transition
+
+Comitia moved directly from 0.8.0 to 2.0.0. The transition uses a one-time
+override because a breaking change on its own would select 1.0.0. While
+the package reports 2.0.0 and the manifest still says 0.8.0, the preparation
+workflow runs the pinned CLI with `--release-as 2.0.0`. The release PR brings
+the manifest to 2.0.0 and adds a single section comparing `v0.8.0...v2.0.0`
+below the [upgrade notes](../CHANGELOG.md#upgrading-to-comitia-2).
+
+The integration squash uses a breaking conventional commit. Its footer
+links to the [migration guide](../README.md#upgrading-from-0x). The finalizer
+also supplies a tagged guide link if the 2.0.0 draft lacks one. Once the
+manifest matches the package, ordinary version selection resumes. Tagged
+builds always require matching source, lockfile, manifest and changelog.
 
 ## One-time GitHub App configuration
 

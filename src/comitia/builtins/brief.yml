@@ -1,0 +1,10 @@
+participants:
+  analyst: {tool: claude}
+  editor: {tool: codex}
+exchange: {type: independent}
+synthesizer:
+  tool: claude
+  inputs: [responses]
+  instructions: Write a concise briefing for the project owner. Include areas of disagreement.
+outputs:
+  brief: {type: document, source: synthesizer, template: "# Brief\n\n$body"}

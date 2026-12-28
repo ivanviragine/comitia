@@ -1,0 +1,28 @@
+participants:
+  claude:
+    tool: claude
+    effort: high
+    instructions: |
+      Question the critic before closing. Build blockers first, then optional advice, and where the two disagree, with the reasoning behind each change.
+  gemini:
+    tool: antigravity-cli
+    model: gemini-helium
+    effort: high
+exchange:
+  type: consultation
+  max_rounds: 4
+providers:
+- anthropic
+- google
+turn_timeout: 900
+lead:
+  participant: claude
+  authority: moderate
+outputs:
+  answer:
+    type: answer
+    source: lead
+    primary: true
+  issues:
+    type: findings
+    source: participants

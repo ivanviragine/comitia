@@ -8,26 +8,42 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
-from conftest import FakeAsk, Project, fake_preflight, simple_review
+from conftest import Project, fake_preflight
+from test_claims import CLAIM, REVIEW
+from test_runner import Responses, prepare
 from typer.testing import CliRunner
 
-from comitia import cli, diffs, engine, host, store, web
+from comitia import (
+    cli,
+    commands,
+    contract,
+    diffs,
+    host,
+    recipe,
+    runner,
+    store,
+    web,
+)
+from comitia import (
+    service as execution,
+)
 
 
-def review(phase: str, tool: str, prompt: str) -> Any:
-    """The standard first review; on a check-again, reviewers give no verdicts."""
-    if phase == "verdicts":
-        return {"verdicts": []}
-    return simple_review(phase, tool, prompt)
+@pytest.fixture(autouse=True)
+def example(project):
+    project.write("recipes/review.yml", REVIEW)
 
 
 def make(
     project: Project, *, can_approve: bool = True, from_terminal: bool | None = None
 ) -> web.Service:
     def run_now(folder: store.RunFolder) -> None:
-        engine.execute(folder, ask=FakeAsk(review))
+        runner.execute(
+            folder, ask=Responses(CLAIM, '{"F1":{"verdict":"open","reason":"same","matches":[1]}}')
+        )
 
     return web.Service(
         project.root,
@@ -43,40 +59,21 @@ def make(
 REQUEST = {"recipe": "review", "material": ["PRD.md"]}
 
 
-def test_a_plan_with_a_warning_can_still_be_approved(project: Project) -> None:
-    # Cursor with no model: its route is unknown, and the recipe limits no companies.
-    project.write(
-        "recipes/review.yml",
-        "participants:\n  - {id: claude, tool: claude}\n  - {id: cursor, tool: cursor}\n",
+def test_same_plan_and_report(project):
+    page = make(project)
+    plan = page.check(REQUEST)["plan"]
+    p, _ = execution.check(
+        project.root,
+        "review",
+        contract.parse(REVIEW),
+        [project.root / "PRD.md"],
+        preflight=fake_preflight,
     )
-    service = make(project)
-    shown = service.check(REQUEST)
-    assert shown["plan"]["refusals"] == []
-    assert shown["plan"]["warnings"][0].startswith("cursor: its route cannot be determined")
-
-    started = service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})
-
-    assert service.run(str(started["run"]))["approved_via"] == "the page (approval: host)"
-
-
-def test_a_review_from_plan_to_report(project: Project) -> None:
-    service = make(project)
-    shown = service.check(REQUEST)
-    assert shown["plan"]["refusals"] == []
-    assert shown["names"]["anthropic"] == "Anthropic"
-
-    started = service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})
-    run = service.run(str(started["run"]))
-    assert run["status"] == "done"
-    assert run["approved_via"] == "the page (approval: host)"
-    assert run["report"]["approval"] == "host"
-    assert run["report"]["findings"]
-    assert service.runs()["runs"][0]["counts"]["open"] == len(run["report"]["findings"])
-
-    first = run["report"]["findings"][0]
-    turn = service.turn(str(first["turns"][0]["run"]), first["turns"][0]["turn"])
-    assert turn["text"]
-    assert "Gate 1" in service.material(str(started["run"]))["files"][0]["text"]
+    assert p.plan_id == plan["plan_id"]
+    ref = str(page.start({**REQUEST, "plan_id": p.plan_id})["run"])
+    assert page.run(ref)["outputs"]["views"]["value"][0]["title"] == "risk"
+    assert page.turn(ref, "claims-reader")["role"] == "reader"
+    assert "Gate 1" in str(page.material(ref))
 
 
 def test_only_the_plan_that_was_shown_runs(project: Project) -> None:
@@ -134,32 +131,15 @@ def test_material_stays_inside_the_project(project: Project) -> None:
     assert "PRD.md" in names and "recipes" in names and ".git" not in names
 
 
-def test_recipes_round_trip_between_form_and_yaml(project: Project) -> None:
-    service = make(project)
-    listed = {item["name"]: item["source"] for item in service.recipes()["recipes"]}
-    assert listed["review"] == "project" and listed["prd-review"] == "starter"
-
-    form = service.recipe("review")["recipe"]
-    form["participants"].append({"id": "codex", "tool": "codex", "model": "", "effort": None})
-    form["limits"]["turn_timeout"] = "90s"
-    form["providers"] = ["anthropic", "google", "openai"]
-    service.save_recipe("wider", {"recipe": form, "new": True})
-    saved = service.recipe("wider")
-    assert saved["source"] == "project"
-    assert [p["id"] for p in saved["recipe"]["participants"]] == ["claude", "gemini", "codex"]
-    assert saved["recipe"]["limits"]["turn_timeout"] == "90s"
-    assert "model: ''" not in saved["text"]
-
-    with pytest.raises(web.ApiError) as taken:
-        service.save_recipe("wider", {"recipe": form, "new": True})
-    assert taken.value.status == 409
-    with pytest.raises(web.ApiError) as invalid:
-        service.save_recipe("broken", {"text": "format: panel\nparticipants: []\n"})
-    assert invalid.value.status == 400
-    assert not (project.root / "recipes" / "broken.yml").exists()
-
-    service.delete_recipe("wider")
-    assert "wider" not in {item["name"] for item in service.recipes()["recipes"]}
+@pytest.mark.parametrize("name", list(recipe.builtins()))
+def test_recipes_round_trip(project, name):
+    page = make(project)
+    current = page.recipe(name)
+    assert not current["error"]
+    rendered = page.validate({"recipe": current["recipe"]})
+    assert contract.parse(current["text"]) == contract.parse(rendered["text"])
+    assert page.save_recipe("saved", rendered)
+    assert page.recipe("saved")["recipe"] == current["recipe"]
 
 
 def test_setup_from_the_page(project: Project) -> None:
@@ -170,11 +150,16 @@ def test_setup_from_the_page(project: Project) -> None:
         "asks_before_runs": False,
         "on_path": True,
         "install": host.INSTALL,
+        "install_help": host.INSTALL_HELP,
     }
     # Under `host`, the default, only the skill: Claude Code's own settings decide.
     assert service.setup()["changes"]
     state = service.project()["host"]
     assert state["skill_installed"] and not state["asks_before_runs"]
+    project.write(".claude/skills/discuss/SKILL.md", "old version")
+    assert not service.project()["host"]["skill_installed"]
+    assert service.setup()["changes"]
+    assert service.project()["host"]["skill_installed"]
     # Under `strict`, the rules that make Claude Code ask before every run.
     project.write(".comitia.yml", "approval: strict\n")
     assert service.setup()["changes"]
@@ -229,8 +214,6 @@ def test_the_server_answers_only_its_own_page(server: web.UIServer) -> None:
     status, shell = call(server, "/", headers={"X-Comitia-Token": ""})
     assert status == 200 and "<title>comitia</title>" in shell
     assert call(server, "/assets/app.js")[0] == 200
-    assert call(server, "/assets/styles.css")[0] == 200
-    assert call(server, "/assets/unlisted.css")[0] == 404
     assert call(server, "/assets/../server.py")[0] == 404
 
 
@@ -250,20 +233,27 @@ def test_a_review_over_http(server: web.UIServer) -> None:
 
 def test_the_form_offers_what_each_tool_takes(project: Project) -> None:
     project.write("personas/skeptic/instructions.md", "Doubt everything.\n")
+    project.write("skills/verify/SKILL.md", "Check the figures.")
+    project.write(".mcp.json", '{"mcpServers":{"metrics":{}}}')
     described = make(project).project()
+    assert described["skills"] == ["skills/verify"]
+    assert described["mcp"] == ["metrics"]
     tools = {tool["id"]: tool for tool in described["tools"]}
     # Only tools that can be asked a question take part; the IDEs cannot.
     assert "claude" in tools and "vscode" not in tools
+    codex = {model["id"]: model for model in tools["codex"]["models"]}
+    assert codex["gpt-6.2-sol"]["family"] == "openai"
     assert tools["claude"]["efforts"]
-    claude = {model["id"] for model in tools["claude"]["models"]}
-    assert {"claude-sonnet-5.6", "claude-opus-5.6"} <= claude
-    opencode = {model["id"] for model in tools["opencode"]["models"]}
-    assert {"anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6"} <= opencode
+    claude = tools["claude"]["models"]
+    for model_id, tier in (("claude-sonnet-5.6", "balanced"), ("claude-opus-5.6", "powerful")):
+        assert [model for model in claude if model["id"] == model_id] == [
+            {"id": model_id, "tier": tier, "family": "anthropic"}
+        ]
     assert set(tools["antigravity-cli"]["efforts"]) == {"low", "medium", "high", "xhigh"}
     # The newest Gemini models are offered as soon as crossby knows them.
     gemini = {model["id"]: model for model in tools["antigravity-cli"]["models"]}
     assert gemini["gemini-4-neon"]["family"] == "google"
-    assert "gemini-4-hydrogen" in gemini
+    assert "gemini-4-hydrogen" in gemini and "gemini-helium" in gemini
     assert described["personas"] == ["personas/skeptic"]
     assert described["companies"]["anthropic"] == "Anthropic"
 
@@ -283,13 +273,16 @@ def test_a_pull_request_from_the_page(project: Project, monkeypatch: pytest.Monk
         return "abc123" if command[0] == "gh" else "def456"  # the PR's head, then HEAD
 
     monkeypatch.setattr(diffs, "_capture", capture)
+    monkeypatch.setattr(
+        diffs, "revision", lambda *args: {"pr": 12, "repo": "github.com/a/b", "head": "a" * 40}
+    )
     service = make(project)
     request = {"recipe": "review", "pr": "12"}
 
     shown = service.check(request)
 
     [item] = shown["plan"]["material"]
-    assert item["path"].endswith("/diffs/pr-12.diff") and str(project.root) not in item["path"]
+    assert item["path"].endswith("/pr-12.diff") and str(project.root) not in item["path"]
     assert shown["previews"] == {item["path"]: DIFF}
     assert "not at pull request 12's head" in shown["warnings"][0]
 
@@ -301,72 +294,34 @@ def test_a_pull_request_from_the_page(project: Project, monkeypatch: pytest.Monk
     again = service.check(request)
     run = service.run(str(service.start({**request, "plan_id": again["plan"]["plan_id"]})["run"]))
     assert run["status"] == "done"
-    assert list(run["sources"].values()) == [{"pr": 12}]  # so "Check again" fetches it anew
+    assert run["sources"]["pr"]["pr"] == 12  # so "Check again" fetches it anew
 
-    with pytest.raises(web.ApiError, match="files, a pull request or a Git range"):
+    with pytest.raises(web.ApiError, match="Supply a goal or material"):
         service.check({"recipe": "review"})
     with pytest.raises(web.ApiError, match="by its number"):
         service.check({"recipe": "review", "pr": "twelve"})
 
 
-def test_the_page_resumes_a_stopped_run_on_the_users_approval(project: Project) -> None:
-    from test_resume import _stopped_after_claude
+def test_human_resume(project):
+    from test_contract import BASE
 
-    folder, _ask = _stopped_after_claude(project)
-
-    def run_now(run: store.RunFolder) -> None:
-        engine.execute(run, ask=FakeAsk(review), resume=bool(run.read_state().get("resuming")))
-
-    def service(can_approve: bool) -> web.Service:
-        return web.Service(
-            project.root,
-            can_approve=can_approve,
-            preflight=fake_preflight,
-            spawn=run_now,
-            home=project.home,
-            env={},
-        )
-
-    left = service(True).resumption(str(folder.id))
-    assert left["kept"] == ["claude's first view"] and left["refusals"] == []
-    with pytest.raises(web.service.ApiError) as refused:
-        service(False).resume(str(folder.id))
-    assert refused.value.status == 403
-    assert folder.read_state()["status"] == "stopped"
-
-    assert service(True).resume(str(folder.id)) == {"run": folder.id}
-    state = folder.read_state()
-    assert state["status"] == "done"
-    assert state["resumes"][-1]["approved_via"] == "the page (approval: host)"
-    with pytest.raises(web.service.ApiError, match="ended with its report"):
-        service(True).resumption(str(folder.id))
+    project.write("recipes/review.yml", BASE)
+    page = make(project)
+    run = str(page.start({**REQUEST, "plan_id": page.check(REQUEST)["plan"]["plan_id"]})["run"])
+    pending = page.run(run)["pending"]
+    with pytest.raises(web.ApiError):
+        make(project, can_approve=False).resume(run, {})
+    page.resume(run, {"role": "chair", "request_id": pending["id"], "reply": '{"final":"ship"}'})
+    assert page.run(run)["outputs"]["result"]["value"] == "ship"
 
 
-def test_two_runs_compare_finding_by_finding_only_along_a_line(project: Project) -> None:
-    service = make(project)
-
-    def start(prior: str | None = None) -> int:
-        request = {**REQUEST, **({"prior": prior} if prior else {})}
-        shown = service.check(request)
-        return int(service.start({**request, "plan_id": shown["plan"]["plan_id"]})["run"])
-
-    first = start()
-    project.write("PRD.md", "# Spec\n\nGate 1 ships when ready. The owner is Ana.\n")
-    second = start(prior=str(first))
-    third = start()
-
-    along = service.compare(str(second), str(first))
-    assert along["related"] is True
-    assert [side["run"] for side in along["runs"]] == [first, second]
-    rows = {row["id"]: (row["first"], row["second"]) for row in along["rows"]}
-    # Every finding of the first run has a status in the check that followed it.
-    first_ids = {item["id"] for item in along["runs"][0]["findings"]}
-    assert first_ids and all(rows[finding][0] == "new" for finding in first_ids)
-    assert all(rows[finding][1] != "absent" for finding in first_ids)
-
-    apart = service.compare(str(first), str(third))
-    assert apart["related"] is False and apart["rows"] == []
-    assert apart["runs"][1]["findings"]
+def test_compare(project):
+    page = make(project)
+    for prior in (None, 1):
+        payload = {**REQUEST, "prior": prior}
+        page.start({**payload, "plan_id": page.check(payload)["plan"]["plan_id"]})
+    assert page.compare("1", "2")["related"]
+    assert page.compare("1", "2")["rows"][0]["id"] == "F1"
 
 
 # -- the page under the approval presets ---------------------------------------------------
@@ -388,9 +343,10 @@ class _Server:
 def _ui_started_by_an_agent(monkeypatch: pytest.MonkeyPatch) -> list[web.Service]:
     """`comitia ui` with no terminal of the user's; returns the service it would serve."""
     served: list[web.Service] = []
+    monkeypatch.setenv("CODEX_THREAD_ID", "test")
     monkeypatch.setattr(cli, "_interactive", lambda: False)
     monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
-    result = CliRunner().invoke(cli.app, ["ui", "--no-open"])
+    result = CliRunner().invoke(commands.app, ["ui", "--no-open"])
     assert result.exit_code == 0, result.output
     return served
 
@@ -425,6 +381,9 @@ def test_a_recipe_that_tightens_to_strict_is_refused_from_a_page_an_agent_starte
     service = make(project, can_approve=True, from_terminal=False)
     shown = service.check(REQUEST)
     assert shown["plan"]["approval"] == "strict"
+    assert not shown["can_approve"]
+    assert service.project()["approval"] == "host"
+    assert not service.project()["from_terminal"]
 
     with pytest.raises(web.ApiError) as refused:
         service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})
@@ -451,6 +410,100 @@ def test_under_strict_a_page_an_agent_started_cannot_dismiss(project: Project) -
     assert terminal.dismiss(run, "F1", {"note": "Not now."})["finding"]["status"] == "dismissed"
 
 
+def test_queued_delphi_reply_is_private(server, project):
+    run = prepare(
+        project,
+        """participants:
+  a: {human: true}
+  b: {human: true}
+exchange: {type: delphi, minimum: 2, max_rounds: 1}
+outputs:
+  estimate: {type: aggregate, source: exchange}
+""",
+    )
+    assert runner.execute(run)["status"] == "waiting"
+    for value in ("168223", "583464"):
+        req = runner.report(run)["pending"]
+        execution.resume(
+            run, lambda policy: "terminal", request_id=req["id"], role=req["role"], reply=value
+        )
+        # The reply is durable but the background worker has not consumed it yet.
+        assert runner.report(run)["pending"] is None
+        for suffix in ("", "/resume"):
+            status, data = call(server, f"/api/runs/{run.id}{suffix}")
+            assert status == 200 and data["pending"] is None
+            assert value not in json.dumps(data)
+        runner.execute(run)
+    assert runner.report(run)["outputs"]["estimate"]["value"]["value"] == 375843.5
+
+
+def test_anonymous_comparisons_on_either_side(server, project):
+    from test_delphi import DELPHI, build
+
+    first = build(project, DELPHI)
+    shared = prepare(project, REVIEW)
+    last = build(project, DELPHI)
+    for run in (first, last):
+        assert (
+            runner.execute(run, ask=Responses("11", "24", "92", "13", "27", "93"))["status"]
+            == "done"
+        )
+    runner.execute(shared, ask=Responses(CLAIM))
+
+    for left, right in [(first, last), (first, shared), (shared, last)]:
+        status, data = call(server, f"/api/compare/{left.id}/{right.id}")
+        assert status == 200
+        assert "secret" not in json.dumps(data)
+        for side in data["runs"]:
+            if side["run"] == shared.id:
+                assert side["participants"][0]["id"] == "reader"
+                assert side["findings"][0]["title"] == "risk"
+            else:
+                assert side["participants"] == []
+                assert side["findings"] == []
+                assert {o["type"] for o in side["outputs"]} == {"aggregate", "transcript"}
+                assert all(set(o) == {"type", "status"} for o in side["outputs"])
+
+
+def test_version_preview_required_before_resuming(project):
+    run = prepare(project)
+    run.update_state(status="stopped")
+
+    def updated(req):
+        report = fake_preflight(req)
+        return report.model_copy(
+            update={
+                "provenance": report.provenance.model_copy(update={"installed_version": "1.0.2"})
+            }
+        )
+
+    page = web.Service(project.root, can_approve=True, preflight=updated, spawn=lambda folder: None)
+    ref = str(run.id)
+    with pytest.raises(web.ApiError, match="versions changed"):
+        page.resume(ref, {})
+    changes = page.resumption(ref)["version_changes"]
+    assert changes and "1.0.2" in changes[0]
+    work = page.resumption(ref)["resume_work"]
+    with pytest.raises(web.ApiError, match="Remaining work changed"):
+        page.resume(ref, {"version_changes": changes, "resume_work": dict(work, max_sessions=10)})
+    page.resume(ref, {"version_changes": changes, "resume_work": work})
+    assert run.read_state()["approved_versions"] == {"reader": "1.0.2"}
+
+
+def test_changed_chair_shortcut_cannot_start_a_different_recipe(project):
+    service = make(project)
+    payload = {"recipe": "human-council", "goal": "Offline beta", "shortcut": "chair"}
+    checked = service.check(payload)
+    project.write("recipes/human-council.yml", REVIEW)
+    with pytest.raises(web.ApiError, match="source changed") as stale:
+        service.start({**payload, "origin": "builtin", "plan_id": checked["plan"]["plan_id"]})
+    assert stale.value.status == 409
+    with pytest.raises(web.ApiError, match="human panel lead") as changed:
+        service.check({**payload, "origin": "project"})
+    assert changed.value.status == 409
+    assert not service.runs()["runs"]
+
+
 def test_grok_catalog_has_live_models_and_separate_effort_rules(
     project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,3 +524,157 @@ def test_grok_catalog_has_live_models_and_separate_effort_rules(
     ]
     assert tools["cursor"]["name"] == "Cursor"
     assert not tools["cursor"]["effort_requires_model"]
+
+
+def test_only_bundled_assets_are_served(server, tmp_path, monkeypatch):
+    from comitia.web import server as http
+
+    assert set(http._STATIC_ASSETS) == {p.name for p in http.STATIC_ROOT.iterdir() if p.is_file()}
+    for name in http._STATIC_ASSETS:
+        assert call(server, "/assets/" + name)[0] == 200
+    assert call(server, "/assets/./app.js")[0] == 404
+    assert call(server, "/assets/app.js.map")[0] == 404
+    link = tmp_path / "link.js"
+    link.symlink_to(http.STATIC_ROOT / "app.js")
+    monkeypatch.setitem(http._STATIC_ASSETS, "app.js", (link, "text/javascript"))
+    assert call(server, "/assets/app.js")[0] == 404
+
+
+def test_unreadable_parent_cannot_approve_through_browser(project, monkeypatch):
+    from comitia import host
+
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    served = []
+    monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
+    result = CliRunner().invoke(commands.app, ["ui", "--no-open"])
+    assert result.exit_code == 0, result.output
+    assert not served[0].can_approve
+    assert not served[0].check(REQUEST)["can_approve"]
+    # A recipe can require host approval even on an otherwise unattended page.
+    assert not make(project, can_approve=True, from_terminal=False)._can_approve("host")
+
+
+@pytest.mark.parametrize("path", ["/api/runs/{id}", "/api/runs/{id}/material", "/api/runs"])
+def test_http_response_rechecks_audience_after_serialization(server, project, monkeypatch, path):
+    from test_binding import DIRECT
+
+    from comitia import control
+    from comitia.web import server as http
+
+    run = prepare(project, DIRECT, goal="OWNER_PRIVATE")
+    original = http.json.dumps
+    current = control.turn_state
+    changed = False
+
+    def serialize(value, *args, **kwargs):
+        nonlocal changed
+        text = original(value, *args, **kwargs)
+        if isinstance(value, dict) and ("run" in value or "runs" in value or "files" in value):
+            changed = True
+        return text
+
+    def audience(folder):
+        if changed:
+            return "actionable", "next"
+        return current(folder)
+
+    monkeypatch.setattr(http.json, "dumps", serialize)
+    monkeypatch.setattr(control, "turn_state", audience)
+    status, data = call(server, path.format(id=run.id))
+    assert changed and status == 409
+    assert "OWNER_PRIVATE" not in str(data)
+
+
+def test_unreadable_installed_skill_does_not_block_project(project, monkeypatch):
+    from pathlib import Path
+
+    page = make(project)
+    skill = project.write(".claude/skills/discuss/SKILL.md", "old")
+    read = Path.read_bytes
+
+    def denied(path):
+        if path == skill:
+            raise PermissionError
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    assert not page.project()["host"]["skill_installed"]
+
+
+def test_launch_failure_keeps_the_reply_and_allows_immediate_resume(project):
+    from test_contract import BASE
+
+    from comitia import control, locking
+
+    project.write("recipes/review.yml", BASE)
+    page = make(project)
+    run = str(page.start({**REQUEST, "plan_id": page.check(REQUEST)["plan"]["plan_id"]})["run"])
+    pending = page.run(run)["pending"]
+
+    def denied(folder):
+        raise PermissionError("secret/path/run.log")
+
+    broken = web.Service(project.root, can_approve=True, preflight=fake_preflight, spawn=denied)
+    payload = {"role": "chair", "request_id": pending["id"], "reply": '{"final":"ship"}'}
+    assert broken.resume(run, payload) == {"run": int(run)}
+    data = page.run(run)
+    assert data["status"] == "failed" and data["turn_state"] == "queued"
+    assert "resume" in data["actions"] and data["reason"] == control.LAUNCH_FAILED
+    assert "secret" not in json.dumps(data) and "ship" not in json.dumps(data)
+    folder = store.find_run(project.root, run)
+    folder.update_state(status="stopped", reason="PRIVATE ERROR")
+    assert "PRIVATE ERROR" not in json.dumps(page.run(run))
+    folder.update_state(reason=locking.HANDOFF_BLOCKED)
+    assert page.run(run)["reason"] == locking.HANDOFF_BLOCKED
+    page.resume(run, {})
+    assert page.run(run)["outputs"]["result"]["value"] == "ship"
+
+
+def test_failed_first_launch_shows_existing_run(project):
+    def denied(folder):
+        raise OSError("no worker")
+
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight, spawn=denied)
+    result = page.start({**REQUEST, "plan_id": page.check(REQUEST)["plan"]["plan_id"]})
+    data = page.run(str(result["run"]))
+    assert data["status"] == "failed" and "resume" in data["actions"]
+
+
+def test_progress_refresh_reuses_only_unchanged_capture_checks(project, monkeypatch):
+    from pathlib import Path
+
+    from comitia import control
+
+    run = prepare(project, REVIEW, material=[project.root / "PRD.md"])
+    page = make(project)
+    ref = str(run.id)
+    copy = next(run.material.iterdir())
+    read = Path.read_bytes
+    reads = []
+    clock = Mock()
+    clock.monotonic.return_value = 60
+    monkeypatch.setattr(control, "time", clock)
+
+    def count(path):
+        if path == copy:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", count)
+    for _ in range(4):
+        page.run(ref, poll=True)
+    assert reads == [copy]
+    page.run(ref)
+    assert len(reads) == 2
+    clock.monotonic.return_value += 60
+    page.run(ref, poll=True)
+    assert len(reads) == 3
+    original = run.inputs.read_bytes()
+    run.inputs.write_text("{}")
+    with pytest.raises(web.ApiError):
+        page.run(ref, poll=True)
+    run.inputs.write_bytes(original)
+    page.run(ref, poll=True)
+    copy.write_bytes(b"x" * copy.stat().st_size)
+    with pytest.raises(web.ApiError, match="Captured material changed"):
+        page.run(ref, poll=True)

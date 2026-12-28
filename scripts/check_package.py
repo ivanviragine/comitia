@@ -84,7 +84,8 @@ def inspect(directory: Path, *, root: Path = ROOT) -> None:
         for path in source.rglob("*")
         if path.is_file()
         and "__pycache__" not in path.parts
-        and path.suffix in {".py", ".json", ".yaml", ".yml", ".md", ".txt", ".toml"}
+        and path.suffix
+        in {".py", ".json", ".yaml", ".yml", ".md", ".txt", ".toml", ".js", ".html", ".css"}
     }
     wheel = next(directory.glob("*.whl"))
     with zipfile.ZipFile(wheel) as archive:
@@ -108,6 +109,13 @@ def inspect(directory: Path, *, root: Path = ROOT) -> None:
         pyproject = archive.extractfile(prefix + "/pyproject.toml")
         if pyproject is None or pyproject.read() != (root / "pyproject.toml").read_bytes():
             raise ValueError("Source archive changed the reviewed project metadata")
+        for name in ("CONTRIBUTING.md", "SECURITY.md"):
+            try:
+                member = archive.extractfile(prefix + "/" + name)
+            except KeyError:
+                raise ValueError("Source archive is missing " + name) from None
+            if member is None or member.read() != (root / name).read_bytes():
+                raise ValueError("Source archive changed " + name)
         for name, payload in required.items():
             member = archive.extractfile(prefix + "/src/" + name)
             if member is None or member.read() != payload:

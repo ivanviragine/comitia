@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from comitia import store
+from comitia import locking, store
 
 Status = Literal["open", "resolved", "dismissed"]
 Severity = Literal["blocker", "advice"]
@@ -77,6 +77,8 @@ class Finding(_Model):
     severity: Severity = "advice"
     status: Status = "open"
     first_run: int
+    # A citation on its own does not prove the wording or quotes were replaced.
+    refreshed_in: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # True when this run raised it for the first time.
     new: bool = True
     raised_by: list[str] = Field(default_factory=list)
@@ -87,10 +89,22 @@ class Finding(_Model):
     objections: list[Objection] = Field(default_factory=list)
     dismissal: Dismissal | None = None
     notes: list[Note] = Field(default_factory=list)
-    # The words of the material its reviewers quoted when they first raised it.
+    # The words of the material its reviewers quoted the last time they raised it.
     quotes: list[str] = Field(default_factory=list)
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
+
+    def needs_judgment(self, who: str, *, shared: bool, fresh: bool) -> bool:
+        """The author can also link a fresh claim to a closed finding."""
+        mine = who in self.raised_by
+        return (self.status == "open" and (shared or mine)) or (fresh and mine)
+
+    def matches_claim(self, original: dict[str, Any] | None) -> bool:
+        """Authenticate participant content independently of the author's annotations."""
+        return original is not None and all(
+            original.get(key) == getattr(self, key)
+            for key in ("title", "detail", "severity", "quotes", "raised_by")
+        )
 
     @property
     def number(self) -> int:
@@ -124,6 +138,43 @@ class Outcome(_Model):
     failures: list[Failure] = Field(default_factory=list)
     # What else the run says at the top of its report, such as a session started again.
     notes: list[str] = Field(default_factory=list)
+
+    def matches_exchange(self, run: int, rows: list[dict[str, Any]]) -> bool:
+        """Each sealed claim has exactly one entry in the annotated review."""
+        claims = [row for row in rows if row["kind"] == "claims"]
+        originals = {row["id"]: row["value"] for row in claims}
+        if (
+            self.run != run
+            or len(claims) != len(originals)
+            or len(claims) != len(self.findings)
+            or originals.keys() != {f.id for f in self.findings}
+        ):
+            return False
+        for finding in self.findings:
+            raw = originals[finding.id]
+            if not finding.matches_claim(raw):
+                return False
+            original = Finding.model_validate(raw)
+            if (
+                original.id != finding.id
+                or original.first_run != finding.first_run
+                or original.refreshed_in != finding.refreshed_in
+                or original.turns != finding.turns
+            ):
+                return False
+        return True
+
+    def bind_annotations(self, rows: list[dict[str, Any]]) -> None:
+        """Freeze sealed content and author annotations before showing the plan."""
+        claims = {row["id"]: row["value"] for row in rows if row["kind"] == "claims"}
+        for index, finding in enumerate(self.findings):
+            original = Finding.model_validate(claims[finding.id])
+            original.notes = finding.notes
+            if finding.status == "dismissed" and finding.dismissal:
+                original.status, original.dismissal = finding.status, finding.dismissal
+                if not any(e.status == "dismissed" for e in original.history):
+                    original.history.extend(e for e in finding.history if e.status == "dismissed")
+            self.findings[index] = original
 
     def get(self, finding_id: str) -> Finding:
         wanted = finding_id.strip().upper()
@@ -170,7 +221,7 @@ def _readings(text: str) -> tuple[str, ...]:
 
 
 def check_evidence(
-    kind: str, text: str, *, current: str, prior: str | None
+    kind: str, text: str, *, current: str | tuple[str, ...], prior: str | tuple[str, ...] | None
 ) -> tuple[bool, str | None]:
     """Whether ``text`` is real evidence of a change; ``(ok, why not)``.
 
@@ -184,9 +235,17 @@ def check_evidence(
     wanted = normalise(text.strip(_QUOTE_MARKS))
     if len(wanted) < MIN_EVIDENCE_CHARS:
         return False, f"the evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-    if normalise(current) == normalise(prior):
+
+    # A phrase must appear in a single file or draft. Joining captures can
+    # manufacture a quote across the boundary between unrelated versions.
+    def readings(sources: str | tuple[str, ...]) -> tuple[str, ...]:
+        if isinstance(sources, str):
+            return _readings(sources)
+        return tuple(item for source in sources for item in _readings(source))
+
+    now, before = readings(current), readings(prior)
+    if now == before:
         return False, "the material did not change"
-    now, before = _readings(current), _readings(prior)
     if kind == "quote":
         if not any(wanted in reading for reading in now):
             return False, "the quote is not in the revised material"
@@ -212,6 +271,11 @@ def load(run: store.RunFolder) -> Outcome:
         reason = state.get("reason") or f"its status is {state.get('status', 'unknown')}"
         raise FindingError(f"Run {run.id} has no findings: {reason}.")
     outcome = Outcome.model_validate(store.read_json(run.findings))
+    return apply_annotations(run, outcome)
+
+
+def apply_annotations(run: store.RunFolder, outcome: Outcome) -> Outcome:
+    """Apply local notes and dismissals to the supplied findings."""
     for entry in _author_entries(run.author):
         try:
             finding = outcome.get(str(entry.get("finding", "")))
@@ -232,33 +296,70 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Split bytes first so a torn UTF-8 sequence cannot invalidate earlier lines.
+    for line in path.read_bytes().splitlines():
         # A line cut short by a crash is skipped, not a reason to lose the report.
         try:
-            entry = json.loads(line) if line.strip() else None
+            entry = json.loads(line.decode("utf-8")) if line.strip() else None
         except ValueError:
             continue
-        if isinstance(entry, dict) and "text" in entry and "at" in entry:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") == "dismiss_many":
+            batch = entry.get("entries")
+            if isinstance(batch, list) and all(
+                isinstance(item, dict)
+                and item.get("kind") == "dismiss"
+                and all(k in item for k in ("finding", "text", "at"))
+                for item in batch
+            ):
+                entries.extend(batch)
+        elif "text" in entry and "at" in entry:
             entries.append(entry)
     return entries
 
 
 def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
-    with run.author.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    line = json.dumps(entry, ensure_ascii=False).encode("utf-8") + b"\n"
+    with locking.exclusive(run.path / ".export"), run.author.open("a+b") as handle:
+        if handle.tell():
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                line = b"\n" + line
+        handle.write(line)
 
 
 def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
-    if not note.strip():
-        raise FindingError("A dismissal needs a note saying why.")
-    finding = load(run).get(finding_id)
-    if finding.status != "open":
-        raise FindingError(f"{finding.id} is {finding.status}; only an open finding is dismissed.")
-    _append(
-        run, {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
-    )
-    return load(run).get(finding.id)
+    return dismiss_many(run, [(finding_id, note)])[0]
+
+
+def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Finding]:
+    """Revalidate the whole approval and exclude posts until every dismissal is saved."""
+    from comitia import records
+
+    with records.lease(run):
+        current = load(run)
+        if not pairs or len({key.strip().upper() for key, _ in pairs}) != len(pairs):
+            raise FindingError("Choose one or more distinct findings.")
+        entries = []
+        for finding_id, note in pairs:
+            if not note.strip():
+                raise FindingError("A dismissal needs a note saying why.")
+            finding = current.get(finding_id)
+            if finding.status != "open":
+                raise FindingError(
+                    f"{finding.id} is {finding.status}; only an open finding is dismissed."
+                )
+            entries.append(
+                {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()}
+            )
+        # One JSON line per approval. A torn append cannot apply a prefix of a batch.
+        _append(
+            run, entries[0] if len(entries) == 1 else {"kind": "dismiss_many", "entries": entries}
+        )
+        updated = load(run)
+        return [updated.get(finding_id) for finding_id, _ in pairs]
 
 
 def note(run: store.RunFolder, finding_id: str, text: str) -> Finding:

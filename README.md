@@ -1,700 +1,266 @@
-# comitia
+# Comitia
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ivanviragine/comitia/main/docs/assets/comitia.jpeg" width="400" alt="Comitia logo with three AI agents around a code document">
 </p>
 
-**Comitia lets AI coding tools talk to each other.**
+Comitia runs human and AI discussions from YAML recipes. Use a second opinion, a structured debate, a document review or a council with a human chair. The same checked plan drives the CLI, Python API and local browser.
 
-Use it to check a diagnosis, get feedback on a document or message, debate a
-decision, or review a pull request. A YAML recipe defines who takes part, their
-instructions or personas, how they interact, and what the report focuses on.
+[Recipe concepts](docs/recipes.md) · [YAML reference](docs/recipes.md#yaml-reference) · [Browser walkthrough](docs/web-experience/WALKTHROUGH.md) · [Releases](docs/releases.md)
 
-- **Independent answers** (`answers`). Participants respond on their own before
-  Comitia brings their findings together.
-- **Consultation** (`consultation`). A lead asks one other participant questions
-  and follows up on the answers.
-- **Panel** (`panel`). A lead consults several participants. In a shared panel,
-  participants can also see one another’s replies.
+## First run
 
-Run a quick consultation from the terminal or use a recipe for a repeatable
-discussion. Recipe reports link their findings to the turns that produced
-them. When you check revised material against an earlier run, the report shows
-which findings still apply.
+Comitia 2 requires Python 3.11 or later. Install it with [uv](https://docs.astral.sh/uv/) and check the version.
 
-Use Comitia from Claude Code, Codex, Antigravity CLI, or Cursor CLI. Crossby
-powers the participants, which run through the coding-agent CLIs you already
-use. Each CLI uses its configured account and billing. [Crossby](https://github.com/ivanviragine/crossby)
-
-## Use it from your agent
-
-You’ll need Python 3.11+ and at least one supported coding-agent CLI signed
-in to its provider. From the project where you want to discuss material:
-
-```bash
+```sh
 uv tool install comitia
-comitia setup --skill-only --host codex
+comitia --version
 ```
 
-Use `claude`, `antigravity`, or `cursor` for another host. Omit `--host` to
-install the skill for all four. This setup writes the skill files. Make sure
-`comitia` is on your host’s PATH and open or reload the project in your host.
-After upgrading Comitia, use `--force` with `--skill-only` to replace an
-existing skill file after reviewing local edits.
+Check that the command prints a 2.x version, such as `comitia 2.0.0`. If you already use 0.x, [back up your projects and migrate your settings](#upgrading-from-0x) before running `uv tool upgrade comitia`. For a source install, run `uv tool install .` from the root of your checkout.
 
-In Codex, start with `$discuss`. In Claude Code or Antigravity CLI, use
-`/discuss`. You can also name the skill in a prompt:
+To keep an existing 0.x tool installation available, run `uv sync --locked --extra dev` in the checkout and activate its environment with `source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`). Check `comitia --version` again, then change to your project root and [migrate your settings](#upgrading-from-0x) before setup.
 
-> Use the discuss skill to have two AI participants challenge the rollout plan in `decision.md`. Show me the plan before running it.
+Choose the project's approval policy in `.comitia.yml` first. The default is `host`. To install the `discuss` skill in the project without changing permissions, hooks or existing skills, run `comitia setup --skill-only`. Add `--host claude`, `codex`, `antigravity`, `cursor` or `grok` to target one host. Use `--skill-only --force` only when you intend to replace a differing copy.
 
-Other things to ask:
+**Back up customized skills before running plain `comitia setup`.** It can overwrite `.claude/skills/discuss/SKILL.md` and `.agents/skills/discuss/SKILL.md` without asking. Codex, Antigravity and Cursor share the latter file. Grok Build keeps a differing copy in `.grok/skills`. Full setup also updates Claude Code settings and installs supported approval rules and hooks for `strict`. Changing policies later leaves existing rules in place.
 
-- “Have Claude and Codex check the diagnosis in `incident.md`. What evidence
-  would distinguish the likely causes?”
-- “Review `announcement.md` from the perspective of a new customer and a
-  skeptical editor.”
-- “Have two advocates argue the rollout options in `decision.md`, then ask a
-  lead to weigh the trade-offs.”
+See [host setup and approvals](docs/hosts.md) for host-specific instructions. Run `comitia --version` or `comitia -V` to see the installed version, including any release candidate suffix. Both work outside a project.
 
-The `discuss` skill chooses or writes a recipe and shows the plan, including
-the providers that receive the material. With the default `approval: host`,
-your host’s permission flow decides whether the run starts. Inspect participant
-status before using the findings. A partial report can contain useful findings
-from the participants that answered. [Approval](#approval)
+[Crossby](https://github.com/ivanviragine/crossby) runs participants through your coding tools. Each uses its configured account and billing. In Codex, invoke the skill with `$discuss`. In Claude Code or Antigravity CLI, use `/discuss`. For example, ask “Have two people challenge the rollout plan in decision.md. Show me the plan before running it.”
 
-### Configure host approvals
+The first example needs Claude Code installed and signed in. You can also use human participants without a model account.
 
-Run `comitia setup --host claude` to configure Claude Code’s read-only commands
-and sandbox exclusion as well as installing the skill. If you choose
-`approval: strict`, run `comitia setup --host YOUR_HOST` to add the approval
-rules or hooks for that host. Strict mode expects the plain `comitia run`
-command on PATH. Claude Code may ask you to trust the project before it loads
-its settings.
-
-### From Codex
-
-`comitia setup` installs the `discuss` skill for Codex in `.agents/skills`.
-Under `approval: strict`, it adds a rule in `~/.codex/rules/comitia.rules` that makes Codex ask
-before every `comitia run`, `dismiss`, `post`, `resume` and `import-journal`
-(a `prompt` rule wins over any `allow`), and comitia's hook in
-`~/.codex/hooks.json`, which stops a wrapped one. Codex runs a new hook only once
-you trust it, so open `/hooks` in Codex and trust comitia's.
-
-Under Codex, a run counts as approved when it passes through Codex's own
-approval path, whoever your Codex settings send that to: you, or Codex's
-automatic reviewer if you set `approvals_reviewer = "auto_review"`. That is a
-choice you made in Codex, so comitia follows it, and the run records that it
-was approved through Codex. Before counting on it, comitia asks Codex itself
-(`codex execpolicy check`) whether the rules Codex loads (yours, and a trusted
-project's) make it ask for the command as you gave it, and asks Codex's app
-server whether it would run the hook, enabled and trusted. comitia counts on
-your Codex configuration as written, so a Codex started with configuration on
-its command line (`-c`, `--enable`, `--disable`, `--ignore-rules`,
-`--ignore-user-config`, `-a`, or a profile that changes its rules, hooks or
-approvals) is refused, as is one started with
-`--dangerously-bypass-approvals-and-sandbox`, which skips its approvals.
-
-comitia reads those from the command line of the Codex session it runs
-under, so start that session with `codex --no-daemon`. A plain `codex` runs
-its sessions in Codex's shared background server (`codex app-server`), which
-also runs the sessions of Codex's IDE extension and desktop app. Under that
-server, comitia cannot see how a session was started, so it refuses.
-
-Codex keeps each conversation's approval setting with the conversation. With
-the automatic reviewer on, the background server can give a conversation a
-setting that turns down every command a rule asks about, without asking anyone,
-and `codex resume --no-daemon` carries that setting over. comitia reads the
-setting from the conversation's log and says so before the run. To change it,
-type `/permissions` in Codex and choose "Ask for approval".
-
-Inside Codex's sandbox comitia cannot write its records, and the tools it
-starts cannot reach their companies, so Codex asks to run it outside the
-sandbox, and that request takes the same approval path. A command with a
-variable set in front (`COMITIA_HOME=... comitia run`) is refused like a
-wrapped one: Codex's rules may not see the start of it.
-
-If the host keeps the command in a sandbox that blocks a child Codex process,
-that participant can fail and the report shows the partial result. Use Codex’s
-normal approval prompt for the exact previewed command, or start the same
-recipe from Claude Code or your terminal if your host policy permits it.
-
-### From Antigravity
-
-`comitia setup` installs the `discuss` skill for Antigravity CLI (`agy`) in
-`.agents/skills`. Under `approval: strict`, it adds a hook in
-`~/.gemini/config/hooks.json`, the hooks file Antigravity reads as it starts (a
-project's `.agents/hooks.json` loads only once a session is under way, too late
-for its first command). The hook makes Antigravity always ask you before every
-`comitia run`, `dismiss`, `post`, `resume` and `import-journal`, in any mode
-and whatever you answered "always allow" to before, and it stops a wrapped one.
-Before counting on that prompt, comitia checks that the hook is there and on,
-for each tool Antigravity runs a shell command with, and that nothing else
-names a hook `comitia`. An Antigravity started with
-`--dangerously-skip-permissions` (which runs every command unasked, past the
-hook's question) or with `--settings` is refused.
-
-### From legacy Cursor
-
-`comitia setup` installs the `discuss` skill for Cursor CLI in
-`.agents/skills`. Under `approval: strict`, it adds a hook in
-`~/.cursor/hooks.json`, which makes Cursor ask before every `comitia run`,
-`dismiss`, `post`, `resume` and `import-journal` and stops a wrapped one. As
-for Cursor, the question goes down the approval path you set: you, or Cursor's
-auto-review. A Cursor started with `--force` or `--yolo`, or set to Run
-Everything (`approvalMode: unrestricted`), runs every command not refused
-outright, past the hook's question, and is refused; so is one whose settings
-(`~/.cursor/cli-config.json`, a project's `.cursor/cli.json`) allow `comitia`
-commands.
-
-### From Grok Build
-
-`comitia setup --host grok` installs the discussion skill in `.grok/skills`.
-Grok Build can participate in recipes. For actions that require host approval,
-use a terminal or approve them from the Comitia page.
-
-
-## Use it in the browser
-
-```bash
-comitia ui        # in your project; opens a local page
+```sh
+comitia check second-opinion --goal "What assumption should we test first?"
 ```
 
-The page does everything the commands do: pick a recipe and files, read the
-plan, approve it, watch who is writing, read the report with every source turn
-in place (and, for a consultation or panel, the whole discussion), add notes,
-dismiss findings, check again, resume a stopped run, compare two runs, and edit
-recipes in a form or as YAML. Comparing two runs puts their participants,
-sessions and counts side by side; when one is a check again of the other, or of
-a run before it, each finding gets one row with its status in both, and two
-unrelated runs have their findings listed apart, since the same ID names a
-different point in each.
+Review the plan and execute the printed command to send the question. When approval is required in your terminal, Comitia shows the plan and session limit again before asking. To use the local browser instead, run `comitia ui`. For `strict` approval, start it in your own terminal. See [browser approvals](docs/hosts.md#browser-approvals) and the [browser walkthrough](docs/web-experience/WALKTHROUGH.md).
 
-In the recipe form, the model and effort lists follow the tool you pick: they
-come from Crossby's own catalog, so only what that tool takes is offered.
-Both PR review starters use GPT-6.2 Sol for correctness and Sonnet 5.6 for tests.
-The full review uses Opus 5.6 for security. For these Claude models, use
-[Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config).
+In the browser, choose **New run → I’ll lead**, enter a goal, review the resolved human-council plan and approve it. Select one or more people in **To**, or type a leading `@` and confirm a recipient. Mentions inside a question do not change who answers. Each question uses one round. **Close panel** lets you finish early. The result shows your exact decision above the published record.
 
-It listens on loopback only, with a fresh access token each start, and refuses
-requests from any other page. Under `approval: host` (the default) and `none`
-it approves runs, resumptions, posts and dismissals however `comitia ui` was
-started: your host's own permission flow let it start, as it lets any command.
-The run records `the page (approval: host)`. Under `approval: strict`, or for a
-recipe that tightens to it, it approves only when you started `comitia ui`
-from your own terminal; started any other way (by an agent, say) it shows
-everything and approves nothing. Files it reads as material must be inside the
-project.
+Choose **Let them discuss** for two shared rounds and a transcript. Speakers see earlier rounds. Watch committed turns as they arrive. A scheduled speaker can answer only when called. Start a new run for a new question. Reusing an exchange only produces new outputs from permitted saved evidence.
 
-A new review takes files of the project, a pull request by number, or a Git
-range. For the last two the plan shows the diff it fetched; approving fetches
-it again, and a diff that changed since is refused as a changed plan.
+Independent reviews let you filter findings, inspect evidence, add notes and preview Markdown or a verified pull request review. A partial review with zero claims can still be missing responses. Critiques show the accepted draft, with comparisons when earlier versions are published. Delphi displays published aggregates only. A small group can still make estimates identifiable.
 
-## Use it from the terminal
+An eligible chair draft can survive a refresh in this tab until the request changes. After an interruption, refresh and check the active request. A queued reply needs no resubmission. If the worker cannot start, check the run folder permissions and process limits, then resume the same run. If the previous call’s outcome is unknown, retrying can duplicate work. Check the run before approving a retry or skip.
 
-Ask one agent to question another about a diagnosis.
 
-```bash
-comitia converse claude codex \
-  --goal "Check the proposed cause in incident.md. What evidence would confirm it?"
-```
+### Browser walkthrough
 
-For a recipe run, pick a starter or [write your own](#a-recipe). This example
-reviews a document and checks a revised version against the earlier findings.
+Open a finding’s source turns to inspect committed answers, including the run number for earlier evidence. **Captured material** shows the original files as reviewed. The saved HTML includes expandable cited turns for offline reading. Treat that file as sensitive. Anonymous estimates and unpublished private replies stay hidden. Independent replies stay private until published, including in a shared exchange. Publish a transcript to inspect individual revision reasons. Older HTML files may still contain unpublished replies. Keep those copies private.
 
-```bash
-comitia recipe new my-review --from prd-review   # writes recipes/my-review.yml
-comitia check my-review --material PRD.md         # the plan; starts no agent
-comitia run my-review --material PRD.md           # shows the plan, asks, runs, prints the report
-# ...edit PRD.md...
-comitia note F2 --text "added an owner per gate"  # a claim, never evidence
-comitia dismiss F4 --note "panels stay"           # the author's call
-comitia run my-review --material PRD.md --prior last   # every earlier finding gets a verdict
-```
+## Design the result first
 
-The starters' Gemini participants use `gemini-helium`. Change it to
-`gemini-4-neon` for faster responses or keep it as Helium for the newest
-Gemini capability in Comitia.
+Use one recipe for each job. Start with the output the user needs and work back to the exchange.
 
-To review code, use the `pr-review` starter: four reviewers read the same diff,
-each through one lens (correctness, security, design, tests), held to the same
-rules: report only what this change should change, show a blocker with an input
-and its wrong result, and report nothing that is fine. For a change that
-touches only tests and docs, `pr-review-light` drops the security lens.
+- **Participants** contribute as named humans or agents. A role owns its turns and findings.
+- **Exchange** sets speaking order, visibility and limits. The owner receives direct responses, a transcript, an accepted draft or anonymous statistics from committed records.
+- **Lead** is optional. Name an existing participant or give the lead its own role. A moderator can close with an answer. Only a lead with `authority: decide` can make a binding decision. Preserve the exact final turn. A missing final turn means there is no verdict.
+- **Synthesizer** is optional. It sees only the selected inputs and returns all authored sections together. It may group claims by reference. Comitia checks membership and severity, and retains each original ID. A failed synthesizer leaves direct results intact.
+- **Outputs** have a name, type and source. Mark exactly one primary when asking for several. Report the author's identity and the status of each output. A recommendation may disagree with the lead.
 
-```bash
-comitia check pr-review --pr 123            # a pull request's diff, through gh
-comitia check pr-review --diff main...HEAD  # or any Git range in the project
-```
+## Choose the exchange
 
-The diff is saved in comitia's store, outside the working tree, and the command
-`check` prints runs that saved copy. Reviewers may read the rest of the project
-for context, so check out the code under review first.
+| Exchange type | Use it when | How the result is built |
+| --- | --- | --- |
+| Independent | Get separate opinions or review a change | Each role responds privately. Request responses or attributable findings. |
+| Consultation | A lead needs follow-up with one expert | The lead directs questions and closes with an answer. |
+| Panel | A chair needs specific people to weigh in | The chair chooses recipients. Shared replies reach peers on later dispatches. Private replies go to the chair. |
+| Discussion | Let peers build on earlier rounds | Use shared visibility for peer feedback. Participants contribute once per round. An optional lead closes. |
+| Debate | Compare assigned positions | Define each advocate's stance. Run opening, rebuttal and closing rounds. Add a deciding lead for a verdict. |
+| Critique | Improve one draft | Name a reviser. Critics address a version. In private rounds, only the reviser and closing lead see all critiques and revision reasons. Critics see the revised draft. Return the last accepted artifact. A failed revision retains that artifact and skips the lead’s closing decision. |
+| Delphi | Estimate under uncertainty | Collect private numbers. Publish only mean or median at the chosen precision once the minimum response count is met. Small groups can still reveal individual values. |
 
-| Command | What it does |
-| --- | --- |
-| `recipe new NAME [--from STARTER]`, `recipe list` | Write a recipe; list recipes and starters |
-| `check RECIPE --material FILE... [--diff RANGE] [--pr NUMBER]` | Show the plan: participants and report writer, companies on each route, what each can read, the most sessions |
-| `run RECIPE --material FILE... [--diff RANGE] [--pr NUMBER] [--goal TEXT] [--prior RUN] [--plan ID] [--background]` | Run the approved plan; returns when it ends |
-| `status [RUN]`, `report [RUN]`, `runs`, `stop [RUN]` | Who is writing; the report; past runs; stop a run |
-| `import-journal JOURNAL --material FILE... [--check] [--plan ID] [--background]` | Make a report of an earlier `crossby converse` consultation, with your approval, so it can be checked again like any run |
-| `resume RUN [--check] [--background]` | Take a stopped run up from where it stopped, with your approval; `--check` shows what it keeps and runs |
-| `note FINDING... --text TEXT`, `dismiss FINDING... --note TEXT`, either with `--from-file FILE` | Record what was done; dismiss with the author's approval, once for all the findings named. The file has one `ID: text` line per finding |
-| `post [RUN] [--finding ID...] [--markdown]` | Post the findings on the pull request the run reviewed, with your approval; or print them as Markdown |
-| `setup` | Install the `discuss` skill in each host; under `approval: strict`, also the approval rules and the hook that keeps them honest |
-| `ui [--port N] [--no-open]` | The page, on loopback |
-| `converse ASKER RESPONDER --goal TEXT`, `converse --continue DIR` | A quick consultation between two agents, with no recipe or plan ([below](#quick-consultations-from-the-terminal)) |
-| `panel NAME --goal TEXT` | A lead consults the members of a panel recipe in `.comitia.yml` (or `.crossby.yml`) |
+## Choose a built-in recipe
 
-Every command takes `--json`. Exit codes: 0 done (a partial result is flagged
-in the output), 1 error or failed run, 2 plan refused, 3 not approved.
+Run `comitia recipe list` and prefer the recipe the user requests. Copy a built-in recipe with `comitia recipe new NAME --from BUILTIN` to customize it.
 
-Run reports show provider-reported input, output, cache, and total token counts
-by tool. Each metric includes how many agent turns reported it, including failed
-attempts. Missing counts are shown as unavailable, and zero stays zero. Cache
-counts retain the tool's accounting semantics. The same data is available in
-`report --json` under `sessions.tokens_by_tool`.
+| Built-in recipe | Purpose | Primary output |
+| --- | --- | --- |
+| `second-opinion` | One independent expert, zero synthesis | Responses |
+| `prd-review` | Review a specification or plan | Grouped findings |
+| `pr-review` | Review correctness, security, design and tests | Grouped findings |
+| `pr-review-light` | Review a docs or tests change | Grouped findings |
+| `message-test` | Compare isolated buyer and skeptic personas. Supply `personas/buyer/instructions.md` and `personas/skeptic/instructions.md`. | Responses |
+| `deep-review` | Question one critic and track issues | Lead answer |
+| `decision-debate` | Weigh adopting a proposal against keeping the current approach | Decision |
+| `discussion` | Operations and Support share two rounds | Transcript |
+| `human-council` | A human chair directs a panel | Human decision |
+| `brief` | Turn two independent views into a document | Templated brief |
 
-## A recipe
+See the [full PR review](src/comitia/builtins/pr-review.yml) and [light PR review](src/comitia/builtins/pr-review-light.yml) recipes for the model and effort assigned to each reviewer. Run `comitia check pr-review --pr NUMBER` to inspect the plan and any provider restrictions before launch.
 
-This recipe gives a diagnosis two independent readers. The investigator checks
-the evidence while the skeptic looks for competing explanations.
+## Write your own recipe
+
+In the browser form, choose a tool to see its Crossby model catalog and supported effort levels. Choose **Custom model…** for another model ID. Select a project persona folder or write instructions. Participants can also use discovered skills and MCP servers. A lead may be a participant or a dedicated role. Use `stance` only for discussion and debate speakers. Review the plan to verify the requested access.
+
+Use **Recipes** in the browser to configure the participants, lead, exchange, named outputs and optional synthesizer. Inspect YAML, review the draft flow and choose **Save and check** to verify the saved copy. See the [two-question panel with a summary](docs/examples/chair-summary.yml).
+
+Customize a built-in recipe or save your own YAML under `recipes/NAME.yml`. Each participant needs a distinct ID and either `tool` or `human: true`. An existing participant can become the lead through `lead.participant`. Give a separate lead its own tool or human role. Use a synthesizer only for authored outputs or grouping findings.
+
+These additional examples work from the checkout. You can also copy the files into a project's `recipes/` directory.
+
+| Goal | Command to check the recipe | What comes back |
+| --- | --- | --- |
+| [Discuss a rollout](docs/examples/discussion.yml) | `comitia check docs/examples/discussion.yml --goal "How should we roll out offline access?"` | Two rounds of shared turns. Each speaker sees the previous round. |
+| [Revise a draft](docs/examples/critique.yml) | `comitia check docs/examples/critique.yml --material README.md` | One initial file, the last accepted text and its revision history. The input file stays unchanged. |
+| [Estimate an effort](docs/examples/delphi.yml) | `comitia check docs/examples/delphi.yml --goal "How many days to migrate 200 reports?"` | Three people each submit a number per round. Only the aggregate feeds the next round. |
+| [Summarize a discussion](docs/examples/summary.yml) | `comitia check docs/examples/summary.yml --source RUN` | Replace `RUN` with the discussion's ID. One fresh synthesizer reads shared turns. No speaker is called again. |
+
+## Check, approve and follow through
+
+1. Run `comitia check RECIPE --goal "Question"` or supply `--material FILE`, `--pr NUMBER` or `--diff RANGE`. A goal and material can be combined. Use `--params '{"key":"value"}'` for declared parameters. Show the plan, including audience, providers, roles, limits, output sources and any warnings. Address refusals before launch.
+2. Use the exact `comitia run` command printed by check. Use plain commands with the same project and `COMITIA_HOME`. The project's `.comitia.yml` sets approval. The default `host` uses host permissions or terminal confirmation. `strict` requires explicit approval through a supported host or the user's terminal. `none` permits unattended runs. Recipes can tighten the policy. Respect refusals.
+3. Check `comitia status RUN --json`. For a waiting human, show only their request and obtain their actual answer in the required format. Submit it with `comitia resume RUN --role ROLE --request-id ID --reply 'REPLY'`. A chair can send `{"question":"What fails?","to":["delivery"]}` or `{"final":"Hold the release"}`. Resume a stopped run with `comitia resume RUN`. Never fabricate a human turn or replay an uncertain delivery.
+4. Read `comitia report RUN --json`. Return the primary result, missing contributions, disagreements, artifact references and the HTML path. A partial review with no findings is inconclusive.
+5. For a new synthesizer, check a recipe containing only authored outputs with `comitia check OTHER --source RUN`. Use only the original recipe's allowed `reuse_inputs`. Omit new material, parameters and goal. The original exchange stays sealed. A saved discussion without findings can also be checked with the original roles and exchange and only a findings output.
+
+### Access and provider limits
+
+Pass `--material` once per file. Participants see project-relative paths such as `src/checkout.py` and `tests/test_checkout.py` alongside the captured text. For files outside the project, Comitia labels each file with its basename. Rechecks use the same labels for both revisions. Numbered filenames in the run directory are for storage only.
+
+`comitia consult` checks a panel or consultation and prints a run command. Every executable plan lists providers, required blocks and the maximum session count. `providers` limits which companies can receive material. Unknown routes are refused when an allowlist is set. `require_blocked` adds restrictions such as `web` or `reads_outside_workspace` to the default file edit and shell write blocks.
+
+A participant with project access whose tool cannot search receives up to 300 relative project paths for navigation. Isolated roles never receive this list.
+
+When Gemini leads a panel or consultation through `antigravity-cli`, Comitia asks for a structured reply. If the entire `final` string is another `{"final":"answer"}` with nonblank text, Comitia treats it as a duplicate wrapper and removes one layer before saving the turn. Use a different field name if the answer itself should be literal JSON.
+
+AI synthesizers and AI Delphi respondents must be unable to read outside their workspace. The `message-test` recipe explicitly requires this too. The examples use Claude Code for isolated writing. The Codex backend tested here can participate in ordinary exchanges but cannot enforce this boundary. Check the installed tool's preflight before relying on it. Choose a compatible tool or a human and check the new plan if it is refused.
+
+### Recovery and reuse
+
+Use `comitia resume RUN --check` (optionally `--json`) to repeat preflight, see committed and possible remaining turns, check version changes and estimate the maximum additional sessions. Interactive terminals and the browser show this work summary for recovery before asking for approval. Use `--check --uncertain skip` to exclude uncertain calls from the quota check, or `--check --uncertain retry` to include retries. Delphi shows the approved session limit and keeps partial progress private. The preview leaves the run unchanged. Earlier closure or skipping uncertain work can reduce that limit.
+
+- In an independent exchange, agent participants run concurrently within each phase. Human turns pause the schedule one at a time. Calls using a quota-managed tool in the same phase run in sequence to avoid overlapping usage measurements. Responses, votes and finding IDs follow recipe order even when the agents finish out of order.
+- If an interrupted export leaves missing or stale files, use `comitia report RUN --rebuild` on a finished run. This regenerates the JSON, Markdown and HTML reports from the saved records without making provider calls.
+- Append `--background` to a checked run or resume command to return immediately. Ctrl+C stops the UI without cancelling its background runs. Use `comitia runs` to find IDs and `comitia stop RUN` to request cancellation. Inspect `status`, `actions` and `pending` before resuming. A resume requires fresh approval and reuses committed turns. When every role is human, a resume uses the verified material copies even if the original file or PR has changed. Runs with agents still check the live inputs. A dependent review keeps the findings snapshot approved for its prompts. If you dismiss an inherited open finding while the review is paused, the published findings honor that dismissal without forwarding the new note. To include new notes in the prompts, check a new plan against the annotated run. Stricter approval required at start or resume stays with the run and any future use of its evidence.
+- Resume needs the run’s saved call history. If `records.json` is missing, restore it from the same run before resuming. Starting over can repeat paid calls.
+- Resume rechecks all approved agents, including those with saved answers. Keep those tools available until the run finishes. Comitia checks the installed CLI version again before each agent call. If the check detects an update, Comitia stops for reapproval. The check cannot prevent replacement of the executable in the interval between verification and launch. If only installed tool versions changed, review the differences before approving resume. A coding agent with a valid `host` or `strict` approval path receives a preview and exit code 3. Review the changes, then repeat the command with the exact `--confirm-versions` argument shown. It includes the run number, confirmation ID and readable version changes so they appear in the host’s approval prompt. On Windows the argument is a single shell-safe word. Copy it verbatim. During a private handoff the preview names tools and omits role IDs. A confirmation ID distinguishes changes to different seats using the same tool. A different run or version change requires its own preview. Embedded callers pass `show_changes` to `api.resume` to present the differences. Dispatch checks those exact versions again. Changes to the inputs, access rules or provider routes still require a new plan.
+- If the worker cannot list project files, restore directory access and resume the failed run. No provider attempt was used. If workspace setup left files behind, check the participants folder named in the diagnostic.
+- If an agent call was interrupted before its outcome was recorded, read `comitia status RUN`. Choose `comitia resume RUN --uncertain retry` to retry uncertain calls with attempts left, or `--uncertain skip` to keep them missing. A retry could duplicate work. Completed turns stay committed and exhausted calls stay missing.
+- Comitia retries invalid replies and unclassified session failures within the approved attempt limit. A transient preflight refusal gets a short delay before retry. Timeouts, rate limits and permanent refusals leave that contribution missing without spending another session.
+- If the lead closes before asking a question and participant responses are the primary output, the run is partial. The report marks the responses missing.
+- When no participant completes a turn, Comitia skips synthesis and marks its outputs missing. It also skips a writer with no visible input from its selected sources. A completed review with zero findings still supplies valid claims input. Foreground `run` and `resume` exit 1 when every call fails. Delphi requires at least one published aggregate for synthesis and a successful exit. The report stays `partial` so diagnostics and usage remain available. Partial runs with committed work can still exit 0. Check the report status and missing outputs in automation.
+- On a failed or partial run, read `diagnostics` in the JSON report. Check quota, sign-in or model availability before retrying. Keep completed results and explain which outputs are missing. A failed synthesizer leaves direct results available.
+- `--source` requires a sealed exchange with completed contributions visible to the requested synthesizer. A completed review with zero findings can supply empty claims. A run with no completed contributions cannot be reused. A partial exchange stays partial when rewritten. A synthesizer failure alone does not invalidate a complete exchange.
+- `--prior RUN` or `--prior last` rechecks earlier findings against revised material at the same paths with the same roles and exchange. `last` searches completed and partial reviews of this recipe, matching files or the original PR or diff selection. A recipe in the project’s `recipes/` folder has the same name whether selected by short name, relative path or absolute path. If both extensions exist, the short name selects `.yml` and the explicit `.yaml` path stays distinct. Files outside that folder keep separate identities. Check pins the chosen number. If the latest identifiable match has a damaged plan or evidence, check suggests an older verified number when available. A plan too damaged to identify its recipe, roles or material cannot be matched. Confirm the selected run number in the plan. Select it explicitly to change the review you are comparing against. Each captured PR records its host, owner and repository. If an older snapshot lacks that identity or the repository has moved, start a new run with `--pr` and no `--prior` from the current repository. Approve a fresh plan for older stopped independent rechecks and for paused extractions whose session budget has changed. Earlier text may reach reviewers again. Both reuse paths preserve stricter approval and required blocks. Repeat or narrow any provider allowlist. Choose one of `--prior` and `--source` per plan.
+
+## Track findings
+
+Completed and partial reports show `sessions.by_role`, including attempts, observed models, claims stated before grouping, model time and provider-reported costs and tool steps. Counts include retries. If attempts lack session records, `count` and `session_seconds` are `null`. `recorded_count` shows how many sessions were logged. Missing measurements stay unknown. Partial coverage shows the number of reporting sessions. A tool step can represent a call or a round, depending on the provider. Usage is withheld during human turns and for anonymous Delphi runs.
+
+A claim is an issue raised by a participant. Comitia records a validated claim as a finding with a stable ID, status and history. Grouping preserves each finding and its severity.
+
+If a stalled reader blocks a handoff for ten seconds, close that reader and resume the stopped worker. During a private human turn, CLI and browser history hide the goal, material and finding counts. Use the live request for the current turn. During handoff, new JSON, Markdown and HTML exports omit the pending request. Comitia withholds the saved HTML link because earlier exports may contain another recipient’s prompt. Wait for the run to finish before annotating or exporting findings. A matched finding keeps its ID and history. When a reviewer raises it again, the report uses the latest wording, quotes and strongest current severity. A dismissed finding keeps the original and records the objection. Address the requested issues by ID. Record changes with `comitia note F3 --run RUN --text "what changed"`. Recheck the same material path with `--prior RUN` on check. A resolution requires judgment and verified evidence. Independent reviewers commit current claims before seeing earlier findings, author notes or verdicts. When a reviewer has fresh claims, every recheck verdict must include `matches`. Use the 1-based numbers of claims that repeat the reviewer’s own earlier finding, or `[]` for no matches. Interactive reviewers use `same_as` during extraction. A linked dismissal remains dismissed and records the objection. Unlinked claims with new wording are treated as new findings. When matching fails, check flagged claims against earlier dismissals before acting. Dismiss only at the user's direction with `comitia dismiss F3 --run RUN --note "reason"`. For batches use several IDs or `--from-file FILE` with one `ID: reason` per line.
+
+Preview with `comitia post RUN --finding F3`. Verify the repository, PR number and commit. Posting sends individual findings, so select one representative per duplicate group. Only after authorization, repeat the selection with `--confirm DIGEST`. A mismatch returns exit code 3 with a fresh preview and sends nothing. Review the new preview and obtain approval again. Use `--markdown` for local export. After a confirmed rejection, correct the cause and approve another attempt. If delivery is uncertain, inspect the PR before taking any further action. Comitia blocks overlapping findings while delivery is uncertain. Only after verifying that the review is absent, use `comitia post RUN --mark-undelivered TOKEN` with the attempt token from the preview. This records your check. Preview and approve a fresh post separately.
+
+## Example with two authored outputs
+
+Save as `recipes/advice.yml` and run `comitia check advice --goal "Where should we test first?"`. The analyst supplies a direct response. A fresh synthesizer returns both the recommendation and the plan in one call.
 
 ```yaml
-# recipes/diagnosis.yml
-format: answers
 participants:
-  - id: investigator
-    tool: claude
-    instructions: Trace the proposed cause back to the evidence.
-  - id: skeptic
-    tool: codex
-    persona: personas/incident-skeptic
-limits: {turn_timeout: 15m}
-report_instructions: Separate observations from hypotheses and rank the next checks.
-# providers: [anthropic, openai]   # every company the material may reach
-# synthesizer: {tool: codex}       # who writes the report (default: the first participant)
-# require_blocked: [reads_outside_workspace]   # isolation requires Claude Code
+  analyst: {tool: claude}
+exchange: {type: independent}
+synthesizer: {tool: claude, inputs: [goal, responses]}
+outputs:
+  view: {type: responses, source: participants}
+  advice: {type: recommendation, source: synthesizer, primary: true}
+  next: {type: plan, source: synthesizer}
 ```
 
-Save the recipe as `recipes/diagnosis.yml` and create
-`personas/incident-skeptic/instructions.md` with a brief such as “Find plausible
-alternative causes and say what evidence would distinguish them.” Check the plan
-and use the run command it prints.
+If a plan depends on constraints in a file, include `material` in `synthesizer.inputs` only when the synthesizer is authorized to see it. For example, a total weight and a crate count cannot establish how to divide a shipment. A synthesizer with only those figures should ask for the packing limits before proposing a split.
 
-```bash
-comitia check diagnosis --material incident.md \
-  --goal "Weigh the likely causes and identify the next check."
-```
+If a synthesizer requests exchange evidence but cannot see any, the plan warns the owner. The report also checks what actually reached the synthesizer. For example, private panel replies cannot support minutes from `shared_turns`. Select an authorized verdict or reconsider the recipe before running it.
 
-Use `tool: grok` for Grok Build and `tool: cursor` for legacy Cursor. They
-can take separate seats in one recipe. The web editor shows models from the
-signed-in Grok account. Choose an explicit Grok model to set reasoning effort.
-Existing legacy Cursor recipes still use `cursor`. For a seat previously
-configured for the unified executable through `cursor`, change the tool to
-`grok` and check the model ID and provider allowlist.
+For `plan` and `recommendation` outputs, `comitia check` warns when the synthesizer’s inputs omit a supplied goal (including parameters) or material. The report repeats the warning in each available affected output’s `diagnostic`. Check the proposed steps against the original constraints. Comitia validates the structure of the reply. Factual accuracy still needs review.
+
+For a document, use a template containing `$body`. A custom output takes a flat mapping such as `fields: {owner: string, days: integer}` and can use `$owner` and `$days` in its template. Supported fields are string, integer, number and boolean. Rendering never executes template code.
+
+## Shared quota and usage
+
+Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort. For approvals under Grok Build, run Comitia in your own terminal or start the browser there.
+
+To compare quota across accounts, give an eligible AI participant or lead up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
 
 ```yaml
-providers: [xai, cursor]
-participants:
-  - {id: grok, tool: grok, model: grok-4.7, effort: high}
-  - {id: cursor, tool: cursor, model: composer-2.5}
+tool: grok
+model: grok-4.7
+capacity_candidates:
+  - {tool: antigravity-cli, model: gemini-helium, effort: medium}
 ```
 
-A participant has a `tool`, and optionally a `model`, an `effort`, and either
-`instructions` (a file or text) or a `persona` folder holding
-`instructions.md` and optional text reference files.
+`comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
 
-A participant can also get `skills`: folders of the project that each hold a
-`SKILL.md`. They are copied, as they were when the plan was built, into a
-folder of the participant's own, in the place its tool looks for skills. The
-plan lists them, and a changed skill is a changed plan. A participant with
-skills or a persona answers from that folder, is told where the project is,
-and may read it. Only an isolated recipe keeps a participant to its own folder.
+Automatic selection requires a verified model-to-pool mapping. Crossby 0.91 supports this for specific Grok Build and Antigravity models. A visible account balance alone does not establish that mapping. For example, the provider may label a pool “Gemini Neon” while the CLI accepts `gemini-4-neon`. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
-```yaml
-  - {id: security, tool: claude, skills: [skills/threat-model]}
-```
+**Isolated roles.** Crossby 0.91 has no tool that both enforces workspace isolation and reports a verified model quota pool. For AI synthesizers, Delphi respondents and other roles requiring isolated reads, omit `capacity_candidates` and use a fixed tool that passes isolation checks, such as `tool: claude`. You can still compare quota for other eligible roles in the same recipe. Check the plan before approving it.
 
-A participant can also get MCP servers for the run, on top of the ones its
-tool already has: `mcp` names servers defined in the project's `.mcp.json`.
-Like skills, they put the participant in a folder of its own, from which it
-can still read the project. Their tools run without asking, since nobody is
-there to approve a call, and an MCP server can do whatever it does, so the
-plan names each server and says so. A server's definition is never copied
-into the run; if it changed after you approved the plan, the run stops.
-Claude Code, Codex and Antigravity take them; other tools are refused in the
-plan. An environment entry such as `"TOKEN": "${TOKEN}"` is forwarded from
-your environment on all three.
+A private recheck budgets judgments only for eligible authors. In a shared review, all reviewers may be asked about open findings. The session limit remains a conservative ceiling.
 
-```yaml
-  - {id: docs, tool: claude, mcp: [internal-docs]}
-```
+The plan ID covers the selected tools and models. Reading timestamps and remaining quota can change. If check proposes a different assignment, review and approve a new plan. Resume keeps the original assignment and checks remaining demand. A provider can still refuse a call after approval.
 
-Antigravity (Gemini) has no search tool when it runs unattended: it can only
-read files whose paths it already knows. Left to guess, it can spend a whole
-turn opening names that do not exist, so comitia gives it the project's file
-list (the first 300 paths, shallowest first, from Git where there is a
-repository), and a turn that runs out of time is not tried again. A
-repository-wide check is still slow. `search_commands: true` on a participant lets it run search and read
-commands (`rg`, `grep`, `ls`, `cat`, `git grep`, ...). Antigravity cannot tell
-such a command from one that also writes, so the plan then says that writes
-are not blocked for that participant. Keep it off for material you do not
-trust, such as a pull request from outside; the `pr-review` starter leaves it
-off. Other tools ignore the setting.
+Completed and partial reports show available input, output, cached and total token counts per tool and how many attempts reported each. Missing values remain unknown. Cumulative session figures stay out of invocation totals. Pending human requests and Delphi results hide session details.
 
-```yaml
-  - {id: design, tool: antigravity-cli, model: gemini-helium, search_commands: true}
-```
+`crossby stats --all-projects` includes local Comitia provider attempts, including failures. Comitia supplies the project path, provider, model, effort, timing, outcome and reported usage. These records omit prompts, answers, role names and generated workspace paths. Reading a report or reusing a saved exchange adds no usage for the original calls.
 
-Every answer comitia reads is one JSON object in a set form. Antigravity is
-also given that form, and checks the answer against it before it returns it:
-asked in the prompt alone, Gemini 4 Neon once answered in long prose instead,
-twice, and its findings were lost. Claude Code and Codex answer in the form
-the prompt asks for.
-
-### Preview the panel's quota
-
-Give a participant or `synthesizer` any extra bindings it may use:
-
-```yaml
-providers: [xai]
-participants:
-  - id: investigator
-    tool: grok
-    model: composer-2.5
-    capacity_candidates:
-      - {tool: grok, model: composer-2.5-fast}
-```
-
-`comitia check` compares the configured binding and its alternatives, then
-shows concrete seats and the report writer. The preview combines estimated
-demand for seats whose readings identify the same quota pool. It includes
-the configured rounds, review passes, and potential retries, and calls out
-unknown pools and consumption. A resumed turn's estimate is conditional
-when the provider cannot verify its pool. The preview compares every eligible
-allocation up to 4,096 combinations. For larger recipes, narrow the candidate
-lists before approving. A preview starts no model.
-
-Approve using the printed `--plan` command or the browser's approval button.
-Comitia refreshes the readings before it starts and keeps the approved
-bindings on resume. If a different binding is proposed, check and approve
-the new plan. Fixed seats also contribute to the estimate when their quota
-can be matched.
-
-`crossby stats --all-projects` includes Comitia's provider attempts. Copies
-of discussion events keep the original attempt ID. Cumulative session
-usage stays outside per-invocation totals.
-
-## A consultation or a panel
-
-Set `lead` to the participant that should ask the questions. The first
-participant leads by default. A panel lead addresses participants by `@id`,
-and `limits.max_rounds` caps how many messages the lead can send.
-
-```yaml
-# recipes/deep-review.yml
-format: consultation
-lead: claude                      # default: the first participant
-participants:
-  - {id: claude, tool: claude, effort: high, instructions: Press on anything vague.}
-  - {id: gemini, tool: antigravity-cli, model: gemini-helium, effort: high}
-limits: {turn_timeout: 15m, max_rounds: 4}   # the most messages the lead may send
-providers: [anthropic, google]
-# visibility: shared   # a panel only: each also sees the others' replies (default: private)
-```
-
-The discussion runs as a panel on comitia's own engine, in which everyone is
-read-only, the lead included. The lead holds the material and the goal; the others get the material
-with their first message and answer only what the lead sends them (in a
-`shared` panel, also the others' replies). When it ends, each participant, in
-a fresh session given the discussion, lists the points it raised and the turns
-of its own where it raised them, from the discussion alone, without opening
-files; comitia keeps only turns that really are that participant's. From there it is a review like any other: the same
-verdicts on earlier findings, the same report writer (by default the lead's
-tool and model), and the report links each finding to the discussion turns and
-shows the whole discussion. A participant that does not answer is noted at the
-top and the run is partial; if the lead fails, or the only other participant in
-a consultation does, the run fails. The plan counts every session the
-discussion can use, and checks each tool as the resumed session its later turns
-are.
-
-An earlier `crossby converse` consultation can join this history:
-`comitia import-journal .crossby/conversations/<time>/events.jsonl --material SPEC.md
---check` shows the plan (the journal's two sides, with the tools, models and
-efforts it names, the asker leading and writing the report), and the command
-it prints imports it once you approve. The discussion is the journal's and is
-not run again: each side lists the points it raised in it, the report is
-written, and a later `run --prior N` checks a revision against it. The
-material is given again because a journal does not hold it; the run keeps a
-copy, and the journal's hash is part of the plan.
-
-The `deep-review` starter is a consultation, and `decision-debate` a shared
-panel where two advocates argue a decision and the lead weighs them. The
-participants the lead questions can have a persona folder, skills or MCP
-servers: each then joins the discussion from a folder of its own, told its part
-there, and may still read the project. The lead answers from the project with
-`instructions`, and `search_commands` and isolation are for `answers`, for now.
-
-## From Python
-
-`comitia.api` runs consultations and panels from a program, on the engine a
-recipe's discussion uses. The backends and workspaces come from `crossby.api`,
-which knows each tool:
+## Python
 
 ```python
 from pathlib import Path
+from comitia import api
 
-from crossby.api import CliBackend, ProjectWorkspace
+root = Path.cwd()
+spec = api.load(root, "second-opinion")
+p, inputs = api.check(root, "second-opinion", spec, [], goal="Which risks matter?")
+shown = api.present(p, inputs, print)
 
-from comitia.api import Lead, Member, PanelSpec, panel
 
-project = Path.cwd()
-result = panel(
-    PanelSpec(
-        goal="Would this pricing page convert?",
-        lead=Lead(backend=CliBackend(tool="claude"), folder=project),
-        members=(
-            Member(
-                id="cto", backend=CliBackend(tool="codex"), workspace=ProjectWorkspace(path=project)
-            ),
-        ),
-    ),
-    on_event=lambda event: print(event.type),
-    events_path=project / "panel.jsonl",
-)
-print(result.final_answer)
+def approve(policy):
+    return "terminal" if input(f"Approve ({policy})? [y/N] ") == "y" else ""
+
+
+folder = api.start(p, inputs, shown, approve)
+api.execute(folder)
+print(api.report(folder))
 ```
 
-`comitia.api.panel(PanelSpec(goal=…, lead=Lead(…), members=(Member(id=…,
-backend=CliBackend(…), workspace=…), …)), on_event=…, events_path=…,
-inputs=HumanInput())` runs the panel. `on_event` gets every event on a
-dispatcher thread, and a UI answers a human seat with `inputs.submit(request_id,
-text, recipients=…, done=…)` (or `HumanInput(responder)` answers
-synchronously). A journal problem never stops a panel: the result's
-`journal_error` says why the events file is missing or incomplete, and
-`sink_errors` lists each `on_event` failure that dropped the sink.
-`continue_panel` carries on a panel that stopped without a final answer, from
-its journal; `read_panel` and `read_conversation` read a journal without running
-anything; and `converse` is the two-agent consultation.
+The embedding application supplies the approval callback. It must implement the effective policy and refuse when authorization is unavailable. A run stores its plan, captured inputs, restricted call ledger and rendered reports under `~/.comitia` by default. Treat this directory as private. Visibility controls which evidence reaches a role. It cannot prevent a human or lead from relaying information.
 
-Moving from `crossby.api`: change the import; the names and arguments are the same.
+## Upgrading from 0.x
 
-There is no approval step in the library: it runs what it is given, and the
-approval a run needs applies to comitia's commands. `comitia.api` is the
-supported contract. Breaking changes use a major release, including before 1.0,
-with a migration note; see the [release guide](docs/releases.md).
+Keep a copy of your 0.x environment, recipes, settings and customized skills. Historical runs and journals stay on disk. Read them with the old environment and start new review histories in v2.
 
-## Quick consultations from the terminal
+1. **Move `panels:` out of `.comitia.yml` before full setup or checking a recipe.** V2 accepts only `approval` in that file. A leftover `panels:` block causes both commands to fail with `Extra inputs are not permitted`. Save the old definitions separately and retain your current approval policy. If you used the default, `approval: host` is sufficient. Comitia no longer reads panels from `.crossby.yml`. Leave that file intact for Crossby.
+2. Convert each panel to `recipes/NAME.yml`. For example, copy [the pricing panel](docs/examples/pricing.yml) to `recipes/pricing.yml`. Map each member ID to a participant, choose a lead and specify its authority. Move visibility and the question limit under `exchange`. Use `consultation` for one other participant or `panel` for two or more. Replace the sample instructions with your own and review file access before running.
+3. For other recipes, start with `comitia recipe new my-review --from pr-review` or a [working example](docs/examples/discussion.yml). Replace `format` with `exchange.type`, convert the participant list to a mapping, and move `limits.turn_timeout` to a top-level number of seconds. Define [outputs and their sources](docs/recipes.md#outputs) explicitly. Add a synthesizer only for authored work or grouping.
+4. Install the [skill and host configuration](docs/hosts.md) you need. Run `comitia check pricing --goal "Should we offer annual billing?"` in place of the old `comitia panel` command. Check the participants, providers, access, limits and outputs before using the printed run command. V2 has no `import-journal` command.
 
-For a quick, scriptable consultation with no recipe, plan or findings,
-`comitia converse` and `comitia panel` are the commands `crossby converse`
-and `crossby panel` were, with the same flags, defaults and exit codes (0
-answered, 2 stopped by a limit, 1 a session failed, 130 interrupted). Messages
-and progress go to stderr, and the final answer to stdout:
+## Development
 
-```bash
-# The asker (Claude) checks a diagnosis by questioning the responder (Codex)
-comitia converse claude codex --goal "Check whether this diagnosis is sound: …"
+See [Contributing](CONTRIBUTING.md) for the Python checks, package tests and optional Chrome suite.
 
-# Script it: JSON on stdout, no live messages on stderr
-comitia converse claude cursor --goal-file goal.md --max-rounds 3 --json --quiet
+## External launch recovery and measured work
 
-# Continue one that stopped on a limit, with up to 3 more answers
-comitia converse --continue .crossby/conversations/20261110T201500123456 --max-rounds 3
+`comitia integration --json` advertises integration version 1. For a single
+local document, supply the same `--origin` and `--launch-key` to check and
+run. Use an opaque document identifier stable across revisions and a fresh
+32-character lowercase hex launch key per intentional run. The checked
+plan includes both values. Each changed revision still needs a new check
+and native approval. Ordinary launches and PR material retain their original
+identity rules.
 
-# A lead consults several read-only members by @id
-comitia panel pricing --goal "Would this pricing page convert?"
-```
+Recover with `comitia integration --launch-key KEY --json`. The owner sees
+the approved identity, named outputs, completion and optional usage.
+A repeated key cannot dispatch again. Inspect interrupted or incomplete
+reservations before deciding on a new launch. Keep the original material
+available for a resume that requires revalidation.
 
-The asker holds the goal and the responder never sees it. A panel's recipe
-lives under `panels:` in `.comitia.yml`. A project that keeps its panels in
-`.crossby.yml`, where `crossby panel` read them, works as it is, and the panel's
-opening lines name the file it read:
-
-```yaml
-# .comitia.yml
-panels:
-  pricing:
-    lead: {tool: claude}
-    members:
-      - {id: cto, name: Rui, tool: codex, instructions: personas/cto.md}
-      - {id: founder, tool: cursor, folder: founder}
-    visibility: private   # or shared
-    max_rounds: 5
-```
-
-Their journals and transcripts are written where crossby wrote them,
-`.crossby/conversations/<time>/` and `.crossby/panels/<time>/`, so a
-consultation can still be imported with `comitia import-journal`. Under
-`approval: host` or `none` these commands never ask: a person who types one ran
-it, and an agent's host has already applied its own permission flow. Under
-`approval: strict` each needs your own approval first, as a run does, and
-`comitia setup` adds rules for them.
-
-## Approval
-
-Who approves a run is the project's choice, in `.comitia.yml` at its root:
-
-```yaml
-approval: host   # host (default), none, or strict
-```
-
-- `host`: the host's own permission flow decides, such as Claude Code's prompt
-  or Codex's approval path. A project with no `.comitia.yml` gets `host`.
-- `none`: runs without asking.
-- `strict`: only your own prompt counts.
-
-A recipe may set `approval:` too, but only to tighten: the stricter of the two
-applies (`none`, then `host`, then `strict`). An agent can write a recipe, while
-`.comitia.yml` is yours, and for the same reason there is no flag or
-environment variable for it. Every plan shows its preset, as in `Approval: host
-(the host's own permission flow decides)`, and the preset is part of the plan's
-ID. Each run records it, with how it was approved, at the top of its report. An
-invalid `.comitia.yml` refuses the plan, naming the problem.
-
-How each preset approves a run, an import, a resumption, a dismissal or a post:
-
-- **`host`**: in your own terminal, comitia asks you. Under a coding agent, the
-  agent ran the command through its own permission flow, in whatever mode you
-  set, and that is the approval. The run records it as `the host's own
-  permission flow (Claude Code)`. With no terminal and no agent (cron, say),
-  nothing is approved: set `none` for that.
-- **`none`**: nobody is asked, not even in a terminal. The run records
-  `approval: none (.comitia.yml)`.
-- **`strict`**: only your own prompt counts, as [Strict mode](#strict-mode)
-  describes.
-
-A resumption takes the stricter of its plan's preset and the project's current
-one. `comitia check` warns when strict host setup would cause a refusal or when
-the current Grok Build host would require approval from the terminal or page.
-
-`comitia setup` installs approval rules and hooks only under `strict`. Under
-all presets it installs the `discuss` skill and configures Claude Code's
-read-only commands and sandbox exclusions. Approval rules and hooks from an
-earlier setup stay active under the host's own permission flow. Claude Code still asks where its `ask` rules for comitia are, and the
-hooks still turn down a wrapped command and make Cursor and Antigravity ask
-before a plain one. comitia cannot relax them per project: a hook sees the
-command, not which project's `.comitia.yml` it will run under (`cd`, `env -C`
-or `sh -c` can change that), so a hook that stood down in a `host` project
-would let a wrapped command reach a `strict` one unasked. To stop them, remove
-the comitia `ask` rules and the `comitia hook` entry from the project's
-`.claude/settings.json`, and the comitia entries from
-`~/.codex/rules/comitia.rules`, `~/.codex/hooks.json`,
-`~/.gemini/config/hooks.json` and `~/.cursor/hooks.json`.
-
-### Strict mode
-
-Approval comes from you: a terminal prompt, the page you opened from your
-terminal, or Claude Code's own prompt (an explicit `ask` rule, which prompts in
-every permission mode and wins over any allow rule). An agent with none of
-these is refused. A terminal counts only when no coding agent started
-comitia: an agent can make a terminal and answer its prompt, so under Claude
-Code (or with `codex`, `cursor-agent`, `opencode`, `agy` or `copilot` above it,
-as crossby finds them) only the host's own prompt counts, and a `comitia ui`
-started there approves nothing.
-
-comitia counts on that prompt only when the Claude Code it runs under reads
-the rule: from the folder Claude Code was started in, or your own settings. An
-agent that runs `comitia` from another project, whose rules Claude Code never
-loaded, is refused. The rule matches only a command starting with `comitia
-run`, so `setup` also installs a hook that stops a wrapped one (`env comitia
-run`, `sh -c '…'`, `uv run comitia run`, `python -m comitia`) before it runs
-and tells the agent to run the plain command, and the run is refused where that
-hook is missing. The hook takes any quoted argument, heredoc or piped text that
-names a comitia start as a command, unless only a program that prints or
-searches reads it, or it is a message (`-m`, `--body`, ...). It reads a name the
-way a shell writes it back (`com'itia'`, `$'\x63omitia'`). What the command
-line does not show is not caught: a command put together from shell variables,
-aliases or functions, a name a shell expands (a glob, `{comitia,}`), or a
-command kept in a file that a script or tool runs (`bash deploy.sh`, an npm
-script, a Makefile target). Like Claude Code's own rules, these cover the
-commands an agent writes; they are not a wall around the program. A host
-started with flags that skip its approvals (Codex's
-`--dangerously-bypass-approvals-and-sandbox` or `-c`, Cursor's `--force`,
-Antigravity's `--dangerously-skip-permissions`) is refused too.
-
-## What it guarantees
-
-- **Permissions are part of the plan.** Every session is a `crossby.api.ask`,
-  fresh and unattended, or a turn of a panel on comitia's own engine in which
-  every seat is read-only, the lead included. By default, file edits and shell writes must be blocked
-  before a participant starts. Antigravity's opt-in search commands can also
-  write, and selected MCP servers run with their own permissions. The plan
-  discloses these exceptions before approval.
-- **A run does exactly the plan you approved.** The plan's ID is a hash of the
-  recipe, the material, every participant's tool, model, effort, version, route
-  and instructions, and the approval preset. `run --plan ID` refuses if anything
-  changed. Who approves it follows the preset: see [Approval](#approval), and
-  [Strict mode](#strict-mode) for what only your own prompt allows.
-- **A stopped run resumes on the same plan.** A run that ended without its
-  report (stopped, failed, or its process gone) can resume: what it committed
-  is kept, a consultation or panel carries on in its own sessions with no more
-  messages than the plan allowed, and only what is missing runs, then the
-  report. Every participant is checked again first: a tool that only updated
-  itself since is shown, and the resumption uses it; a changed route, reading
-  or restriction refuses it.
-  `resume --check` shows what it keeps and runs and the most sessions it can
-  use, and the resumption is approved like a run, under the stricter of its
-  plan's preset and the project's.
-- **Routes are read, not assumed.** Companies on each route come from the
-  tool's configuration (Claude Code settings and environment, Codex
-  `config.toml`, the gateway and model name for Cursor, Copilot and OpenCode).
-  An unknown route produces a warning. If the recipe specifies `providers`,
-  every route must be known and every company must be on that list.
-- **Every finding has a source.** Each finding links to the turns it came
-  from; `report.html` expands them in place.
-- **Pull request review preview.** `comitia post`, or the button
-  on a run's page, shows the review it would leave on the pull request the
-  run read: a finding that quotes a line of the diff becomes a comment on that
-  line, and the others go in the review body. The approval preset governs
-  posting. Comitia submits a comment review under your GitHub login and
-  records it with the run. If the pull request changed
-  since the run, findings are not placed on lines. Where findings go is not
-  part of the recipe: it follows from what was reviewed, and any run can be
-  printed as Markdown.
-- **An answer given unread shows.** The report says how many findings each
-  participant stated and how many times it used its tools before answering
-  (`not at all` when it opened nothing), as its tool reported it: tool calls
-  for Codex and Antigravity, tool rounds for Claude Code. A tool that does not
-  say is left out.
-- **No finding is lost.** Each participant's findings get references, and any
-  the report writer leaves out are added back on their own. If the writer
-  fails, the report lists them unmerged and says so at the top.
-- **Resolved needs checked evidence.** On a check-again, reviewers first form
-  a fresh view with no earlier findings, then give each earlier finding a
-  verdict. `resolved` counts only with a quote that is in this run's copy of
-  the material and was not there when the finding was raised, or a cited
-  deletion that was there then and is gone. Unchanged material, a bare "fixed", or the
-  author's notes never count. If one reviewer has evidence and another says it
-  is still open, it stays open and shows as a disagreement.
-- **Dismissed stays dismissed.** A reviewer can object, citing a turn, but
-  cannot reopen it.
-- **Local run storage.** Runs live in `~/.comitia` (override with
-  `COMITIA_HOME`), outside the project, so reviewers reading the workspace do
-  not find earlier findings. Each run folder holds `plan.json`, a copy of the
-  material, `events.jsonl` (crossby's journal format), `findings.json` and the
-  report. On POSIX, Comitia restricts access to that project's store when it
-  creates a run, saves a diff, or records a plan. New discussion journals also
-  use owner-only permissions. Each agent CLI manages its own session storage.
-  `uv tool uninstall comitia` removes the CLI. Review and remove saved runs
-  separately if you no longer need their copies of the material. Installed
-  skills and host approval rules are files in the locations named above.
-
-## Not yet
-
-Hosts other than Claude Code, Codex, Antigravity's CLI and Cursor's CLI (the
-Antigravity and Cursor apps are refused). A run that ended with its report, even a partial
-one, is not resumed: its findings already have IDs; run the recipe again.
-Isolation (`require_blocked: [reads_outside_workspace]`) runs on Claude Code
-2.1.328 or later only, so the `message-test` starter uses two Claude Code
-personas; `comitia check` refuses any other tool there and says why.
-
-## Contributing
-
-See [Contributing](https://github.com/ivanviragine/comitia/blob/main/CONTRIBUTING.md)
-for local checks, issue reports, and release recovery.
-
-## License
-
-Comitia is available under the [MIT License](https://github.com/ivanviragine/comitia/blob/main/LICENSE). The
-[Crossby MIT notice](https://github.com/ivanviragine/comitia/blob/main/LICENSES/crossby-MIT.txt) covers code ported from Crossby.
+Use `comitia report 7 --json --usage-summary` for per-role and panel
+measurements. Each field reports how many calls supplied it. Include
+uncertain calls in coverage, exclude confirmed refusals and keep individual
+membership local with `--usage-members`. A missing price is unknown.
+Delphi suppresses shared provider history and returns only a withheld
+usage marker. Existing shared records remain unchanged.

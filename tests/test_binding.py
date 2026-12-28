@@ -1,0 +1,172 @@
+from pathlib import Path
+
+import pytest
+from conftest import fake_preflight
+
+from comitia import contract, plan
+
+DIRECT = """participants:
+  reader: {tool: claude}
+exchange: {type: independent}
+outputs:
+  views: {type: responses, source: participants}
+"""
+
+
+def test_approval_binds_inputs(tmp_path):
+    spec = contract.parse(DIRECT)
+
+    def resolve(paths=(), goal=None, recipe=spec):
+        return plan.bind(
+            tmp_path, "direct", recipe, list(paths), goal=goal, preflight=fake_preflight
+        )[0]
+
+    with pytest.raises(plan.PlanError):
+        resolve()
+    first = resolve(goal="compare")
+    assert first.max_sessions == 2 and len(first.seats) == 1
+    assert "primary" in plan.render(first)
+    p = Path(tmp_path) / "draft"
+    p.write_text("draft")
+    second = resolve([p])
+    p.write_text("updated")
+    assert (
+        len({first.plan_id, second.plan_id, resolve([p]).plan_id, resolve([p], "compare").plan_id})
+        == 4
+    )
+    assert (
+        resolve(goal="compare", recipe=contract.parse(DIRECT + "approval: strict")).plan_id
+        != first.plan_id
+    )
+    assert resolve(goal="compare", recipe=contract.parse(DIRECT + "providers: []")).refusals
+    with pytest.raises(plan.PlanError):
+        resolve(goal="compare", recipe=contract.parse(DIRECT + "parameters: {limit: integer}"))
+
+
+def test_check_human_and_isolated_synthesizer(tmp_path):
+    spec = contract.parse(
+        DIRECT.replace("tool: claude", "human: true").replace(
+            "responses, source: participants", "summary, source: synthesizer"
+        )
+        + "synthesizer: {tool: claude}\n"
+    )
+    p, i = plan.bind(tmp_path, "test", spec, [], goal="go", preflight=fake_preflight)
+    r = plan.recheck(p, i, preflight=fake_preflight)
+    assert any("synthesizer" in reason for reason in r.refusals)
+
+
+def test_recheck_matches_fresh_turn_preflight(tmp_path):
+    spec = contract.parse("""participants:
+  member: {tool: claude}
+exchange: {type: consultation}
+lead: {human: true, authority: moderate}
+outputs:
+  text: {type: answer, source: lead}
+""")
+
+    def probe(req, *, resumed=False):
+        assert not resumed
+        return fake_preflight(req)
+
+    p, i = plan.bind(tmp_path, "test", spec, [], goal="ask", preflight=probe)
+    assert not plan.recheck(p, i, preflight=probe).refusals
+
+
+def test_mutated_inputs_are_refused(tmp_path):
+    p, i = plan.bind(
+        tmp_path, "direct", contract.parse(DIRECT), [], goal="go", preflight=fake_preflight
+    )
+    i.instructions["reader"] = "changed"
+    assert plan.recheck(p, i, preflight=fake_preflight).refusals
+
+
+def test_every_approved_plan_field_is_bound(project):
+    from comitia import service, store
+
+    p, inputs = plan.bind(
+        project.root,
+        "sample",
+        contract.parse(DIRECT),
+        [project.root / "PRD.md"],
+        goal="sample",
+        preflight=fake_preflight,
+    )
+    shown = service.present(p, inputs, lambda text: None)
+    edits = {
+        "origin": "new",
+        "launch_key": "d" * 32,
+        "version": 3,
+        "plan_id": "different",
+        "recipe": "other",
+        "recipe_file": "other.yml",
+        "root": str(project.home),
+        "source": 4,
+        "source_digest": "modified",
+        "destination": {"pr": 12},
+        "pr_revisions": [{"repo": "org/project", "pr": 12, "head": "abcd"}],
+        "spec": contract.parse(DIRECT + "approval: strict"),
+        "parameters": {"n": 1},
+        "inputs_sha": "modified",
+        "recipe_sha": "modified",
+        "format": "discussion",
+        "goal": "other",
+        "prior": 1,
+        "material": [],
+        "seats": [],
+        "companies": [],
+        "providers": ["anthropic"],
+        "require_blocked": [],
+        "turn_timeout": 10,
+        "max_sessions": 5,
+        "warnings": ["check"],
+        "refusals": ["denied"],
+        "lead": "chair",
+        "max_rounds": 10,
+        "visibility": "shared",
+        "approval": "none",
+    }
+    assert edits.keys() == plan.Plan.model_fields.keys()
+    for field, value in edits.items():
+        changed = plan.Plan.model_validate({**p.dump(), field: value})
+        assert changed != p, field
+        with pytest.raises(plan.PlanError):
+            service.start(changed, inputs, shown, lambda _, field=field: pytest.fail(field))
+    assert store.run_ids(project.root) == []
+
+
+def test_isolated_route_does_not_inherit_project_provider_override(project, monkeypatch):
+    from test_delphi import DELPHI, enforced
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.home))
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    project.write(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}')
+    spec = contract.parse(DELPHI + "providers: [anthropic]\n")
+    checked, _ = plan.bind(project.root, "isolated", spec, [], goal="estimate", preflight=enforced)
+    assert "amazon" in checked.seat("secret").companies
+    assert any("outside the requested providers" in reason for reason in checked.refusals)
+
+
+def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
+    from test_delphi import DELPHI, build
+    from test_runner import Responses
+
+    from comitia import records, runner
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.home))
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "0")
+    run = build(project, DELPHI + "providers: [anthropic]\n")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    script = Responses()
+    result = runner.execute(run, ask=script)
+    assert result["status"] == "failed" and not script.prompts
+    assert not records.Ledger(run).data["calls"]
+
+
+def test_preflight_io_error_is_a_seat_refusal(project):
+    def broken(request):
+        raise OSError("temporary volume full")
+
+    p, _ = plan.bind(
+        project.root, "sample", contract.parse(DIRECT), [], goal="Review", preflight=broken
+    )
+    assert any("reader: claude" in item and "temporary volume full" in item for item in p.refusals)
