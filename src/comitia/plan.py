@@ -110,6 +110,8 @@ class PlanSeat(_Model):
 
 
 class Plan(_Model):
+    origin: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    launch_key: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
     source: int | None = None
     source_digest: str | None = None
     destination: dict[str, Any] | None = None
@@ -185,7 +187,7 @@ class Plan(_Model):
 
     def dump(self) -> dict[str, Any]:
         # Omit optional metadata that was absent in previously approved plans.
-        omitted = set()
+        omitted = {k for k in ("origin", "launch_key") if getattr(self, k) is None}
         if not self.pr_revisions:
             omitted.add("pr_revisions")
         if self.recipe_file is None:
@@ -626,6 +628,8 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
     """The plan as the user reads it before approving."""
     told = instructions or {}
     lines = [f"Plan {plan.plan_id} · {plan.recipe} · {describe_format(plan)}", ""]
+    if plan.launch_key:
+        lines.append(f"Origin     {plan.origin} · launch {plan.launch_key}")
     for item in plan.material:
         lines.append(f"Material   {item.path} ({item.bytes:,} bytes, sha256 {item.sha256[:12]})")
     if plan.goal:
@@ -770,6 +774,8 @@ def recheck(
         plan.spec,
         [Path(m.path) for m in plan.material],
         goal=plan.goal,
+        origin=plan.origin,
+        launch_key=plan.launch_key,
         prior=plan.prior,
         source=plan.source,
         params=plan.parameters,
@@ -908,6 +914,8 @@ def bind(
     material: list[Path],
     *,
     goal: str | None = None,
+    origin: str | None = None,
+    launch_key: str | None = None,
     source: int | None = None,
     prior: str | int | None = None,
     params: dict[str, Any] | None = None,
@@ -1071,14 +1079,23 @@ def bind(
         items, texts = _read_material(root, material) if material else ([], {})
         revisions = []
         for item in items:
-            origin = diffs.source(root, item.path)
-            if origin and "pr" in origin:
+            sidecar = diffs.source(root, item.path)
+            if sidecar and "pr" in sidecar:
                 try:
                     revisions.append(
-                        diffs.captured_revision(root, item.path, origin, texts[item.copy_name])
+                        diffs.captured_revision(root, item.path, sidecar, texts[item.copy_name])
                     )
                 except diffs.DiffError as exc:
                     raise PlanError(str(exc)) from exc
+    if (origin is not None or launch_key is not None) and (
+        not origin
+        or not launch_key
+        or source is not None
+        or len(items) != 1
+        or revisions
+        or diffs.source(root, items[0].path) is not None
+    ):
+        raise PlanError("An integration requires one local file, an origin and a launch key")
     if spec.exchange.type == "critique" and source is None and len(items) != 1:
         raise PlanError("Critique requires one initial artifact")
     inputs = Inputs(material=texts, source_findings=regroup)
@@ -1087,13 +1104,16 @@ def bind(
 
         if source is not None:
             raise PlanError("Choose source or prior")
-        folder = resolve_prior(root, prior, name, spec, items, revisions, recipe_file=recipe_file)
+        folder = resolve_prior(
+            root, prior, name, spec, items, revisions, recipe_file=recipe_file, origin=origin
+        )
         prior = folder.id
         parent, inputs.prior_evidence = load_prior_evidence(
             folder,
             spec,
             items,
             revisions,
+            origin=origin,
             captured=approved_inputs.prior_evidence if approved_inputs else None,
             captured_only=captured_only,
         )
@@ -1276,6 +1296,8 @@ def bind(
 
     calls = sum(sessions(s) for s in seats)
     plan = Plan(
+        origin=origin,
+        launch_key=launch_key,
         version=2,
         destination=revisions[0] if len(revisions) == 1 else None,
         pr_revisions=revisions if len(revisions) > 1 else [],

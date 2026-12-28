@@ -210,6 +210,10 @@ def record(
             # Comitia's generated launch path contains the role and turn ID.
             # Use it for quota matching only, never in shared usage history.
             attempt = attempt.model_copy(update={"working_dir": None})
-        api.record_usage_attempt(attempt)
+        try:
+            api.record_usage_attempt(attempt)
+        except (api.UsageHistoryError, OSError):
+            # Metadata can be retried safely, even if the first commit succeeded.
+            api.record_usage_attempt(attempt)
     except (api.UsageHistoryError, OSError, ValueError) as exc:
         _LOG.warning("Could not record Comitia usage (%s)", type(exc).__name__)

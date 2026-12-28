@@ -230,3 +230,26 @@ Keep a copy of your 0.x environment, recipes, settings and customized skills. Hi
 ## Development
 
 See [Contributing](CONTRIBUTING.md) for the Python checks, package tests and optional Chrome suite.
+
+## External launch recovery and measured work
+
+`comitia integration --json` advertises integration version 1. For a single
+local document, supply the same `--origin` and `--launch-key` to check and
+run. Use an opaque document identifier stable across revisions and a fresh
+32-character lowercase hex launch key per intentional run. The checked
+plan includes both values. Each changed revision still needs a new check
+and native approval. Ordinary launches and PR material retain their original
+identity rules.
+
+Recover with `comitia integration --launch-key KEY --json`. The owner sees
+the approved identity, named outputs, completion and optional usage.
+A repeated key cannot dispatch again. Inspect interrupted or incomplete
+reservations before deciding on a new launch. Keep the original material
+available for a resume that requires revalidation.
+
+Use `comitia report 7 --json --usage-summary` for per-role and panel
+measurements. Each field reports how many calls supplied it. Include
+uncertain calls in coverage, exclude confirmed refusals and keep individual
+membership local with `--usage-members`. A missing price is unknown.
+Delphi suppresses shared provider history and returns only a withheld
+usage marker. Existing shared records remain unchanged.

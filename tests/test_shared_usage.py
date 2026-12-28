@@ -122,6 +122,10 @@ def test_delphi_usage_omits_private_role_paths(project, monkeypatch):
     monkeypatch.setattr(api, "record_usage_attempt", attempts.append)
     run = build(project, DELPHI)
     assert runner.execute(run, ask=Responses("1", "2", "3", "1", "2", "3"))["status"] == "done"
-    assert len(attempts) == 6
-    assert all(a.working_dir is None and "secret" not in a.model_dump_json() for a in attempts)
+    from comitia.integration import projection
+
+    assert attempts == []
+    assert projection(run, runner.report(run), members=True) == {
+        "usage_summary_v1": {"withheld": True}
+    }
     assert runner.report(run)["sessions"] is None

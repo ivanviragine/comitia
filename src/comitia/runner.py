@@ -383,10 +383,12 @@ class Runner:
                 before = capacity.before_launch(seat, workspace.path, workflow)
             # Quota lookups can take time. Check the actual route after them.
             capacity.verify_launch(seat, workspace.path)
+            if "usage_details" in AskRequest.model_fields:
+                request = request.model_copy(update={"usage_details": True})
+            attempt_id = self.data["calls"][key]["attempt_ids"][-1]
             started = datetime.now(UTC)
             result = self.ask(request, cancel=self.cancel)
             finished = datetime.now(UTC)
-            attempt_id = f"comitia:{uuid4().hex}"
             metrics = result.usage.model_dump(mode="json") if result.usage else None
             # Keep raw provider metadata local to the journal. Never project it as
             # evidence or include raw denial details in the public report.
@@ -403,24 +405,27 @@ class Runner:
                         "denials": list(result.denials),
                     }
                 )
-            usage.record(
-                attempt_id=attempt_id,
-                project=self.run.root,
-                working_dir=workspace.path,
-                tool=result.provenance.tool,
-                model=result.provenance.observed_model
-                or result.provenance.requested_model
-                or seat.model,
-                effort=seat.effort,
-                workflow=workflow,
-                started_at=started,
-                finished_at=finished,
-                outcome=result.status.value,
-                metrics=metrics,
-                source="crossby.ask",
-                before=before,
-                private_workspace=own,
-            )
+                # Make the native result durable even if parsing or cleanup fails.
+                self.ledger.save()
+            if self.plan.format != "delphi":
+                usage.record(
+                    attempt_id=attempt_id,
+                    project=self.run.root,
+                    working_dir=workspace.path,
+                    tool=result.provenance.tool,
+                    model=result.provenance.observed_model
+                    or result.provenance.requested_model
+                    or seat.model,
+                    effort=seat.effort,
+                    workflow=workflow,
+                    started_at=started,
+                    finished_at=finished,
+                    outcome=result.status.value,
+                    metrics=metrics,
+                    source="crossby.ask",
+                    before=before,
+                    private_workspace=own,
+                )
         finally:
             if own:
                 # A completed provider call must survive an OS error while
@@ -551,7 +556,13 @@ class Runner:
                 with self._call_lock:
                     if self.cancel.is_set():
                         raise PauseError("Stopped")
-                    self.ledger.begin(key, who, phase, self.spec.attempts)
+                    self.ledger.begin(
+                        key,
+                        who,
+                        phase,
+                        self.spec.attempts,
+                        attempt_id=None if human else f"comitia:{uuid4().hex}",
+                    )
             if human:
                 # Persist removal and the validation outcome in the same write.
                 self.data["pending"] = None
@@ -594,6 +605,8 @@ class Runner:
                 with self._call_lock:
                     # Crossby rejects these attempts before starting a session.
                     refused = isinstance(exc, (api.WorkspaceError, api.AskError))
+                    if refused and not human:
+                        call["refused_ids"].append(call["attempt_ids"][-1])
                     self.ledger.finish(
                         key,
                         undispatched=call.get("undispatched", 0) + int(refused),
