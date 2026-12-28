@@ -67,16 +67,17 @@ def test_partial_windows_replacement_restores_original(tmp_path, monkeypatch, wi
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires case-insensitive Windows paths")
-def test_repeat_windows_project_recipe_uppercase_extension(project):
+@pytest.mark.parametrize("filename", ["sample.YML", "SAMPLE.yml"])
+def test_repeat_windows_project_recipe_mixed_case(project, filename):
     from test_runner import Responses, prepare
 
     from comitia import runner, web
 
-    project.write("recipes/sample.YML", DIRECT)
+    project.write("recipes/" + filename, DIRECT)
     run = prepare(project)
     assert runner.execute(run, ask=Responses("ok"))["status"] == "done"
     page = web.Service(project.root, can_approve=False)
-    assert page.run(str(run.id))["repeat"]["recipe"] == "sample"
+    assert page.run(str(run.id))["repeat"]["recipe"] == filename.split(".")[0]
 
 
 def test_replace_retries_only_transient_windows_sharing_errors(tmp_path, monkeypatch):
@@ -534,14 +535,6 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
         "cursor" if dialect == "cursor" else "antigravity-cli"
     )
     assert not cli._interactive()
-    task = SimpleNamespace(cmdline=lambda: ["node", "task.js"])
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            host,
-            "_windows_lineage",
-            lambda: iter([(task, str(folder / "node.exe")), (parent, str(tool))]),
-        )
-        assert host.agent_name() is not None
     via = cli._approve(root, "run", "Proceed?", as_json=False, approval="host")
     assert host.agent_name() in via
     page = web.Service(root, can_approve=True, from_terminal=False)
@@ -551,6 +544,17 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
     assert setup(root, strict=True, home=home)
     assert setup(root, strict=True, home=home) == []
     assert host.refusal(root, "run", home=home) is None
+    task = SimpleNamespace(pid=43, cmdline=lambda: ["node", "task.js"])
+    shell = SimpleNamespace(pid=44)
+    node = folder / "node.exe"
+    node.touch()
+    with monkeypatch.context() as patch:
+        nested = [(shell, "pwsh.exe"), (task, str(node)), (parent, str(tool))]
+        patch.setattr(host, "_windows_lineage", lambda: iter(nested))
+        assert host.agent_name() is not None
+        assert host.refusal(root, "run", home=home) is not None
+        task.cmdline = lambda: ["node", "cursor-agent/index.js"]
+        assert host.agent_name() is None
     args.append(unsafe)
     assert host.refusal(root, "run", home=home) is not None
     args.pop()
@@ -563,6 +567,10 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
     assert host.agent_name() is None
     assert not page._can_approve("host")
     chain[:] = [str(tool)]
+    monkeypatch.setenv("PATH", "." + os.pathsep + str(folder))
+    assert host.agent_name() is None
+    monkeypatch.setenv("PATH", str(folder))
+    assert host.agent_name() is not None
     parent.cmdline = lambda: (_ for _ in ()).throw(PermissionError())
     assert host.agent_name() is None
 

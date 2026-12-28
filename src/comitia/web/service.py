@@ -176,23 +176,23 @@ class Service:
         ]
         return {"recipes": rows, "warning": warning}
 
-    def _recipe_text(self, name: str) -> tuple[str, str]:
+    def _recipe_text(self, name: str) -> tuple[str, str, str | None]:
         own, warning = self._catalog()
         try:
             path = own.get(name)
             if path is not None:
-                return "project", drafts.read(path)
+                return "project", drafts.read(path), path.name
         except (OSError, recipe.RecipeError, UnicodeError) as exc:
             raise ApiError(400, str(exc)) from None
         shipped = recipe.builtins()
         if name in shipped:
-            return "builtin", shipped[name]
+            return "builtin", shipped[name], None
         if warning:
             raise ApiError(400, warning)
         raise ApiError(404, f"No recipe `{name}`.")
 
     def recipe(self, name: str) -> dict[str, Any]:
-        source, text = self._recipe_text(name)
+        source, text, _ = self._recipe_text(name)
         return {
             "name": name,
             "source": source,
@@ -344,7 +344,7 @@ class Service:
         goal = str(payload.get("goal") or "").strip() or None
         try:
             try:
-                origin, text = self._recipe_text(name)
+                origin, text, filename = self._recipe_text(name)
             except ApiError as exc:
                 if "expected_revision" in payload and exc.status == 404:
                     raise ApiError(409, "Saved recipe was removed. Save another copy.") from None
@@ -383,7 +383,7 @@ class Service:
                 source=source,
                 params=payload.get("params"),
                 preflight=self._preflight,
-                builtin=origin == "builtin",
+                catalog=(name, filename),
             )
         except (
             ValueError,
@@ -672,24 +672,28 @@ class Service:
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
         try:
-            own, warning = self._catalog()
+            own, _ = self._catalog()
         except ApiError:
             return None
         # Use the same directory snapshot as the catalog. A second path lookup
         # could cross a newly linked folder or choose a different override.
         name = plan.recipe
-        if Path(name).name != name:
-            path = self.root / name
-            if own.get(path.stem) != path:
+        if plan.recipe_file or Path(name).name != name:
+            path = (
+                self.root / recipe.RECIPES_DIR / plan.recipe_file
+                if plan.recipe_file
+                else self.root / name
+            )
+            selected = next((key for key, file in own.items() if file == path), None)
+            if selected is None:
                 return None
-            name = path.stem
-        selected = own[name].name if name in own else None
-        if plan.recipe_file and (not selected or Path(plan.recipe_file) != Path(selected)):
-            return None
-        if warning and name not in recipe.builtins():
-            return None
-        if selected and not plan.recipe_file and name in recipe.builtins():
-            return None
+            name = selected
+        else:
+            # A bare CLI reference can be a file at the project root. Never
+            # substitute an unrelated catalog recipe for that file.
+            shipped = recipe.builtins().get(name)
+            if name in own or shipped is None or plan.spec != contract.parse(shipped):
+                return None
         form: dict[str, Any] = {
             "recipe": name,
             "goal": plan.goal,

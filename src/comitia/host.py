@@ -344,13 +344,11 @@ def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
     if name in launchers:
         for entry in os.get_exec_path():
             folder = Path(entry.strip('"'))
-            if not folder.is_absolute():
-                continue
             candidate = folder / name
             if candidate.is_file():
-                if candidate.resolve() == executable:
+                if folder.is_absolute() and candidate.resolve() == executable:
                     return launchers[name]
-                break
+                return None
     # Cursor also ships a versioned launcher or runs its entry point via Node.
     if name in {"node.exe", "bun.exe"}:
         if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
@@ -400,9 +398,13 @@ def nearest_agent() -> AgentProcess | None:
             tool = _windows_tool(path, argv)
             if tool and argv and process.is_running():
                 return AgentProcess(process.pid, tool, argv, Path(process.cwd()))
-            # Ordinary task runners may sit between a shell and the CLI.
-            # Leave approval of wrapped commands to the strict invocation check.
-            if name in {"node.exe", "bun.exe"} and argv:
+            # A task runner can sit between a shell and the CLI under host
+            # approval. Never skip a rejected installation of an inner CLI.
+            if name in {"node.exe", "bun.exe"} and len(argv) >= 2:
+                if path.resolve().is_relative_to(store.project_root()) or any(
+                    part.casefold() in {"cursor-agent", ".grok"} for part in Path(argv[1]).parts
+                ):
+                    break
                 continue
         except (psutil.Error, OSError, RuntimeError):
             return None
@@ -603,7 +605,7 @@ def _invocation() -> tuple[str, str | None]:
     return sys.argv[0], parent[1] if parent else None
 
 
-def started_as_command() -> bool:
+def started_as_command(agent: AgentProcess | None = None) -> bool:
     """Whether this process is the plain ``comitia`` command, as a host's rule matches it.
 
     Not ``python -m comitia`` (whose ``argv[0]`` is the module), and not started
@@ -613,6 +615,16 @@ def started_as_command() -> bool:
     argv0, parent = _invocation()
     if _program_name(argv0) != COMMAND or parent is None:
         return False
+    if sys.platform == "win32" and agent is not None:
+        # A task can itself launch a shell. The outer CLI only saw the task,
+        # so its hook could not have asked about the inner command.
+        for pid, program in _windows_parents():
+            if pid == agent.pid:
+                break
+            if _program_name(program) in {"node", "bun"}:
+                return False
+        else:
+            return False
     launcher = _program_name(parent).lower()
     return launcher not in _LAUNCHERS and not launcher.startswith("python")
 
@@ -1430,7 +1442,7 @@ def _antigravity_refusal(agent: AgentProcess, command: str, *, home: Path | None
                 f"asks you before `comitia {command}`. Fix or rename it, or run the command "
                 "in a terminal."
             )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Antigravity")
     return None
 
@@ -1567,7 +1579,7 @@ def _cursor_refusal(agent: AgentProcess, command: str, *, home: Path | None) -> 
             f"comitia's hook is not among Cursor's hooks ({hook_files[0]}), so nothing makes "
             f"Cursor ask before `comitia {command}`. Run `comitia setup`."
         )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Cursor")
     return None
 
