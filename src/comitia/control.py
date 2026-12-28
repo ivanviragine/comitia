@@ -79,7 +79,7 @@ def current_status(state: dict[str, Any]) -> str:
     if current == "running" and not alive(state.get("pid")):
         return "interrupted"
     since = state.get("resumed_at") if state.get("resuming") else state.get("started")
-    if current == "starting" and _age(since) > STARTING_SECONDS:
+    if current == "starting" and _age(since) > STARTING_SECONDS and not alive(state.get("pid")):
         # Its process never took over: it died before it began.
         return "interrupted"
     return current
@@ -357,7 +357,7 @@ def stop(folder: store.RunFolder) -> None:
     records.verify(folder)
     state = folder.read_state()
     pid = state.get("pid")
-    if state.get("status") != "running" or not isinstance(pid, int) or not alive(pid):
+    if state.get("status") not in ACTIVE or not isinstance(pid, int) or not alive(pid):
         raise ControlError(f"Run {folder.id} is not running (status: {current_status(state)}).")
     token = state.get("stop_token")
     if not isinstance(token, str) or len(token) != 32 or not token.isalnum():

@@ -61,15 +61,31 @@ def resolve_prior(
     *,
     recipe_file: str | None = None,
     origin: str | None = None,
-) -> store.RunFolder:
-    """Select by recipe and source before verifying and binding the numbered run."""
+    captured: dict[str, Any] | None = None,
+    captured_only: bool = False,
+) -> tuple[store.RunFolder, plan.Plan, dict[str, Any]]:
+    """Only bind a verified review. Never silently replace damaged evidence."""
+
+    def verified(folder: store.RunFolder) -> tuple[store.RunFolder, plan.Plan, dict[str, Any]]:
+        parent, evidence = load_prior_evidence(
+            folder,
+            spec,
+            items,
+            revisions,
+            origin=origin,
+            captured=captured,
+            captured_only=captured_only,
+        )
+        return folder, parent, evidence
+
     if not isinstance(reference, str) or reference.strip().lower() not in {"last", "latest"}:
-        return store.find_run(root, reference)
+        return verified(store.find_run(root, reference))
     ids = store.run_ids(root)
     if not ids:
         raise plan.PlanError("This project has no runs yet.")
     wanted = _origins(root, items)
     recent: list[str] = []
+    rejected: int | None = None
     for run_id in reversed(ids):
         folder = store.RunFolder(root, run_id)
         if not folder.exists() or not folder.findings.is_file():
@@ -110,7 +126,18 @@ def resolve_prior(
         if not old.spec or "findings" not in old.spec.kinds:
             continue
         if _compatible(folder, old, spec, wanted, revisions, origin):
-            return folder
+            try:
+                candidate = verified(folder)
+            except (plan.PlanError, store.StoreError, fd.FindingError, OSError, ValueError):
+                if rejected is None:
+                    rejected = run_id
+                continue
+            if rejected is not None:
+                raise plan.PlanError(
+                    f"Cannot verify review {rejected}. To check against the older verified "
+                    f"review {run_id}, explicitly select --prior {run_id}."
+                )
+            return candidate
         if len(recent) < 5:
             origins = _origins(root, old.material)
             if old.destination or old.pr_revisions:
@@ -119,6 +146,8 @@ def resolve_prior(
                     for r in ([old.destination] if old.destination else old.pr_revisions)
                 ]
             recent.append(f"{run_id} ({', '.join(map(str, origins))})")
+    if rejected is not None:
+        raise plan.PlanError(f"Cannot verify review {rejected}. No older verified match was found.")
     hint = f" Recent runs of {name}: {', '.join(recent)}." if recent else ""
     raise plan.PlanError(
         f"No compatible earlier review of {wanted} by {name}. "

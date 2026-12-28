@@ -247,12 +247,14 @@ def compose(
 
     placed = {comment.finding: comment for comment in comments}
     count = len(chosen)
-    merged = "Original participant findings."
+    partial = folder.read_state()["status"] == "partial"
+    label = "Assigned reviewers" if partial else "Reviewers"
+    coverage = "Partial review. Some contributions or outputs are missing. " if partial else ""
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",
-        f"Run {folder.id} of `{public_name(plan.recipe)}`. Reviewers: {_reviewers(plan)}. "
-        f"Each reviewed the change. {merged}",
+        f"Run {folder.id} of `{public_name(plan.recipe)}`. {label}: {_reviewers(plan)}. "
+        f"{coverage}Original participant findings.",
         "",
     ]
     for finding in chosen:

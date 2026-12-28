@@ -208,6 +208,7 @@ function diffSlug(revisions) {
 
 async function viewNew(mine) {
   const [{ recipes, warning }, { runs }] = await Promise.all([api("GET", "/api/recipes"), api("GET", "/api/runs")]);
+  if (mine !== view) return;
   const given = prefill || {};
   prefill = null;
   const state = {
@@ -339,7 +340,13 @@ async function viewNew(mine) {
     if (given.pr_run && what.pr === String(given.pr)) what.pr_run = given.pr_run;
     if (state.source !== "files" && given.material?.length && (given.pr || given.diff))
       what.material = state.material;
-    return { recipe: state.recipe, origin:recipes.find(r => r.name === state.recipe)?.source, shortcut, ...what, goal: state.goal, prior: state.prior, source:state.exchange, params:JSON.parse(state.params) };
+    const params = JSON.parse(state.params, (key, value) => {
+      if (typeof value === "number" && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+        throw Error("The browser cannot represent this number safely. Use the CLI for large integers.");
+      }
+      return value;
+    });
+    return { recipe: state.recipe, origin:recipes.find(r => r.name === state.recipe)?.source, shortcut, ...what, goal: state.goal, prior: state.prior, source:state.exchange, params };
   }
 
   async function check() {

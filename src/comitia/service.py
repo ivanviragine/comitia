@@ -414,7 +414,7 @@ def _start_worker(run: store.RunFolder) -> None:
             run.read_state().get("status") == "starting"
             and store.read_json(run.plan).get("version") == 2
         ):
-            run.update_state(status="failed", reason=str(exc))
+            run.update_state(status="failed", reason=str(exc), pid=None, stop_token=None)
         raise
 
 

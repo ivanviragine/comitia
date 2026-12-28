@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from comitia import store
+from comitia import locking, store
 
 Status = Literal["open", "resolved", "dismissed"]
 Severity = Literal["blocker", "advice"]
@@ -272,7 +272,7 @@ def _author_entries(path: Path) -> list[dict[str, Any]]:
 
 def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
     line = json.dumps(entry, ensure_ascii=False).encode("utf-8") + b"\n"
-    with run.author.open("a+b") as handle:
+    with locking.exclusive(run.path / ".export"), run.author.open("a+b") as handle:
         if handle.tell():
             handle.seek(-1, 2)
             if handle.read(1) != b"\n":

@@ -145,3 +145,15 @@ def test_renamed_document_labels_the_prior_evidence_with_its_original_name(proje
     assert runner.execute(second, ask=script)["status"] == "done"
     prompt = script.prompts[-1]
     assert '"name": "PRD.md"' in prompt and '"name": "next.md"' in prompt
+
+
+def test_browser_omits_repeat_for_an_integration_launch(project):
+    from test_claims import CLAIM, REVIEW
+
+    from comitia import web
+
+    project.write("recipes/review.yml", REVIEW)
+    run = service.start(*checked(project, uuid4().hex), lambda _: "terminal")
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    page = web.Service(project.root, can_approve=True)
+    assert page.run(str(run.id))["repeat"] is None

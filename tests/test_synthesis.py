@@ -151,3 +151,16 @@ def test_escaped_unpaired_surrogate_is_rejected_before_commit(project, recover):
     assert call["state"] == ("committed" if recover else "failed")
     assert run.report_json.exists() and run.report_html.exists()
     assert runner.report(run)["outputs"]["minutes"]["value"] == ("Ready" if recover else None)
+
+
+def test_empty_selected_context_skips_writer_but_keeps_answers(project):
+    run = prepare(project, BUNDLE.replace("[responses]", "[material]"), goal="Choose one")
+    ask = Responses("Answer")
+    assert runner.execute(run, ask=ask)["status"] == "partial"
+    data = runner.report(run)
+    assert data["pending"] is None
+    assert data["outputs"]["record"]["status"] == "available"
+    for name in ("choice", "steps", "minutes"):
+        output = data["outputs"][name]
+        assert output["status"] == "missing"
+        assert "no selected inputs" in output["diagnostic"]
