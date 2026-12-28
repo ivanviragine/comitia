@@ -433,7 +433,11 @@ class Service:
         return {"run": folder.id}
 
     def _can_approve(self, approval: Approval) -> bool:
-        if approval == "host" and not self.from_terminal and host.grok_approval_refusal("ui"):
+        if (
+            approval == "host"
+            and not self.from_terminal
+            and (host.agent_name() is None or host.grok_approval_refusal("ui"))
+        ):
             return False
         return self.can_approve and (approval != "strict" or self.from_terminal)
 
@@ -571,6 +575,8 @@ class Service:
                 if uncertain is not None and uncertain not in work["uncertain"]:
                     raise ApiError(409, "Recovery choices changed. Refresh the run.")
                 data["resume_work"] = work
+        except service.FreshPlanRequired as exc:
+            raise ApiError(409, str(exc)) from None
         except (
             planning.PlanError,
             store.StoreError,
@@ -628,6 +634,8 @@ class Service:
                 show_work=confirm_work,
                 hide_roles=private,
             )
+        except service.FreshPlanRequired as exc:
+            raise ApiError(409, str(exc)) from None
         except (
             planning.PlanError,
             store.StoreError,

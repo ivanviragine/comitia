@@ -202,6 +202,15 @@ def test_resume_reapproves_version_only_change(project):
         request_id=request["id"],
         reply='{"choice":"a","steps":"b","minutes":"c"}',
     )
+    from comitia import web
+
+    preview = service.preview_resume(run, preflight=changed_access)
+    assert "Check a new plan" in preview["refusals"][0]
+    page = web.Service(project.root, can_approve=True, preflight=changed_access)
+    with pytest.raises(web.ApiError, match="Check a new plan"):
+        page.resumption(str(run.id))
+    with pytest.raises(web.ApiError, match="Check a new plan"):
+        page.resume(str(run.id), answer)
     with pytest.raises(plan.PlanError, match="routes changed"):
         service.resume(
             run, lambda _: pytest.fail("changed access"), preflight=changed_access, **answer
@@ -217,7 +226,8 @@ def test_resume_reapproves_version_only_change(project):
         show_changes=shown.extend,
         **answer,
     )
-    assert shown == ["analyst (claude) changed from 1.0.0 to 1.0.1"]
+    assert shown[0] == "claude changed from 1.0.0 to 1.0.1"
+    assert shown[1].startswith("Version confirmation ID ") and "analyst" not in str(shown)
     with pytest.raises(plan.PlanError, match="after approval"):
         service.revalidate(run, fake_preflight)
     service.revalidate(run, updated)

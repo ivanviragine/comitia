@@ -546,7 +546,7 @@ def _seat(
             )
             detail = f": {item.mechanism}" if item.mechanism else ""
             refusals.append(f"{seat_id}: {seat.tool.value} {what}{detail}.")
-    except (api.AskError, api.WorkspaceError, ValueError) as exc:
+    except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
         refusals.append(f"{seat_id}: {seat.tool.value} cannot run this: {exc}")
 
     reads_blocked = restrictions.get(RestrictionChannel.READS_OUTSIDE_WORKSPACE.value) == "enforced"
@@ -748,6 +748,7 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
 
 class Recheck(BaseModel):
     refusals: list[str]
+    requires_new_plan: bool = False
     versions: dict[str, str | None] = Field(default_factory=dict)
 
 
@@ -796,9 +797,13 @@ def recheck(
             if new.version != old.version:
                 versions[old.id] = new.version
                 new.version = old.version
-    if _hash(fresh) != plan.plan_id:
+    changed = _hash(fresh) != plan.plan_id
+    # A failed probe can itself change the hash. Only diagnose input drift
+    # when the new preflight otherwise succeeded.
+    requires_new_plan = changed and not errors
+    if changed:
         errors.append("Approved inputs or routes changed")
-    return Recheck(refusals=errors, versions=versions)
+    return Recheck(refusals=errors, versions=versions, requires_new_plan=requires_new_plan)
 
 
 def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
@@ -985,7 +990,7 @@ def bind(
         ):
             raise PlanError("Restricted Delphi projection")
         if extract and (
-            spec.roles != parent.spec.roles
+            spec.effective_roles != parent.spec.effective_roles
             or spec.lead != parent.spec.lead
             or spec.exchange != parent.spec.exchange
             or parent.format == "independent"

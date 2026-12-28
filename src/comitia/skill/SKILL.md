@@ -28,6 +28,8 @@ Use one recipe for each job. Start with the output the user needs and work back 
 | Critique | Improve one draft | Name a reviser. Critics address a version. Private critiques go to the reviser and any closing lead. The reviser accepts a new text with reasons or stops. Return the last accepted artifact. |
 | Delphi | Estimate under uncertainty | Collect private numbers. Publish only mean or median at the chosen precision once the minimum response count is met. Small groups can still reveal individual values. |
 
+Use `stance` only on discussion and debate speakers. Omit it for leads, synthesizers and other exchanges.
+
 ## Choose a built-in recipe
 
 Run `comitia recipe list` and prefer the recipe the user requests. Copy a built-in recipe with `comitia recipe new NAME --from BUILTIN` to customize it.
@@ -103,7 +105,7 @@ Preview recovery with `comitia resume RUN --check --json`. Report retained turns
 
 Use `comitia runs` to find IDs. `comitia consult` is a check shortcut for a consultation or panel. Use `--background` on run or resume when needed, then poll status. Request a stop with `comitia stop RUN`.
 
-If `resume` stops with a version preview, show the changes to the user. To request approval, repeat the same command with the complete `--confirm-versions` argument as printed, including the old and new versions. Keep the changes visible in the host prompt. If the preview changes, obtain approval for the new versions.
+If `resume` stops with a version preview, show the changes to the user. To request approval, repeat the same command with the complete `--confirm-versions` argument as printed, including the old and new versions. Keep the changes visible in the host prompt. Copy the Windows argument verbatim. Preserve role privacy during handoffs. If the preview changes, obtain approval for the new versions.
 
 If `recovery` reports an uncertain agent call, explain the risk of duplicating work. Obtain the user's choice before using `comitia resume RUN --uncertain retry` or `--uncertain skip`. Offer only the actions listed. Exhausted calls stay missing.
 

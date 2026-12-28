@@ -444,12 +444,17 @@ def path_warning() -> str | None:
 # -- whether the host asked ----------------------------------------------------------------
 
 
-def agent_name() -> str:
-    """The name of the nearest coding agent above this process; \"an agent\" when none shows."""
+def agent_name() -> str | None:
+    """Require a known process or an explicit Crossby host marker for approval."""
     nearest = nearest_agent()
-    if nearest is None:
-        return "an agent"
-    return tool_display_name(nearest.tool)
+    if nearest is not None:
+        return tool_display_name(nearest.tool)
+    # A generic AI_AGENT flag alone identifies no permission flow.
+    if host_name():
+        return "Claude Code"
+    if _codex_marked(os.environ):
+        return "Codex"
+    return None
 
 
 def approved_via() -> str:

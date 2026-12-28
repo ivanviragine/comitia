@@ -42,7 +42,8 @@ def _compatible(
         and old.spec
         and "findings" in old.spec.kinds
         and "findings" in spec.kinds
-        and old.spec.roles == spec.roles
+        and old.spec.lead == spec.lead
+        and old.spec.effective_roles == spec.effective_roles
         and old.spec.exchange == spec.exchange
         and old.origin == origin
         and (origin is not None or wanted is None or _origins(folder.root, old.material) == wanted)
@@ -90,7 +91,7 @@ def resolve_prior(
             )
             if previous != (name, recipe_file):
                 continue
-            old = plan.Plan.model_validate(data)
+            old = plan.Plan.model_validate(data, context="saved_plan")
         except (store.StoreError, ValueError):
             # Candidate discovery only. Verify selected evidence and policy in full.
             continue

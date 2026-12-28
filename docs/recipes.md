@@ -106,7 +106,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `persona` | Agent folder containing `instructions.md` and optional text references. Choose either this or `instructions`. |
 | `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
 | `mcp` | Names under `mcpServers` in the project’s `.mcp.json`. Review tool access before approval. |
-| `stance` | Position to defend. Required for every debate speaker, including human advocates. |
+| `stance` | Position to defend. Optional for discussion speakers and required for every debate speaker, including human advocates. Omit it for the lead and all other exchanges. |
 
 **Lead.** Set `authority` to `moderate` for a nonbinding conclusion or `decide` for a binding decision. Select an existing role with `lead: {participant: cto, authority: decide}`. This form inherits the participant's configuration. For a separate lead use `authority` and an occupant, for example `lead: {human: true, authority: decide}`. A dedicated agent lead accepts `tool`, `model`, `effort`, `capacity_candidates` and `instructions`. A human lead can also have instructions.
 

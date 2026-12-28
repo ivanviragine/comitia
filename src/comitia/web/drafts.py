@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import re
 import secrets
@@ -41,13 +42,29 @@ class _Directory:
             # Windows rename refuses an existing destination, even on FAT.
             os.rename(self.child(source), self.child(target))
             return
-        os.link(
-            self.child(source),
-            self.child(target),
-            src_dir_fd=self.fd,
-            dst_dir_fd=self.fd,
-            follow_symlinks=False,
-        )
+        try:
+            os.link(
+                self.child(source),
+                self.child(target),
+                src_dir_fd=self.fd,
+                dst_dir_fd=self.fd,
+                follow_symlinks=False,
+            )
+            return
+        except OSError as exc:
+            if exc.errno not in {errno.EPERM, errno.ENOTSUP, errno.ENOSYS, errno.EMLINK}:
+                raise
+        # Some volumes allow atomic exclusive renames but no hard links.
+        # A plain POSIX rename could overwrite an external editor's new file.
+        try:
+            self._rename(source, target, exclusive=True)
+        except OSError as exc:
+            if exc.errno in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}:
+                raise recipe.RecipeError(
+                    "This filesystem cannot safely create a recipe. "
+                    "Choose a volume with hard links or exclusive rename support."
+                ) from exc
+            raise
 
     def swap(self, source: str, target: str) -> str:
         """Publish without a missing-file interval. Return the displaced file."""
@@ -75,16 +92,28 @@ class _Directory:
                         ) from exc
                 raise error
             return saved
+        try:
+            self._rename(source, target, exclusive=False)
+        except OSError as exc:
+            if exc.errno == errno.ENOSYS:
+                raise recipe.RecipeError(
+                    "Atomic replacement unavailable. Save a copy instead."
+                ) from exc
+            raise
+        return source
+
+    def _rename(self, source: str, target: str, *, exclusive: bool) -> None:
         libc = ctypes.CDLL(None, use_errno=True)
-        # RENAME_SWAP on macOS and RENAME_EXCHANGE on Linux both use flag 2.
+        # Both exchanges use flag 2. RENAME_EXCL (macOS) and RENAME_NOREPLACE
+        # (Linux) move the source only if the destination is absent.
         symbol = {"darwin": "renameatx_np", "linux": "renameat2"}.get(sys.platform)
-        exchange = getattr(libc, symbol, None) if symbol else None
-        if exchange is None:
-            raise recipe.RecipeError("Atomic replacement unavailable. Save a copy instead.")
-        if exchange(self.fd, os.fsencode(source), self.fd, os.fsencode(target), 2):
+        rename = getattr(libc, symbol, None) if symbol else None
+        if rename is None:
+            raise OSError(errno.ENOSYS, "Atomic rename unavailable")
+        flags = (4 if sys.platform == "darwin" else 1) if exclusive else 2
+        if rename(self.fd, os.fsencode(source), self.fd, os.fsencode(target), flags):
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error))
-        return source
 
     def remove(self, name: str) -> None:
         os.unlink(self.child(name), dir_fd=self.fd)
@@ -202,7 +231,7 @@ def _claim(directory: _Directory, name: str, old: str) -> Iterator[None]:
     except BaseException:
         try:
             directory.link(saved, name)
-        except OSError as exc:
+        except (OSError, recipe.RecipeError) as exc:
             raise Conflict(f"Concurrent edit. Recover the earlier file from {saved}.") from exc
         with suppress(FileNotFoundError):
             directory.remove(saved)

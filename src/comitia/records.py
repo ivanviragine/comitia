@@ -30,7 +30,7 @@ def verify_plan(run: store.RunFolder) -> Plan:
         raise HistoricalRunError("Unsupported run format. Historical run left untouched.")
     if not isinstance(data, dict) or data.get("version") != 2:
         raise PlanError("Unsupported run format. Historical run left untouched.")
-    plan = Plan.model_validate(data)
+    plan = Plan.model_validate(data, context="saved_plan")
     if (
         plan.spec is None
         or _hash(plan) != plan.plan_id

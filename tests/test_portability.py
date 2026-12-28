@@ -237,3 +237,68 @@ def test_stop_releases_worker_while_a_reader_blocks_handoff(project):
             assert records.Ledger(run).data["pending"] is None
     run.update_state(status="starting")
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_unreadable_parent_is_not_host_approval(project, monkeypatch, waiting):
+    from test_runner import prepare
+    from typer.testing import CliRunner
+
+    from comitia import cli, commands, host, runner
+
+    folder = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    args = ["resume", str(folder.id), "--json"]
+    if waiting:
+        assert runner.execute(folder)["status"] == "waiting"
+        pending = runner.report(folder)["pending"]
+        args += ["--role", pending["role"], "--request-id", pending["id"], "--reply", "answer"]
+    else:
+        folder.update_state(status="stopped")
+    before = folder.read_state()
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    monkeypatch.setattr(commands, "launch", lambda *_: pytest.fail("unapproved launch"))
+    result = CliRunner().invoke(commands.app, args)
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    assert "Cannot verify host approval" in result.stdout
+    assert folder.read_state() == before
+    if waiting:
+        assert runner.report(folder)["pending"] == pending
+
+
+@pytest.mark.parametrize("marker", ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"])
+def test_marked_host_when_process_tree_is_unavailable(project, monkeypatch, marker):
+    from comitia import host
+
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    monkeypatch.setenv("AI_AGENT", "unknown")
+    assert host.agent_name() is None
+    monkeypatch.setenv(marker, "1")
+    assert host.agent_name() == ("Claude Code" if marker == "CLAUDECODE" else "Codex")
+
+
+def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):
+    import re
+    import shlex
+
+    from comitia import commands
+
+    changes = ["reader (claude) changed from 1.0.0 to 1.0.2", "other changed from %v% to 1.2+ü!"]
+    with monkeypatch.context() as m:
+        m.setattr(commands.sys, "platform", "win32")
+        value = commands._version_confirmation(2, "a10", changes)
+    assert re.fullmatch("[a-zA-Z0-9_.+-]+", value)
+    assert "1.2+" in value
+    assert all(word in value for word in ("reader", "claude", "1.0.0", "1.0.2"))
+    assert shlex.quote(value) == value
+    if sys.platform == "win32":
+        script = tmp_path / "echo_args.py"
+        script.write_text("import sys\nprint(repr(sys.argv[1:]))\n")
+        result = subprocess.run(
+            f'"{sys.executable}" echo_args.py --confirm-versions {value}',
+            cwd=tmp_path,
+            shell=True,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.strip() == repr(["--confirm-versions", value])

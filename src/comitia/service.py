@@ -17,6 +17,10 @@ from comitia.settings import Approval, effective_approval, load_settings
 Approve = Callable[[Approval], str]
 
 _PREVIEW_KEY = secrets.token_bytes(32)
+_PRIVATE_REFUSAL = (
+    "Preflight refused for private run. Ask the owner to check the approved "
+    "inputs, provider routes, access and installed tools."
+)
 
 
 def load(root: Path, ref: str) -> contract.Recipe:
@@ -100,6 +104,41 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
     return folder
 
 
+class FreshPlanRequired(plan.PlanError):
+    """Fixed recovery guidance safe for a private handoff."""
+
+    def __init__(self) -> None:
+        super().__init__("Approved inputs or routes changed. Check a new plan.")
+
+
+def _checked_versions(
+    p: plan.Plan,
+    inputs: plan.Inputs,
+    preflight: plan.Preflight,
+    *,
+    approved: Approval,
+    resuming: bool,
+    calls: dict[str, Any] | None,
+    private: bool,
+) -> dict[str, str | None]:
+    """Apply the same disclosure policy before approval and at worker startup."""
+    try:
+        checked = plan.recheck(
+            p, inputs, preflight=preflight, approved=approved, resuming=resuming, calls=calls
+        )
+    except (plan.PlanError, OSError):
+        if private:
+            raise plan.PlanError(_PRIVATE_REFUSAL) from None
+        raise
+    if checked.refusals:
+        if private:
+            if checked.requires_new_plan:
+                raise FreshPlanRequired()
+            raise plan.PlanError(_PRIVATE_REFUSAL)
+        raise plan.PlanError(" ".join(checked.refusals))
+    return checked.versions
+
+
 def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) -> plan.Plan:
     p, inputs = records.verify(run)
     assert p.spec
@@ -107,17 +146,17 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != run.read_state().get("approval"):
         raise plan.PlanError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
-    checked = plan.recheck(
+    ledger = records.Ledger(run)
+    versions = _checked_versions(
         p,
         inputs,
-        preflight=preflight,
+        preflight,
         approved=latest,
         resuming=bool(state.get("resuming")),
-        calls=records.Ledger(run).data["calls"] if p.capacity_seats else None,
+        calls=ledger.data["calls"] if p.capacity_seats else None,
+        private=ledger.data["pending"] is not None or p.format == "delphi",
     )
-    if checked.refusals:
-        raise plan.PlanError(" ".join(checked.refusals))
-    if checked.versions != state.get("approved_versions", {}):
+    if versions != state.get("approved_versions", {}):
         raise plan.PlanError("Tool versions changed after approval. Resume to reapprove.")
     return p
 
@@ -139,22 +178,28 @@ def resume_versions(
 ) -> tuple[dict[str, str | None], list[str]]:
     p, inputs = records.verify(run)
     required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
-    checked = plan.recheck(
+    ledger = records.Ledger(run)
+    private = hide_roles or p.format == "delphi" or ledger.data["pending"] is not None
+    versions = _checked_versions(
         p,
         inputs,
-        preflight=preflight,
+        preflight,
         approved=required,
         resuming=True,
-        calls=_project_calls(p, records.Ledger(run), uncertain) if p.capacity_seats else None,
+        calls=_project_calls(p, ledger, uncertain) if p.capacity_seats else None,
+        private=private,
     )
-    if checked.refusals:
-        raise plan.PlanError(" ".join(checked.refusals))
     changes = []
-    for who, version in checked.versions.items():
+    for who, version in versions.items():
         seat = p.seat(who)
-        label = seat.tool if hide_roles or p.format == "delphi" else f"{who} ({seat.tool})"
+        label = seat.tool if private else f"{who} ({seat.tool})"
         changes.append(f"{label} changed from {seat.version} to {version}")
-    return checked.versions, changes
+    if private and changes:
+        # Different seats can share the same tool and versions. Bind the
+        # redacted CLI and browser confirmations to the exact preflight.
+        revision = records.digest([str(run.path), p.plan_id, versions])[:16]
+        changes.append(f"Version confirmation ID {revision}")
+    return versions, changes
 
 
 def _resume_work(
@@ -238,8 +283,10 @@ def preview_resume(
             _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
         else:
             _, changes = resume_versions(run, preflight or api.preflight)
+    except FreshPlanRequired as exc:
+        refusals.append(str(exc))
     except plan.PlanError as exc:
-        refusals.append("Preflight refused for private run." if hidden else str(exc))
+        refusals.append(_PRIVATE_REFUSAL if hidden else str(exc))
     request = ledger.pending_request
     awaiting_reply = request is not None and request["expires"] > time.time()
     return dict(
@@ -307,17 +354,16 @@ def resume(
             load_settings(run.root).approval, records.saved_approval(run, p)
         )
         private = pending is not None or state == "waiting" or p.format == "delphi"
+        hidden = private or hide_roles
         versions, changes = resume_versions(
-            run, preflight or api.preflight, hide_roles=hide_roles, uncertain=uncertain
+            run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
         )
         if show_changes is not None:
             show_changes(changes)
         elif changes:
             raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
         if show_work is not None:
-            show_work(
-                _resume_work(run, p, ledger, hidden=private or hide_roles, uncertain=uncertain)
-            )
+            show_work(_resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain))
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")

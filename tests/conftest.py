@@ -107,6 +107,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
     monkeypatch.setenv(store.HOME_ENV, str(tmp_path / "comitia-home"))
     monkeypatch.setattr(service.api, "preflight", fake_preflight)
     # The simulated terminal must not inherit its test runner’s host markers.
+    monkeypatch.delenv("AI_AGENT", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("CODEX_SANDBOX", raising=False)
     monkeypatch.delenv("CLAUDECODE", raising=False)
