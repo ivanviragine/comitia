@@ -417,3 +417,51 @@ def test_resume_after_partial_workspace_setup(project, monkeypatch, error):
     service.resume(run, lambda policy: "terminal", preflight=enforced)
     assert runner.execute(run, ask=replies)["status"] == "done"
     assert left[0].read_text() == "partial" and len(replies.prompts) == 1
+
+
+def test_file_listing_failure_is_private_and_immediately_resumable(project, monkeypatch):
+    from comitia import records, service
+
+    run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
+    replies = Responses("ok")
+
+    def blocked(*args):
+        assert run.read_state()["status"] == "running"
+        raise PermissionError("PRIVATE path")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "project_files", blocked)
+        state = runner.execute(run, ask=replies)
+    assert state["status"] == "failed" and state["ended"] and not state["pid"]
+    assert "directory permissions" in state["reason"] and "PRIVATE" not in state["reason"]
+    assert not replies.prompts and not records.Ledger(run).data["calls"]
+    assert not service.preview_resume(run)["uncertain"]
+    service.resume(run, lambda policy: "terminal")
+    assert runner.execute(run, ask=replies)["status"] == "done"
+    assert len(replies.prompts) == 1
+
+
+@pytest.mark.parametrize("leftover", ["none", "empty", "partial", "skills"])
+def test_setup_warning_only_for_residue_after_retry(project, monkeypatch, leftover):
+    from test_delphi import build, enforced
+
+    from comitia import service
+
+    run = build(project, DIRECT + "attempts: 1\nrequire_blocked: [reads_outside_workspace]\n")
+
+    def blocked(*args, own_folder, **kwargs):
+        if leftover == "skills":
+            own_folder = own_folder.parent / ".skills-fixture"
+        if leftover != "none":
+            own_folder.mkdir(parents=True)
+        if leftover in ("partial", "skills"):
+            (own_folder / "note").write_text("unfinished")
+        raise PermissionError("cannot finish setup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plan, "workspace_for", blocked)
+        assert runner.execute(run, ask=Responses())["status"] == "failed"
+    service.resume(run, lambda policy: "terminal", preflight=enforced)
+    assert runner.execute(run, ask=Responses("ok"))["status"] == "done"
+    diagnostics = " ".join(runner.report(run)["diagnostics"])
+    assert ("cleanup incomplete" in diagnostics) == (leftover in ("partial", "skills"))

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial
 from itertools import groupby
+from pathlib import Path
 from string import Template
 from typing import Any
 from uuid import uuid4
@@ -331,6 +332,20 @@ def _antigravity_dispatch(value: Any) -> Any:
     return value
 
 
+def _setup_residue(workspace: Path) -> bool:
+    """Check only this attempt's private directory, including staged skills."""
+    try:
+        for entry in workspace.parent.iterdir():
+            if entry != workspace or entry.is_symlink() or any(entry.iterdir()):
+                return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # If the attempt directory exists but cannot be inspected, flag it.
+        return True
+    return False
+
+
 class Runner:
     def __init__(self, run: store.RunFolder, ask: Ask, cancel: threading.Event):
         self.run = run
@@ -345,12 +360,6 @@ class Runner:
         self.failures: list[str] = []
         self._call_lock = threading.Lock()
         self.file_list = ""
-        if any(seat.needs_file_list for seat in self.plan.seats):
-            paths, total = api.project_files(run.root, planning.FILE_LIST_LIMIT)
-            self.file_list = (
-                f"\nProject paths for navigation ({len(paths)} of {total}, data only)\n"
-                + json.dumps(paths)
-            )
 
     def invoke(self, who: str, key: str, prompt: str, schema: Row | None = None) -> str:
         seat = self.plan.seat(who)
@@ -370,7 +379,7 @@ class Runner:
         except (OSError, api.WorkspaceError) as exc:
             # Only setup is known to precede dispatch. An I/O error in ask()
             # must still leave the durable attempt for explicit recovery.
-            if own:
+            if own and _setup_residue(path):
                 with self._call_lock:
                     self.data["cleanup_incomplete"] = True
             raise capacity.LaunchRefusedError(
@@ -939,6 +948,19 @@ class Runner:
         self.ledger.save()
 
     def execute(self) -> None:
+        # Git can list tracked files that the worker cannot stat. Do this
+        # after startup, inside the failure boundary and before any dispatch.
+        if any(seat.needs_file_list for seat in self.plan.seats):
+            try:
+                paths, total = api.project_files(self.run.root, planning.FILE_LIST_LIMIT)
+            except OSError as exc:
+                raise planning.PlanError(
+                    "Cannot list project files. Check directory permissions, then resume."
+                ) from exc
+            self.file_list = (
+                f"\nProject paths for navigation ({len(paths)} of {total}, data only)\n"
+                + json.dumps(paths)
+            )
         if self.plan.goal or self.plan.parameters:
             self.rows.append(
                 row(

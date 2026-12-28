@@ -45,6 +45,7 @@ def check(
     source: int | None = None,
     params: dict[str, Any] | None = None,
     preflight: plan.Preflight = api.preflight,
+    catalog: tuple[str, str | None] | None = None,
 ) -> tuple[plan.Plan, plan.Inputs]:
     if params is not None and not isinstance(params, dict):
         raise plan.PlanError("Parameters must be a JSON object")
@@ -60,6 +61,7 @@ def check(
         source=source,
         params=params,
         preflight=preflight,
+        catalog=catalog,
     )
 
 

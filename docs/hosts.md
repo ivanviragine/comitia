@@ -28,6 +28,15 @@ output before offering a terminal prompt. A coding agent marker, an unknown
 launcher or a break in the chain prevents that prompt. The same check applies
 when starting the local browser for approval.
 
+For agent-launched commands on native Windows, Comitia checks the process
+tree for Antigravity CLI (`agy.exe`) or Cursor CLI (`cursor-agent.exe`) on
+PATH. The executable must match the first installation on PATH and be
+outside the project. Comitia also recognizes Cursor's launcher and JavaScript entry point in its
+per-user installation. An open desktop editor or a generic Node process
+does not identify a CLI host. Strict approval still requires the host's
+hook, a plain `comitia` invocation and readable session settings. If the
+host cannot be verified, use your own terminal.
+
 If Comitia cannot read the parent process and finds no recognized agent or
 Claude Code or Codex session marker, it cannot establish who approved a command.
 A generic `AI_AGENT` flag alone cannot identify a permission flow.

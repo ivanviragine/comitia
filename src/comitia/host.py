@@ -43,20 +43,23 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from crossby.ai_tools import AbstractAITool
 from crossby.api import (
     AgentProcess,
     AIToolID,
     agent_ancestors,
-    nearest_agent,
     parent_program,
     tool_display_name,
 )
+from crossby.api import nearest_agent as _nearest_agent
 from crossby.api import under_agent as under_agent
 
 from comitia import __version__, store
+
+if TYPE_CHECKING:
+    import psutil
 
 SKILL_NAME = "discuss"
 _SHARED_SKILL_DIR = Path(".agents/skills")
@@ -291,7 +294,7 @@ def _codex_marked(env: Mapping[str, str]) -> bool:
     return bool(env.get(_CODEX_THREAD) or env.get(_CODEX_SANDBOX))
 
 
-def _windows_parents() -> Iterator[tuple[int, str]]:
+def _windows_lineage() -> Iterator[tuple[psutil.Process, str]]:
     """Walk live parents, checking for PID reuse and stopping on lost access."""
     import psutil
 
@@ -301,10 +304,117 @@ def _windows_parents() -> Iterator[tuple[int, str]]:
             parent = process.parent()
             if parent is None:
                 break
-            yield parent.pid, parent.exe()
+            yield parent, parent.exe()
             process = parent
     except (psutil.Error, OSError):
         return
+
+
+def _windows_parents() -> Iterator[tuple[int, str]]:
+    for process, executable in _windows_lineage():
+        yield process.pid, executable
+
+
+def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
+    """Recognize installed CLIs, never a desktop app or a bare agent/node process."""
+    if not executable.is_absolute():
+        return None
+    executable = executable.resolve()
+    name = executable.name.casefold()
+    # A checkout can put a same-named tool in a local bin directory. Even
+    # when it is on PATH, it cannot vouch for approval of its own project.
+    project = store.project_root()
+    if executable.is_relative_to(project) or not executable.is_file():
+        return None
+    grok = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok").resolve()
+    if executable.is_relative_to(grok):
+        if executable.parent == grok / "bin" and name in {
+            "agent.exe",
+            "agent-host.exe",
+            "grok.exe",
+            "cursor-agent.exe",
+        }:
+            return AIToolID.GROK
+        return None
+    launchers = {
+        "agy.exe": AIToolID.ANTIGRAVITY_CLI,
+        "cursor-agent.exe": AIToolID.CURSOR,
+        "grok.exe": AIToolID.GROK,
+    }
+    if name in launchers:
+        for entry in os.get_exec_path():
+            folder = Path(entry.strip('"'))
+            candidate = folder / name
+            if candidate.is_file():
+                if folder.is_absolute() and candidate.resolve() == executable:
+                    return launchers[name]
+                # A separate Cursor launcher can start a versioned binary.
+                # Never search subsequent PATH entries for a match.
+                break
+    # Cursor also ships a versioned launcher or runs its entry point via Node.
+    if name in {"node.exe", "bun.exe"}:
+        if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
+            return None
+        script = Path(argv[1])
+        if not script.is_absolute() or ".." in script.parts:
+            return None
+        executable = script.resolve()
+        if executable.is_relative_to(project) or not executable.is_file():
+            return None
+    elif name not in {"agent.exe", "agent-host.exe", "cursor-agent.exe"}:
+        return None
+    for root in (Path.home() / ".local/share", Path(os.getenv("LOCALAPPDATA", ""))):
+        if not root.is_absolute():
+            continue
+        install = root / "cursor-agent"
+        if executable.parent in {install, install / "bin"} or (
+            executable.parent.parent == install / "versions"
+        ):
+            return AIToolID.CURSOR
+    return None
+
+
+def nearest_agent() -> AgentProcess | None:
+    """Use Crossby on POSIX. Its process readers cannot inspect native Windows."""
+    if sys.platform != "win32":
+        return _nearest_agent()
+    import psutil
+
+    for process, executable in _windows_lineage():
+        path = Path(executable)
+        name = path.name.casefold()
+        if name in {"explorer.exe", "windowsterminal.exe", "claude.exe", "codex.exe"}:
+            break
+        if name not in {
+            "agy.exe",
+            "cursor-agent.exe",
+            "agent.exe",
+            "agent-host.exe",
+            "node.exe",
+            "bun.exe",
+            "grok.exe",
+        }:
+            continue
+        try:
+            argv = tuple(process.cmdline())
+            tool = _windows_tool(path, argv)
+            if tool and argv and process.is_running():
+                return AgentProcess(process.pid, tool, argv, Path(process.cwd()))
+            # A task runner can sit between a shell and the CLI under host
+            # approval. Never skip a rejected installation of an inner CLI.
+            if name in {"node.exe", "bun.exe"} and len(argv) >= 2:
+                if path.resolve().is_relative_to(store.project_root()) or any(
+                    part.casefold() in {"cursor-agent", ".grok"}
+                    for argument in argv[1:]
+                    for part in PureWindowsPath(argument).parts
+                ):
+                    break
+                continue
+        except (psutil.Error, OSError, RuntimeError):
+            return None
+        # Never attribute an unidentified inner launcher to a host further up.
+        break
+    return None
 
 
 def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
@@ -478,22 +588,49 @@ def project_asks(
 # -- how this process was started ----------------------------------------------------------
 
 
-def _invocation() -> tuple[str, str | None]:
-    """How this process was started: its ``argv[0]``, and the program that started it."""
-    return sys.argv[0], parent_program()
+def _program_name(value: str) -> str:
+    if sys.platform == "win32":
+        return PureWindowsPath(value).name.casefold().removesuffix(".exe")
+    return Path(value).name
 
 
-def started_as_command() -> bool:
+def _invocation(agent_pid: int | None = None) -> tuple[str, str | None]:
+    """Identify the program outside the Windows console entry point and venv shim."""
+    if sys.platform != "win32":
+        return sys.argv[0], parent_program()
+    parents = iter(_windows_parents())
+    parent = next(parents, None)
+    if parent and _program_name(parent[1]) == "python":
+        parent = next(parents, None)
+        if not parent or _program_name(parent[1]) != COMMAND:
+            return sys.argv[0], None
+    if parent and _program_name(parent[1]) == COMMAND:
+        parent = next(parents, None)
+    if agent_pid is not None and parent and parent[0] != agent_pid:
+        # Strict hooks see a direct command in the host's shell, not a task
+        # that later starts its own shell or calls Comitia itself.
+        if _program_name(parent[1]) not in {"cmd", "pwsh", "powershell", "sh", "bash"}:
+            return sys.argv[0], None
+        caller = next(parents, None)
+        if caller is None or caller[0] != agent_pid:
+            return sys.argv[0], None
+    return sys.argv[0], parent[1] if parent else None
+
+
+def started_as_command(agent: AgentProcess | None = None) -> bool:
     """Whether this process is the plain ``comitia`` command, as a host's rule matches it.
 
     Not ``python -m comitia`` (whose ``argv[0]`` is the module), and not started
     by a launcher such as ``uv run``. When the program that started it cannot be
     named, the answer is no.
     """
-    argv0, parent = _invocation()
-    if Path(argv0).name != COMMAND or parent is None:
+    if sys.platform == "win32" and agent is not None:
+        argv0, parent = _invocation(agent.pid)
+    else:
+        argv0, parent = _invocation()
+    if _program_name(argv0) != COMMAND or parent is None:
         return False
-    launcher = Path(parent).name.lower()
+    launcher = _program_name(parent).lower()
     return launcher not in _LAUNCHERS and not launcher.startswith("python")
 
 
@@ -1177,11 +1314,16 @@ def _is_dialect_hook(entry: Any, dialect: str) -> bool:
     if not isinstance(command, str):
         return False
     words = command.split()
-    if len(words) != 3 or Path(words[0]).name != COMMAND or words[1:] != ["hook", dialect]:
+    if sys.platform == "win32" and command.startswith('"'):
+        match = re.fullmatch(r'"([^"]+)"\s+hook\s+(\w+)', command)
+        if not match or not Path(match[1]).is_absolute():
+            return False
+        words = [match[1], "hook", match[2]]
+    if len(words) != 3 or _program_name(words[0]) != COMMAND or words[1:] != ["hook", dialect]:
         return False
     # By its path, the program must be there: a hook that cannot start asks nothing.
     program = Path(words[0]).expanduser()
-    return "/" not in words[0] or (program.is_file() and os.access(program, os.X_OK))
+    return program.name == words[0] or (program.is_file() and os.access(program, os.X_OK))
 
 
 def _matches_tool(matcher: Any, tool: str) -> bool:
@@ -1305,7 +1447,7 @@ def _antigravity_refusal(agent: AgentProcess, command: str, *, home: Path | None
                 f"asks you before `comitia {command}`. Fix or rename it, or run the command "
                 "in a terminal."
             )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Antigravity")
     return None
 
@@ -1442,7 +1584,7 @@ def _cursor_refusal(agent: AgentProcess, command: str, *, home: Path | None) -> 
             f"comitia's hook is not among Cursor's hooks ({hook_files[0]}), so nothing makes "
             f"Cursor ask before `comitia {command}`. Run `comitia setup`."
         )
-    if not started_as_command():
+    if not started_as_command(agent):
         return _not_plain_command("Cursor")
     return None
 
@@ -1887,6 +2029,8 @@ def _ansi_c(text: str) -> str:
 
 def _unquoted(text: str) -> str:
     """The text without quote marks and backslashes, which a shell drops from a word."""
+    if sys.platform == "win32":
+        text = text.casefold()
     return re.sub(r"[\\'\"]", "", _ansi_c(text))
 
 
@@ -1917,6 +2061,17 @@ def asked_start(command: str) -> str | None:
     """How a shell command starts a comitia command only the user may approve: ``plain``,
     as the host's rule matches it; ``wrapped``, in any other form; ``None`` when it does
     not start one."""
+    if sys.platform == "win32":
+        # Check both native paths and shell escapes (Git Bash). A wrapped
+        # start in either interpretation must never pass as a plain one.
+        command = command.casefold()
+        if "\\" in command:
+            starts = {_asked_start(command), _asked_start(command.replace("\\", "/"))}
+            return "wrapped" if "wrapped" in starts else "plain" if "plain" in starts else None
+    return _asked_start(command)
+
+
+def _asked_start(command: str) -> str | None:
     # A shell drops quotes and backslashes from a name: com'itia' is comitia.
     if COMMAND not in _unquoted(command):
         return None

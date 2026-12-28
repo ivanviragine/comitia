@@ -81,7 +81,11 @@ def catalog_identity(root: Path, ref: str) -> tuple[str, str | None]:
     folder = root / RECIPES_DIR
     path = root / ref
     try:
-        if Path(ref).name == ref and not path.is_file():
+        if Path(ref).name == ref:
+            if path.is_file():
+                # The CLI searches the project root first. Preserve that
+                # source even when its contents match a catalog recipe.
+                return f"./{ref}", None
             # Match the loader's order when both extensions are present.
             for extension in (".yml", ".yaml"):
                 if (folder / (ref + extension)).is_file():

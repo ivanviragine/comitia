@@ -150,11 +150,17 @@ class Service:
         )
         return entry
 
-    def recipes(self) -> dict[str, Any]:
+    def _catalog(self) -> tuple[dict[str, Path], str | None]:
         try:
-            own = drafts.project_files(self.root)
+            return drafts.project_files(self.root), None
+        except drafts.LinkedDirectoryError as exc:
+            # Do not follow a symlink or junction, even to discover overrides.
+            return {}, str(exc)
         except (OSError, recipe.RecipeError) as exc:
             raise ApiError(400, str(exc)) from None
+
+    def recipes(self) -> dict[str, Any]:
+        own, warning = self._catalog()
         rows = []
         for name, path in own.items():
             try:
@@ -168,22 +174,25 @@ class Service:
             for name, text in recipe.builtins().items()
             if name not in own
         ]
-        return {"recipes": rows}
+        return {"recipes": rows, "warning": warning}
 
-    def _recipe_text(self, name: str) -> tuple[str, str]:
+    def _recipe_text(self, name: str) -> tuple[str, str, str | None]:
+        own, warning = self._catalog()
         try:
-            path = drafts.project_files(self.root).get(name)
+            path = own.get(name)
             if path is not None:
-                return "project", drafts.read(path)
+                return "project", drafts.read(path), path.name
         except (OSError, recipe.RecipeError, UnicodeError) as exc:
             raise ApiError(400, str(exc)) from None
         shipped = recipe.builtins()
         if name in shipped:
-            return "builtin", shipped[name]
+            return "builtin", shipped[name], None
+        if warning:
+            raise ApiError(400, warning)
         raise ApiError(404, f"No recipe `{name}`.")
 
     def recipe(self, name: str) -> dict[str, Any]:
-        source, text = self._recipe_text(name)
+        source, text, _ = self._recipe_text(name)
         return {
             "name": name,
             "source": source,
@@ -335,7 +344,7 @@ class Service:
         goal = str(payload.get("goal") or "").strip() or None
         try:
             try:
-                origin, text = self._recipe_text(name)
+                origin, text, filename = self._recipe_text(name)
             except ApiError as exc:
                 if "expected_revision" in payload and exc.status == 404:
                     raise ApiError(409, "Saved recipe was removed. Save another copy.") from None
@@ -374,6 +383,7 @@ class Service:
                 source=source,
                 params=payload.get("params"),
                 preflight=self._preflight,
+                catalog=(name, filename),
             )
         except (
             ValueError,
@@ -661,10 +671,24 @@ class Service:
 
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
-        name, original = recipe.catalog_identity(self.root, plan.recipe)
-        # Repeating a shadowed .yaml must not silently select the .yml sibling.
-        selected = recipe.catalog_identity(self.root, name)[1]
-        if Path(name).name != name or (plan.recipe_file or original) != selected:
+        try:
+            own, _ = self._catalog()
+        except ApiError:
+            return None
+        # Use the same directory snapshot as the catalog. A second path lookup
+        # could cross a newly linked folder or choose a different override.
+        name = plan.recipe
+        if plan.recipe_file or Path(name).name != name:
+            path = (
+                self.root / recipe.RECIPES_DIR / plan.recipe_file
+                if plan.recipe_file
+                else self.root / name
+            )
+            selected = next((key for key, file in own.items() if file == path), None)
+            if selected is None:
+                return None
+            name = selected
+        elif name in own or name not in recipe.builtins():
             return None
         form: dict[str, Any] = {
             "recipe": name,

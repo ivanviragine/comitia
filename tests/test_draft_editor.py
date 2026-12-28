@@ -336,3 +336,30 @@ def test_save_reports_missing_filesystem_features(project, monkeypatch):
     with pytest.raises(web.ApiError, match="hard links or exclusive rename support"):
         web.Service(project.root, can_approve=False).save_recipe("fresh", {"text": DIRECT})
     assert not (project.root / "recipes/fresh.yml").exists()
+
+
+@pytest.mark.parametrize("reason", ["ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP"])
+def test_unavailable_exchange_preserves_original(project, monkeypatch, reason):
+    import errno
+    import sys
+
+    from comitia.web import drafts
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX exchange flags")
+    page = web.Service(project.root, can_approve=False)
+    file = project.write("recipes/notes.yml", DIRECT)
+    before = set(file.parent.iterdir())
+
+    def unsupported(*args, exclusive):
+        assert not exclusive
+        raise OSError(getattr(errno, reason), "exchange unavailable")
+
+    monkeypatch.setattr(drafts._Directory, "_rename", unsupported)
+    with pytest.raises(web.ApiError, match="Save a copy") as error:
+        page.save_recipe(
+            "notes", {"expected_revision": drafts.revision(DIRECT), "text": "# changed\n" + DIRECT}
+        )
+    assert error.value.status == 400
+    assert file.read_text() == DIRECT and before == set(file.parent.iterdir())
+    page.save_recipe("copy", {"new": True, "text": DIRECT})
