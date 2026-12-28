@@ -14,7 +14,7 @@ import json
 import os
 import re
 import stat
-import threading
+import tempfile
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -81,9 +81,11 @@ def write_json(path: Path, value: Any) -> None:
 def write_text(path: Path, text: str) -> None:
     """Replace ``path`` atomically, so a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd, filename = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(filename)
     try:
-        temporary.write_text(text, encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
         for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
             try:
                 os.replace(temporary, path)
@@ -94,10 +96,9 @@ def write_text(path: Path, text: str) -> None:
                 if delay is None or getattr(exc, "winerror", None) not in {5, 32, 33}:
                     raise
                 time.sleep(delay)
-    except OSError:
+    finally:
         with suppress(OSError):
             temporary.unlink()
-        raise
 
 
 def exportable(value: Any) -> bool:

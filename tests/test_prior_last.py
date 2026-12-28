@@ -375,3 +375,16 @@ def test_recheck_rejects_erased_claims_before_sizing_quota(project):
     first.findings.write_text(json.dumps(outcome))
     with pytest.raises(plan.PlanError, match="sealed participant claims"):
         prepare(project, REVIEW, material=material, prior=first.id)
+
+
+@pytest.mark.parametrize("field,value", [("first_run", 42), ("refreshed_in", 1), ("turns", [])])
+def test_prior_rejects_changed_citation_origins(project, field, value):
+    material = [project.root / "PRD.md"]
+    first = prepare(project, REVIEW, material=material)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    data = json.loads(first.findings.read_text())
+    assert data["findings"][0].get(field) != value
+    data["findings"][0][field] = value
+    first.findings.write_text(json.dumps(data))
+    with pytest.raises(plan.PlanError, match="sealed participant claims"):
+        prepare(project, REVIEW, material=material, prior=first.id)

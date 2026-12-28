@@ -338,3 +338,20 @@ def test_regroup_preserves_sealed_attribution_and_author_notes(project):
     prompt = runner.report(child)["pending"]["prompt"]
     assert "replacement" not in prompt and "triage complete" in prompt
     assert fd.load(child).get("F1").families == ["anthropic"]
+
+
+def test_resume_uses_regrouping_projection_approved_before_upgrade(project, monkeypatch):
+    import json
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    data = json.loads(first.findings.read_text())
+    data["findings"][0]["families"] = ["previously approved"]
+    first.findings.write_text(json.dumps(data))
+    with monkeypatch.context() as patch:
+        patch.setattr(fd.Outcome, "bind_annotations", lambda self, rows: None)
+        child = prepare(project, GROUP, goal=None, source=first.id)
+        assert runner.execute(child, ask=Responses())["status"] == "waiting"
+        assert "previously approved" in runner.report(child)["pending"]["prompt"]
+        reply(child, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "accepted"})
+    assert runner.execute(child, ask=Responses())["status"] == "done"

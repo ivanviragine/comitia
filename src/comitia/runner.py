@@ -91,7 +91,7 @@ def report_with_plan(run: store.RunFolder, *, exporting: bool = False) -> tuple[
         raise store.StoreError("The active request changed. Refresh the run.")
     if audience[0] != "owner":
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
-        if data["status"] != "waiting":
+        if data["status"] != "waiting" and data["reason"] != locking.HANDOFF_BLOCKED:
             data["reason"] = None
     if not exporting and not run.report_html.is_file():
         data["html"] = None

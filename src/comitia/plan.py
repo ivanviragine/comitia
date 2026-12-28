@@ -1061,6 +1061,9 @@ def bind(
             grouped = fd.Outcome.model_validate(regroup["outcome"])
             if not grouped.matches_exchange(folder.id, source_rows):
                 raise PlanError("Findings do not match the sealed participant claims")
+            if approved_inputs is None:
+                grouped.bind_annotations(source_rows)
+                regroup = {"outcome": grouped.model_dump(mode="json")}
         elif visible and "claims" in visible:
             # Bind only dismissal status for visible claims. New author text is
             # outside the sealed exchange and is not a synthesis input.

@@ -138,12 +138,38 @@ class Outcome(_Model):
         """Each sealed claim has exactly one entry in the annotated review."""
         claims = [row for row in rows if row["kind"] == "claims"]
         originals = {row["id"]: row["value"] for row in claims}
-        return (
-            self.run == run
-            and len(claims) == len(originals) == len(self.findings)
-            and originals.keys() == {f.id for f in self.findings}
-            and all(f.matches_claim(originals.get(f.id)) for f in self.findings)
-        )
+        if (
+            self.run != run
+            or len(claims) != len(originals)
+            or len(claims) != len(self.findings)
+            or originals.keys() != {f.id for f in self.findings}
+        ):
+            return False
+        for finding in self.findings:
+            raw = originals[finding.id]
+            if not finding.matches_claim(raw):
+                return False
+            original = Finding.model_validate(raw)
+            if (
+                original.id != finding.id
+                or original.first_run != finding.first_run
+                or original.refreshed_in != finding.refreshed_in
+                or original.turns != finding.turns
+            ):
+                return False
+        return True
+
+    def bind_annotations(self, rows: list[dict[str, Any]]) -> None:
+        """Freeze sealed content and author annotations before showing the plan."""
+        claims = {row["id"]: row["value"] for row in rows if row["kind"] == "claims"}
+        for index, finding in enumerate(self.findings):
+            original = Finding.model_validate(claims[finding.id])
+            original.notes = finding.notes
+            if finding.status == "dismissed" and finding.dismissal:
+                original.status, original.dismissal = finding.status, finding.dismissal
+                if not any(e.status == "dismissed" for e in original.history):
+                    original.history.extend(e for e in finding.history if e.status == "dismissed")
+            self.findings[index] = original
 
     def get(self, finding_id: str) -> Finding:
         wanted = finding_id.strip().upper()

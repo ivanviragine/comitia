@@ -18,6 +18,7 @@ class BusyError(store.StoreError):
 
 
 HANDOFF_TIMEOUT_SECONDS = 10.0
+HANDOFF_BLOCKED = "A report reader is blocking the handoff. Close it and resume."
 
 
 class WaitCancelledError(Exception):
@@ -57,10 +58,9 @@ def exclusive(
                 if not wait:
                     raise BusyError("Execution already owned") from exc
                 if deadline is not None and time.monotonic() >= deadline:
-                    message = "A report reader is blocking the handoff. Close it and resume."
                     if cancel is not None:
-                        raise WaitCancelledError(message) from exc
-                    raise BusyError(message) from exc
+                        raise WaitCancelledError(HANDOFF_BLOCKED) from exc
+                    raise BusyError(HANDOFF_BLOCKED) from exc
                 if cancel is None:
                     time.sleep(0.05)
                 elif cancel.wait(0.05):
