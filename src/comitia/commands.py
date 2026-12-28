@@ -130,7 +130,7 @@ def _unescape_word(value: str) -> str:
 def _run_command(cmd: list[str]) -> str:
     # Shell quoting preserves terminal controls. Reuse the reversible encoding
     # when printing them literally would change the approval screen.
-    if sys.platform != "win32" and all(cli.terminal_text(word) == word for word in cmd):
+    if sys.platform != "win32" and all(word.isprintable() for word in cmd):
         return shlex.join(cmd)
     if all(re.fullmatch(r"[a-zA-Z0-9_.+-]+", word) for word in cmd):
         return " ".join(cmd)
@@ -197,7 +197,7 @@ def check(
                 **({"command_warning": command_warning} if command_warning else {}),
                 "host_warning": warning,
             },
-            cli.terminal_text(description)
+            description
             + ("\n! " + warning if warning else "")
             + ("\n! " + command_warning if command_warning else "")
             + "\nTo run exactly this plan\n"
@@ -382,7 +382,22 @@ def resume(
     work: dict[str, Any] = {}
 
     def approve_resume(policy: Approval) -> str:
-        ask = approve("resume", as_json)
+        summary = ""
+
+        def preview() -> str:
+            # Under the lease, after preflight, on the same stream as the prompt.
+            lines = _work_lines(work)
+            if summary:
+                lines.insert(0, summary)
+            if uncertain:
+                lines.append(
+                    "Uncertain calls will be skipped."
+                    if uncertain == "skip"
+                    else "Retrying uncertain calls could duplicate work."
+                )
+            return "\n".join(lines)
+
+        ask = approve("resume", as_json, preview=preview)
         via = None
         if changes:
             # Check the host's existing approval path before suggesting a retry.
@@ -403,23 +418,14 @@ def resume(
                     code=cli.EXIT_NOT_APPROVED,
                     as_json=as_json,
                 )
-            typer.echo(summary, err=True)
+            if via is not None or policy == "none":
+                typer.echo(summary, err=True)
         elif confirm_versions is not None:
             cli._fail(
                 "Tool versions no longer differ. Review again without --confirm-versions.",
                 code=cli.EXIT_NOT_APPROVED,
                 as_json=as_json,
             )
-        if policy != "none" and cli._interactive():
-            # Called under the execution lease, after preflight, before approval.
-            lines = _work_lines(work)
-            if uncertain:
-                lines.append(
-                    "Uncertain calls will be skipped."
-                    if uncertain == "skip"
-                    else "Retrying uncertain calls could duplicate work."
-                )
-            typer.echo("\n".join(lines), err=True)
         return via if via is not None else ask(policy)
 
     try:

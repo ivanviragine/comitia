@@ -59,11 +59,6 @@ def _confirm(question: str) -> bool:
     return typer.confirm(question, default=False, err=_prompt_stderr())
 
 
-def terminal_text(text: str) -> str:
-    """Show control characters in plan fields literally, preserving layout."""
-    return "".join(c if c == "\n" or c.isprintable() else ascii(c)[1:-1] for c in text)
-
-
 def _root() -> Path:
     return store.project_root()
 
@@ -104,7 +99,7 @@ def _approve(
                 as_json=True,
             )
         if preview is not None:
-            typer.echo(terminal_text(preview()), err=_prompt_stderr())
+            typer.echo(preview(), err=_prompt_stderr())
         if not _confirm(question):
             _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
         return "the terminal"

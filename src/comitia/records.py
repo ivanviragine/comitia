@@ -102,11 +102,13 @@ class Ledger:
         if not boundary or '"revision"' not in raw:
             return
         try:
-            plan = verify_plan(self.run)
-            assert plan.spec is not None
             rows = json.loads(raw)
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError("Invalid evidence rows")
+            if not any(row.get("kind") == "revision" for row in rows):
+                return
+            plan = verify_plan(self.run)
+            assert plan.spec is not None
             visible = visibility.prompt_evidence(plan.spec, request["role"], rows)
         except (PlanError, KeyError, ValueError, TypeError, RecursionError) as exc:
             raise store.StoreError("Cannot verify saved request evidence") from exc
@@ -263,6 +265,19 @@ class Ledger:
         }
         sealed = {"body": body, "digest": digest(body)}
         if self.data["sealed"] and self.data["sealed"] != sealed:
+            # Pre-fix v2 workers used a null audience for revision reasons.
+            # Accept only that exact older representation, after verifying
+            # the digest. Never rewrite a seal used by a downstream plan.
+            if plan.format == "critique" and plan.visibility == "private" and plan.spec:
+                readers = visibility.revision_readers(plan.spec)
+                legacy = [
+                    dict(row, audience=None)
+                    if row["kind"] == "revision" and row["audience"] == readers
+                    else row
+                    for row in records
+                ]
+                self.snapshot(digest(dict(body, records=legacy)))
+                return dict(self.data["sealed"])
             raise store.StoreError("Cannot replace a sealed exchange")
         self.data["sealed"] = copy.deepcopy(sealed)
         self.save()

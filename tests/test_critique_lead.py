@@ -94,14 +94,20 @@ def test_private_critic_request_saved_before_upgrade(project, queued):
     ledger.data["pending"]["prompt"] = header + sep + json.dumps(rows, ensure_ascii=False)
     ledger.save()
     assert "private-marker" in store.read_json(ledger.path)["pending"]["prompt"]
+    run.report_html.write_text("old report with private-marker", encoding="utf-8")
+    current = runner.report(run)
+    assert current["html"] is None and str(run.report_html) not in runner.render(current)
     if not queued:
-        assert runner.report(run)["pending"] == request
+        assert current["pending"] == request
         reply(run, "second critique")
     assert runner.execute(run, ask=script)["status"] == "done"
     assert len(script.prompts) == 2
+    assert runner.report(run)["html"] == str(run.report_html)
+    assert "private-marker" not in run.report_html.read_text(encoding="utf-8")
 
 
-def test_pending_synthesis_preserves_a_previously_sealed_critique(project):
+@pytest.mark.parametrize("changed", [False, True])
+def test_pending_synthesis_preserves_a_previously_sealed_critique(project, changed):
     from test_drafts import CHANGE, DRAFT
     from test_synthesis import reply
 
@@ -114,10 +120,19 @@ outputs:
     run = prepare(project, spec, material=[project.root / "PRD.md"])
     script = Responses("clarify", json.dumps(CHANGE))
     assert runner.execute(run, ask=script)["status"] == "waiting"
-    sealed = records.Ledger(run).data["sealed"]
+    ledger = records.Ledger(run)
+    sealed = ledger.data["sealed"]
     reason = next(r for r in sealed["body"]["records"] if r["kind"] == "revision")
-    assert reason["audience"] is None  # Original v2 seal representation.
+    assert reason["audience"] == ["editor"]
+    # Write the exact legacy audience and digest. Even a correctly digested
+    # change to anything else must not be treated as a compatible seal.
+    reason["audience"] = None
+    if changed:
+        reason["value"]["reason"] = "different"
+    sealed["digest"] = records.digest(sealed["body"])
+    ledger.save()
     reply(run, {"view": "Reviewed"})
-    assert runner.execute(run, ask=script)["status"] == "done"
+    state = runner.execute(run, ask=script)
+    assert state["status"] == ("failed" if changed else "done")
     assert records.Ledger(run).data["sealed"] == sealed
     assert len(script.prompts) == 2

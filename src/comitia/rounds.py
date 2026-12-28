@@ -109,6 +109,7 @@ def critique(work: Runner) -> None:
                 reviser,
                 "revision",
                 {"base": version, "version": key, "reason": result["reason"]},
+                audience=visibility.revision_readers(work.spec),
             )
         )
         if result["stop"]:

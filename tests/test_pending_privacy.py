@@ -452,6 +452,7 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     pending = runner.report(run)["pending"]
     _installed_version(monkeypatch, "1.0.2")
     monkeypatch.setattr(cli, "_interactive", lambda: not hosted)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: not hosted)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
     monkeypatch.setattr(host, "under_agent", lambda env=None: hosted)
     if hosted:

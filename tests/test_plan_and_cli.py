@@ -505,7 +505,7 @@ def test_json_approval_cannot_prompt_into_a_log(commands, monkeypatch):
 
 
 def test_terminal_plan_cannot_clear_or_reorder_the_screen(commands, monkeypatch):
-    goal = "one\x1b[2Jtwo\rthree\u202efour"
+    goal = "one\x1b[2Jtwo\rthree\u202efour\nApprove run?"
     checked = _check("--goal", goal)
     assert checked["goal"] == goal
     monkeypatch.setattr(cli, "_interactive", lambda: True)
@@ -513,7 +513,7 @@ def test_terminal_plan_cannot_clear_or_reorder_the_screen(commands, monkeypatch)
     args = shlex.split(checked["run_command"])[1:]
     declined = runner.invoke(cmd.app, args, input="n\n", color=True)
     assert declined.exit_code == cli.EXIT_NOT_APPROVED
-    assert r"one\x1b[2Jtwo\rthree\u202efour" in declined.output
+    assert r"one\x1b[2Jtwo\rthree\u202efour\nApprove run?" in declined.output
     assert "\x1b[2J" not in declined.output and "\u202e" not in declined.output
 
 

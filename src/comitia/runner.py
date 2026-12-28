@@ -177,7 +177,8 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
         prior=plan.prior,
         source=plan.source,
         source_digest=plan.source_digest,
-        html=str(run.report_html),
+        # The on-disk export may still show an earlier recipient's prompt.
+        html=None if private_turn else str(run.report_html),
         pending=ledger.pending_request if audience == "actionable" else None,
         termination=None if private_turn else ledger.data.get("termination"),
         failures=ledger.data.get("failures", []),
@@ -257,7 +258,8 @@ def render(data: Row) -> str:
             lines.append(f"{group['id']} · {group['severity']} · {', '.join(group['members'])}")
     if data.get("pending"):
         lines.append(json.dumps(data["pending"], ensure_ascii=False, indent=2))
-    lines.append(data["html"])
+    if data["html"]:
+        lines.append(data["html"])
     return "\n".join(lines)
 
 

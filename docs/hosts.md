@@ -18,7 +18,12 @@ preserves any stricter approval already applied.
 | `none` | Comitia skips its confirmation prompt. | Comitia allows unattended execution. The host can still block a command. |
 
 These policies apply to starting and resuming runs, dismissing findings and
-approving posts. A plan preview starts no participants. A post preview sends
+approving posts. A terminal run shows the checked plan again before asking for approval. The
+prompt and preview use stderr when it is a terminal. If stderr is redirected,
+text commands use the interactive stdout instead. Keep stderr on the terminal
+for interactive `--json` approval so stdout can carry just the JSON.
+
+A plan preview starts no participants. A post preview sends
 nothing. A noninteractive process outside a coding agent needs an approval
 path to execute a checked plan under `host` or `strict`.
 
