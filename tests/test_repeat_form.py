@@ -40,3 +40,23 @@ def test_browser_does_not_substitute_a_catalog_recipe_for_a_cli_file(project):
     page = web.Service(project.root, can_approve=False, preflight=fake_preflight)
     assert page.run(str(run.id))["repeat"] is None
     assert page.check({"recipe": "sample", "goal": "go"})["plan"]["recipe_file"] == "sample.yml"
+
+
+def test_root_file_identical_to_builtin_is_still_a_file(project):
+    from comitia import engine, recipe, service
+
+    name = "second-opinion"
+    file = project.write(name, recipe.builtins()[name])
+    p, inputs = service.check(
+        project.root,
+        name,
+        service.load(project.root, name),
+        [],
+        goal="go",
+        preflight=fake_preflight,
+    )
+    assert p.recipe == "./second-opinion"
+    run = engine.prepare(project.root, p, inputs)
+    assert runner.execute(run, ask=Responses("ok"))["status"] == "done"
+    file.unlink()
+    assert web.Service(project.root, can_approve=False).run(str(run.id))["repeat"] is None

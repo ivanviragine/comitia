@@ -80,6 +80,31 @@ def test_repeat_windows_project_recipe_mixed_case(project, filename):
     assert page.run(str(run.id))["repeat"]["recipe"] == filename.split(".")[0]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires case-insensitive Windows paths")
+def test_windows_cli_prior_finds_review_started_in_browser(project):
+    from conftest import fake_preflight
+    from test_claims import CLAIM, REVIEW
+    from test_runner import Responses
+
+    from comitia import engine, runner, service, web
+
+    project.write("recipes/Sample.YML", REVIEW)
+    page = web.Service(project.root, can_approve=False, preflight=fake_preflight)
+    review, inputs = page._build({"recipe": "Sample", "material": ["PRD.md"]})
+    assert review.recipe_file == "Sample.YML"
+    run = engine.prepare(project.root, review, inputs)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    renewed, _ = service.check(
+        project.root,
+        "sample",
+        service.load(project.root, "sample"),
+        [project.root / "PRD.md"],
+        prior="last",
+        preflight=fake_preflight,
+    )
+    assert renewed.prior == run.id
+
+
 def test_replace_retries_only_transient_windows_sharing_errors(tmp_path, monkeypatch):
     from comitia import store
 
@@ -530,7 +555,12 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
         pid=42, cmdline=lambda: args, cwd=lambda: str(root), is_running=lambda: True
     )
     chain = [str(program), "pwsh.exe", str(tool)]
-    monkeypatch.setattr(host, "_windows_lineage", lambda: ((parent, item) for item in chain))
+
+    def lineage():
+        for i, item in enumerate(chain):
+            yield (parent if i == len(chain) - 1 else SimpleNamespace(pid=i + 1)), item
+
+    monkeypatch.setattr(host, "_windows_lineage", lineage)
     assert host.nearest_agent().tool.value == (
         "cursor" if dialect == "cursor" else "antigravity-cli"
     )
@@ -553,8 +583,10 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
         patch.setattr(host, "_windows_lineage", lambda: iter(nested))
         assert host.agent_name() is not None
         assert host.refusal(root, "run", home=home) is not None
-        task.cmdline = lambda: ["node", "cursor-agent/index.js"]
+        task.cmdline = lambda: ["node", "--enable-source-maps", "cursor-agent/index.js"]
         assert host.agent_name() is None
+        nested[1] = (task, "cmd.exe")
+        assert host.refusal(root, "run", home=home) is not None
     args.append(unsafe)
     assert host.refusal(root, "run", home=home) is not None
     args.pop()
@@ -583,6 +615,13 @@ def test_cursor_runtime_must_be_the_installed_entry_point(tmp_path, monkeypatch)
     node.touch()
     install = tmp_path / "cursor-agent" / "versions" / "current"
     install.mkdir(parents=True)
+    launcher = tmp_path / "bin" / "cursor-agent.exe"
+    launcher.parent.mkdir()
+    launcher.touch()
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    binary = install / "cursor-agent.exe"
+    binary.touch()
+    assert host._windows_tool(binary, (str(binary),)) == host.AIToolID.CURSOR
     script = install / "index.js"
     assert host._windows_tool(node, ("node", str(script))) is None
     script.touch()

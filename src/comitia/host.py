@@ -348,7 +348,9 @@ def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
             if candidate.is_file():
                 if folder.is_absolute() and candidate.resolve() == executable:
                     return launchers[name]
-                return None
+                # A separate Cursor launcher can start a versioned binary.
+                # Never search subsequent PATH entries for a match.
+                break
     # Cursor also ships a versioned launcher or runs its entry point via Node.
     if name in {"node.exe", "bun.exe"}:
         if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
@@ -402,7 +404,9 @@ def nearest_agent() -> AgentProcess | None:
             # approval. Never skip a rejected installation of an inner CLI.
             if name in {"node.exe", "bun.exe"} and len(argv) >= 2:
                 if path.resolve().is_relative_to(store.project_root()) or any(
-                    part.casefold() in {"cursor-agent", ".grok"} for part in Path(argv[1]).parts
+                    part.casefold() in {"cursor-agent", ".grok"}
+                    for argument in argv[1:]
+                    for part in PureWindowsPath(argument).parts
                 ):
                     break
                 continue
@@ -590,7 +594,7 @@ def _program_name(value: str) -> str:
     return Path(value).name
 
 
-def _invocation() -> tuple[str, str | None]:
+def _invocation(agent_pid: int | None = None) -> tuple[str, str | None]:
     """Identify the program outside the Windows console entry point and venv shim."""
     if sys.platform != "win32":
         return sys.argv[0], parent_program()
@@ -602,6 +606,14 @@ def _invocation() -> tuple[str, str | None]:
             return sys.argv[0], None
     if parent and _program_name(parent[1]) == COMMAND:
         parent = next(parents, None)
+    if agent_pid is not None and parent and parent[0] != agent_pid:
+        # Strict hooks see a direct command in the host's shell, not a task
+        # that later starts its own shell or calls Comitia itself.
+        if _program_name(parent[1]) not in {"cmd", "pwsh", "powershell", "sh", "bash"}:
+            return sys.argv[0], None
+        caller = next(parents, None)
+        if caller is None or caller[0] != agent_pid:
+            return sys.argv[0], None
     return sys.argv[0], parent[1] if parent else None
 
 
@@ -612,19 +624,12 @@ def started_as_command(agent: AgentProcess | None = None) -> bool:
     by a launcher such as ``uv run``. When the program that started it cannot be
     named, the answer is no.
     """
-    argv0, parent = _invocation()
+    if sys.platform == "win32" and agent is not None:
+        argv0, parent = _invocation(agent.pid)
+    else:
+        argv0, parent = _invocation()
     if _program_name(argv0) != COMMAND or parent is None:
         return False
-    if sys.platform == "win32" and agent is not None:
-        # A task can itself launch a shell. The outer CLI only saw the task,
-        # so its hook could not have asked about the inner command.
-        for pid, program in _windows_parents():
-            if pid == agent.pid:
-                break
-            if _program_name(program) in {"node", "bun"}:
-                return False
-        else:
-            return False
     launcher = _program_name(parent).lower()
     return launcher not in _LAUNCHERS and not launcher.startswith("python")
 

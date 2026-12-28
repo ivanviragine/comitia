@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 from comitia import contract, diffs, plan, records, store, visibility
 from comitia import findings as fd
-from comitia.recipe import catalog_identity
 
 if TYPE_CHECKING:
     from comitia.runner import Runner
@@ -84,12 +83,16 @@ def resolve_prior(
                 or not isinstance(data.get("recipe"), str)
             ):
                 continue
-            previous = (
-                (data["recipe"], data["recipe_file"])
-                if data.get("recipe_file")
-                else catalog_identity(root, data["recipe"])
-            )
-            if previous != (name, recipe_file):
+            # Never infer a saved source from today's project files.
+            previous = data["recipe"], data.get("recipe_file")
+            # The browser keeps on-disk spelling. The CLI can resolve the
+            # same Windows file via a differently cased name or extension.
+            if previous != (name, recipe_file) and not (
+                recipe_file
+                and isinstance(previous[1], str)
+                and Path(previous[1]) == Path(recipe_file)
+                and Path(previous[0]) == Path(name)
+            ):
                 continue
             old = plan.Plan.model_validate(data, context="saved_plan")
         except (store.StoreError, ValueError):

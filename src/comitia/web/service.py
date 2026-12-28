@@ -688,12 +688,8 @@ class Service:
             if selected is None:
                 return None
             name = selected
-        else:
-            # A bare CLI reference can be a file at the project root. Never
-            # substitute an unrelated catalog recipe for that file.
-            shipped = recipe.builtins().get(name)
-            if name in own or shipped is None or plan.spec != contract.parse(shipped):
-                return None
+        elif name in own or name not in recipe.builtins():
+            return None
         form: dict[str, Any] = {
             "recipe": name,
             "goal": plan.goal,
