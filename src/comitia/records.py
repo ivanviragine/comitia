@@ -6,11 +6,11 @@ import copy
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from comitia import locking, store
-from comitia.plan import Inputs, Plan, PlanError, _hash
+from comitia.plan import Inputs, Plan, PlanError, _hash, has_contribution
 from comitia.settings import Approval, effective_approval
 
 
@@ -146,7 +146,21 @@ class Ledger:
                 self.data["calls"][key] = call
             else:
                 del self.data["calls"][key]
+            # Replacement may have succeeded before a later flush failed.
+            # Restore the disk copy as well when the replaced entry is visible.
+            with suppress(OSError, store.StoreError):
+                if Ledger(self.run).data["calls"].get(key, {}).get("state") == "started":
+                    self.save()
             raise
+
+    def contributed(self, plan: Plan) -> bool:
+        assert plan.spec
+        committed = (
+            key for key, call in self.data["calls"].items() if call["state"] == "committed"
+        )
+        if plan.source is not None:
+            return any(committed)
+        return has_contribution(plan.spec, committed)
 
     def finish(
         self, key: str, *, value: Any = None, error: str | None = None, **metadata: Any

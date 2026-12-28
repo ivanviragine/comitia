@@ -79,9 +79,19 @@ class AgentConfig(_Model):
 def catalog_name(root: Path, ref: str) -> str:
     """Match project recipe paths to catalog keys without aliasing external files."""
     path = root / ref
-    if path.parent == root / RECIPES_DIR and path.suffix in {".yml", ".yaml"}:
-        return path.stem
-    return ref
+    if path.suffix not in {".yml", ".yaml"}:
+        return ref
+    folder = root / RECIPES_DIR
+    try:
+        if path.parent.resolve() != folder.resolve():
+            return ref
+        # Short CLI names and the browser catalog both prefer .yml. Keep
+        # an explicitly selected, shadowed .yaml distinct for prior lookup.
+        if path.suffix == ".yaml" and path.with_suffix(".yml").is_file():
+            return (Path(RECIPES_DIR) / path.name).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return ref
+    return path.stem
 
 
 def public_name(ref: str) -> str:

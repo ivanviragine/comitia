@@ -411,3 +411,32 @@ def test_catalog_path_matches_name_for_recheck_and_browser(project, suffix):
     external = project.write("other/sample.yml", REVIEW)
     with pytest.raises(plan.PlanError, match="No compatible earlier"):
         check(str(external), "last")
+
+
+def test_shadowed_recipe_cannot_supply_a_different_catalog_entry(project):
+    from conftest import fake_preflight
+
+    from comitia import engine, service, web
+
+    project.write("recipes/sample.yml", REVIEW)
+    shadow = project.write("recipes/sample.yaml", REVIEW)
+
+    def check(name, prior=None):
+        return service.check(
+            project.root,
+            name,
+            service.load(project.root, name),
+            [project.root / "PRD.md"],
+            prior=prior,
+            preflight=fake_preflight,
+        )
+
+    p, i = check(str(shadow))
+    assert p.recipe == "recipes/sample.yaml"
+    run = engine.prepare(project.root, p, i)
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    assert check("recipes/sample.yaml", "last")[0].prior == run.id
+    with pytest.raises(plan.PlanError, match="No compatible earlier"):
+        check("sample", "last")
+    assert web.Service(project.root, can_approve=False).run(str(run.id))["repeat"] is None
+    assert check("recipes/../recipes/sample.yml")[0].recipe == "sample"

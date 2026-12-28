@@ -251,3 +251,30 @@ def test_valid_empty_claims_still_prompt_the_writer(project):
     reply(run, {"views": [], "view": "No issues found."})
     assert runner.execute(run, ask=Responses())["status"] == "done"
     assert runner.report(run)["outputs"]["view"]["status"] == "available"
+
+
+def test_old_writer_request_cleared_if_all_participant_attempts_failed(project):
+    import time
+
+    from comitia import records, service
+
+    run = prepare(project, GROUP)
+    ledger = records.Ledger(run)
+    ledger.begin("claims-reader", "reader", "claims", 1)
+    ledger.finish("claims-reader", error="failed")
+    run.update_state(status="stopped")
+    assert service.preview_resume(run)["todo"] == []
+    ledger.data["pending"] = dict(
+        id="old",
+        key="synthesis",
+        role="synthesizer",
+        phase="synthesis",
+        expires=time.time() + 1800,
+        prompt="obsolete request",
+    )
+    ledger.save()
+    run.update_state(status="waiting")
+    reply(run, {"views": [], "view": "unsupported"})
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert records.Ledger(run).data["pending"] is None
+    assert runner.report(run)["outputs"]["view"]["status"] == "missing"

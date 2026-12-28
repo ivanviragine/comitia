@@ -156,6 +156,8 @@ def test_owned_workspace_cleanup_cannot_discard_a_reply(project, monkeypatch):
     ledger = records.Ledger(run)
     assert ledger.data["calls"]["synthesis"]["value"]["minutes"] == "Agreed"
     assert not ledger.uncertain(records.verify_plan(run))
+    [message] = runner.report(run)["diagnostics"]
+    assert "cleanup incomplete" in message and "file is still open" not in message
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows sharing semantics")
@@ -173,7 +175,7 @@ def test_windows_sharing_denial_releases_before_dispatch(project, monkeypatch):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = wintypes.HANDLE
     # Allow reads and writes but deny delete sharing until the first retry.
-    handle = kernel.CreateFileW(str(ledger.path), 0, 3, None, 3, 0, None)
+    handle = kernel.CreateFileW(str(ledger.path), wintypes.DWORD(0x80000000), 3, None, 3, 0, None)
     assert handle != wintypes.HANDLE(-1).value
     released = []
 
@@ -190,3 +192,20 @@ def test_windows_sharing_denial_releases_before_dispatch(project, monkeypatch):
         assert not records.Ledger(run).uncertain(records.verify_plan(run))
     finally:
         release(0)
+
+
+def test_failed_flush_after_replace_retracts_undispatched_record(project, monkeypatch):
+    from test_runner import prepare
+
+    from comitia import records
+
+    run = prepare(project)
+    ledger = records.Ledger(run)
+
+    def fail(fd):
+        raise OSError("cannot flush")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="cannot flush"):
+        ledger.begin("a", "reader", "response", 2)
+    assert not ledger.data["calls"] and not records.Ledger(run).data["calls"]

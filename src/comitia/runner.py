@@ -141,6 +141,13 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
             actions.append("export")
             if plan.destination:
                 actions.append("post")
+    diagnostics = (
+        _diagnostics(ledger.data["calls"], anonymous=plan.format == "delphi")
+        if status in {"failed", "partial"}
+        else []
+    )
+    if ledger.data.get("cleanup_incomplete") and not private_turn:
+        diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(
         sessions=usage.summarize(plan, ledger.data, status),
         actions=actions,
@@ -173,11 +180,7 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
         pending=ledger.pending_request if audience == "actionable" else None,
         termination=None if private_turn else ledger.data.get("termination"),
         failures=ledger.data.get("failures", []),
-        diagnostics=(
-            _diagnostics(ledger.data["calls"], anonymous=plan.format == "delphi")
-            if status in {"failed", "partial"}
-            else []
-        ),
+        diagnostics=diagnostics,
     )
 
 
@@ -422,8 +425,11 @@ class Runner:
             if own:
                 # A completed provider call must survive an OS error while
                 # removing the temporary persona, just as it survives drift.
-                with contextlib.suppress(api.WorkspaceError, OSError):
+                try:
                     api.cleanup(workspace)
+                except (api.WorkspaceError, OSError):
+                    with self._call_lock:
+                        self.data["cleanup_incomplete"] = True
         if not result.succeeded:
             raise SessionError(result)
         if isinstance(result.output, api.JsonOutput):
@@ -827,11 +833,16 @@ class Runner:
         context = visibility.synthesizer_view(self.spec, self.rows)
         # A committed empty review is valid evidence. A failed exchange
         # cannot support a conclusion, even if the goal or prior claims remain.
-        if self.plan.source is None and not any(
-            key != "synthesis" and call["state"] == "committed"
-            for key, call in self.data["calls"].items()
-        ):
-            reason = "Synthesis skipped because no participant completed a turn."
+        if self.plan.source is None and not self.ledger.contributed(self.plan):
+            # Older runs may already be waiting for a writer. Do not leave an
+            # obsolete request (or its queued reply) attached to a final run.
+            if (self.data.get("pending") or {}).get("key") == "synthesis":
+                self.data["pending"] = None
+            reason = (
+                "Synthesis skipped because no aggregate was available."
+                if self.plan.format == "delphi"
+                else "Synthesis skipped because no participant completed a turn."
+            )
             if grouped:
                 self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
             for name, out in requested.items():

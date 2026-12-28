@@ -119,3 +119,17 @@ def test_tied_estimates_and_second_synthesizer_have_no_identity_markers(project)
         for folder in (run, child):
             for report in (folder.report_md, folder.report_json, folder.report_html):
                 assert marker not in report.read_text()
+
+
+@pytest.mark.parametrize("first", ["1", "null"])
+def test_below_minimum_never_reveals_participation_to_synthesizer(project, first):
+    spec = DELPHI.replace(
+        "outputs:",
+        "synthesizer: {human: true, inputs: [aggregate]}\n"
+        "outputs:\n  summary: {type: summary, source: synthesizer}",
+    )
+    run = build(project, spec)
+    assert runner.execute(run, ask=Responses(first, "null", "null"))["status"] == "partial"
+    data = runner.report(run)
+    assert data["pending"] is None and data["outputs"]["summary"]["status"] == "missing"
+    assert not records.Ledger(run).contributed(records.verify_plan(run))

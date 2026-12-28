@@ -16,7 +16,7 @@ import json
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -789,6 +789,14 @@ def recheck(
     return Recheck(refusals=errors, versions=versions)
 
 
+def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
+    """Use the same evidence threshold for planning, execution and exit status."""
+    if spec.exchange.type == "delphi":
+        # No later round is possible without publishing the first aggregate.
+        return sum(k.startswith("estimate-1-") for k in turns) >= spec.exchange.minimum
+    return any(k != "synthesis" for k in turns)
+
+
 def schedule(
     spec: contract.Recipe,
     seats: list[PlanSeat],
@@ -869,8 +877,16 @@ def schedule(
                 )
             if spec.exchange.type == "independent" or eligible:
                 slots[f"claims-{seat.id}"] = seat.id
-            if prior is not None:
+            if prior is not None and (
+                spec.exchange.type != "independent" or not exhausted(f"claims-{seat.id}", seat.id)
+            ):
                 slots[f"judge-{seat.id}"] = seat.id
+    if "synthesis" in slots and source_rows is None:
+        possible = (
+            key for key, who in slots.items() if key != "synthesis" and not exhausted(key, who)
+        )
+        if not has_contribution(spec, possible):
+            del slots["synthesis"]
     return slots
 
 
