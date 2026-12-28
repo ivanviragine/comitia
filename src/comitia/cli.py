@@ -181,7 +181,8 @@ def recipe_list(as_json: bool = JSON) -> None:
 
 def runs(as_json: bool = JSON) -> None:
     """Past runs, by recipe and material or goal."""
-    rows = control.list_runs(_root())
+    root = _root()
+    rows = control.list_runs(root)
     lines = [
         f"{row['run']:>4}  {row['recipe']:<18} "
         f"{row['label']:<28} "
@@ -189,7 +190,14 @@ def runs(as_json: bool = JSON) -> None:
         + (f"  against run {row['prior']}" if row["prior"] is not None else "")
         for row in rows
     ]
-    _out(as_json, {"runs": rows}, "\n".join(lines) if lines else "This project has no runs yet.")
+    text = "\n".join(lines) if lines else "This project has no runs yet."
+    try:
+        with control.publication(root, control.history_audiences(rows)):
+            _out(as_json, {"runs": rows}, text)
+    except control.ControlError as exc:
+        _fail(str(exc), as_json=as_json)
+    except (OSError, store.StoreError):
+        _fail("Run history unavailable. Refresh and try again.", as_json=as_json)
 
 
 def stop(run_ref: str = RUN, as_json: bool = JSON) -> None:

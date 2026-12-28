@@ -376,7 +376,7 @@ class Runner:
         self.plan, self.inputs = records.verify(run)
         assert self.plan.spec
         self.spec = self.plan.spec
-        self.ledger = records.Ledger(run, cancel=cancel)
+        self.ledger = records.Ledger(run, cancel=cancel, require_existing=True)
         self.data = self.ledger.data
         self.approved_versions = run.read_state().get("approved_versions", {})
         self.ask = ask
@@ -1141,6 +1141,13 @@ def execute(
             runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
             runner.execute()
             review.carry_dismissals(runner)
+            primary = runner.spec.primary
+            if (
+                not runner.failures
+                and runner.data["outputs"].get(primary, {}).get("status") == "missing"
+            ):
+                # The lead may close a panel before asking for any responses.
+                runner.failures.append(f"output {primary}")
             status = "partial" if runner.failures else "done"
             if runner.failures:
                 if runner.plan.format == "delphi":

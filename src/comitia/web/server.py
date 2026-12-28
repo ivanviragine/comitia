@@ -21,14 +21,13 @@ import re
 import secrets
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from comitia import control, locking, store
+from comitia import control
 from comitia.web.service import ApiError, Service
 
 STATIC_ROOT = Path(__file__).parent / "static"
@@ -211,18 +210,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         owner = ("owner", None)
         expected: dict[int, tuple[str, str | None]] = {}
         if route == "/api/runs":
-            # Private rows already omit all owner detail. Completed rows cannot
-            # acquire another pending request and may be on read-only storage.
-            for row in data["runs"]:
-                if row["status"] in ("done", "partial", "unavailable"):
-                    continue
-                if (
-                    row["label"] != f"Run {row['run']}"
-                    or any(row[key] is not None for key in ("goal", "counts", "prior"))
-                    or row["material"]
-                    or row["reusable"]
-                ):
-                    expected[row["run"]] = owner
+            expected = control.history_audiences(data["runs"])
         elif route.startswith("/api/compare/"):
             expected = dict.fromkeys(map(int, arguments), owner)
         else:
@@ -231,20 +219,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 (data.get("pending") or {}).get("id"),
             )
 
-        with ExitStack() as gates:
-            for run_id in sorted(expected):
-                folder = store.RunFolder(self.ui.service.root, run_id)
-                if folder.read_state()["status"] not in ("done", "partial"):
-                    gates.enter_context(locking.publication(folder.path / ".handoff"))
-                if control.turn_state(folder) != expected[run_id]:
-                    raise ApiError(409, "The active request changed. Refresh the run.")
-            # A reader that stops draining the socket must not stall a handoff.
-            previous = self.connection.gettimeout()
-            self.connection.settimeout(5)
-            try:
-                self._bytes(HTTPStatus.OK, body, "application/json; charset=utf-8")
-            finally:
-                self.connection.settimeout(previous)
+        try:
+            with control.publication(self.ui.service.root, expected):
+                # A reader that stops draining the socket must not stall a handoff.
+                previous = self.connection.gettimeout()
+                self.connection.settimeout(5)
+                try:
+                    self._bytes(HTTPStatus.OK, body, "application/json; charset=utf-8")
+                finally:
+                    self.connection.settimeout(previous)
+        except control.ControlError as exc:
+            raise ApiError(409, str(exc)) from None
 
     def _same_origin(self) -> bool:
         host = self.headers.get("Host", "")

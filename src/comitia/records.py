@@ -90,20 +90,23 @@ WRITER_DAMAGED = "Cannot verify the saved exchange. Restore its records before r
 class Ledger:
     """Read under a lease when updating. Reports are disposable views of this file."""
 
-    def __init__(self, run: store.RunFolder, *, cancel: threading.Event | None = None):
+    def __init__(
+        self,
+        run: store.RunFolder,
+        *,
+        cancel: threading.Event | None = None,
+        require_existing: bool = False,
+    ):
         self.cancel = cancel
         self.run = run
         self.path = run.path / "records.json"
-        self.data: dict[str, Any] = (
-            store.read_json(self.path)
-            if self.path.exists()
-            else {
-                "calls": {},
-                "outputs": {},
-                "pending": None,
-                "sealed": None,
-            }
-        )
+        if self.path.exists():
+            self.data: dict[str, Any] = store.read_json(self.path)
+        elif require_existing:
+            # Losing the call history must never authorize a fresh schedule.
+            raise PlanError("Missing records.json. Restore the run's records before continuing.")
+        else:
+            self.data = {"calls": {}, "outputs": {}, "pending": None, "sealed": None}
         if not isinstance(self.data, dict):
             raise store.StoreError("Invalid run ledger")
         request = self.data.get("pending")

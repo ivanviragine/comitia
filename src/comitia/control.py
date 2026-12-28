@@ -9,13 +9,13 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from comitia import diffs, records, store
+from comitia import diffs, locking, records, store
 from comitia import findings as fd
 from comitia import plan as planning
 
@@ -158,7 +158,7 @@ def turn_state(folder: store.RunFolder) -> tuple[str, str | None]:
         status = folder.read_state()["status"]
         ledger = records.Ledger(folder)
         if not ledger.path.exists():
-            # A worker stopped before writing its first call can still resume.
+            # Older runs without a ledger may still be inspected.
             if status in ("starting", "running", "stopped", "failed", "interrupted"):
                 # Older workers could fail before the first ledger save. A verified
                 # all-agent plan cannot be waiting for a private human turn.
@@ -252,6 +252,34 @@ def finished(folder: store.RunFolder) -> bool:
         folder.read_state().get("status") in ("done", "partial")
         and turn_state(folder)[0] == "owner"
     )
+
+
+def history_audiences(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str | None]]:
+    """Only mutable rows containing owner details need handoff protection."""
+    return {
+        row["run"]: ("owner", None)
+        for row in rows
+        if row["status"] not in ("done", "partial", "unavailable")
+        and (
+            row["label"] != f"Run {row['run']}"
+            or any(row[key] is not None for key in ("goal", "counts", "prior"))
+            or row["material"]
+            or row["reusable"]
+        )
+    }
+
+
+@contextmanager
+def publication(root: Path, expected: dict[int, tuple[str, str | None]]) -> Iterator[None]:
+    """Recheck the audiences and keep them stable through delivery."""
+    with ExitStack() as gates:
+        for run_id in sorted(expected):
+            folder = store.RunFolder(root, run_id)
+            if folder.read_state()["status"] not in ("done", "partial"):
+                gates.enter_context(locking.publication(folder.path / ".handoff"))
+            if turn_state(folder) != expected[run_id]:
+                raise ControlError("The active request changed. Refresh the run.")
+        yield
 
 
 def list_runs(root: Path) -> list[dict[str, Any]]:
