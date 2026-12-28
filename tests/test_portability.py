@@ -549,6 +549,10 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "argv", [str(program), "run"])
+    if os.name != "nt":
+        # Crossby cannot read a native Windows parent. A simulated process
+        # tree must not pick up the Linux test runner via /proc instead.
+        monkeypatch.setattr(host, "under_agent", lambda env=None: True)
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Error=OSError))
     args = [str(tool)]
     parent = SimpleNamespace(
