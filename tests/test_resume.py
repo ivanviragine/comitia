@@ -273,3 +273,19 @@ def test_committed_response_survives_interruption_during_usage_lookup(project, m
     assert next(iter(ledger.data["calls"].values()))["value"] == "paid answer"
     service.resume(run, lambda _: "user")
     assert runner.execute(run, ask=Responses())["status"] == "done"
+
+
+def test_rejected_answer_is_durable_before_accounting(project, monkeypatch):
+    from test_claims import REVIEW
+
+    run = prepare(project, REVIEW)
+
+    def interrupt(**kwargs):
+        raise OSError("stopped during accounting")
+
+    monkeypatch.setattr(runner.usage, "record", interrupt)
+    assert runner.execute(run, ask=Responses("malformed"))["status"] == "failed"
+    ledger = records.Ledger(run)
+    assert not ledger.uncertain(records.verify_plan(run))
+    call = next(iter(ledger.data["calls"].values()))
+    assert call["failure_code"] == "invalid_output" and len(call["sessions"]) == 1

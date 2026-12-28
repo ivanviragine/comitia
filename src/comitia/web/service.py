@@ -12,6 +12,7 @@ them. Under ``host`` and ``none`` the host's own permission flow already let
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import replace
 from difflib import unified_diff
 from pathlib import Path
@@ -566,10 +567,17 @@ class Service:
                         "second": where(after.get(finding_id)),
                     }
                 )
-        # Loading the other side or its lineage may span a human handoff.
-        self._require_no_pending(older)
-        self._require_no_pending(newer)
-        return {"runs": sides, "related": related, "rows": rows}
+        # Check both audiences at one point in time. Take mutable runs in
+        # numeric order, once each, after all slow reads and lineage work.
+        with ExitStack() as gates:
+            for folder, side in zip((older, newer), sides, strict=True):
+                if folder is newer and older.id == newer.id:
+                    continue
+                if side["status"] not in {"done", "partial"}:
+                    gates.enter_context(locking.publication(folder.path / ".handoff"))
+            self._require_no_pending(older)
+            self._require_no_pending(newer)
+            return {"runs": sides, "related": related, "rows": rows}
 
     def resumption(self, reference: str, uncertain: str | None = None) -> dict[str, Any]:
         data = self.run(reference)
@@ -736,8 +744,7 @@ class Service:
         try:
             if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
-            p, _ = records.verify(folder)
-            data = runner.report(folder, verified=p)
+            data, p = runner.report_with_plan(folder)
             data["can_approve"] = self._can_approve(
                 effective_approval(self._project_approval(), records.saved_approval(folder, p))
             )

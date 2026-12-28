@@ -200,17 +200,6 @@ def collect(work: Runner) -> None:
                     )
                 sequence += 1
                 outcome.findings.append(finding)
-    # Match against the unchanged prior claims first. Keep IDs and audit
-    # history, but report and post the evidence from this revision.
-    for fid, fresh in refreshed.items():
-        earlier = prior[fid]
-        earlier.title = fresh[0].title
-        details = [
-            f.detail if f.title == earlier.title else f"{f.title} {f.detail}".strip() for f in fresh
-        ]
-        earlier.detail = "\n\n".join(dict.fromkeys(filter(None, details)))
-        earlier.quotes = list(dict.fromkeys(q for f in fresh for q in f.quotes))
-    store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     saved: dict[str, Any] = {}
     if work.data.get("sealed"):
         # A paused synthesis must see precisely the claims it approved, even
@@ -220,6 +209,25 @@ def collect(work: Runner) -> None:
             for row in work.ledger.snapshot()["records"]
             if row["kind"] == "claims"
         }
+    # Match against the unchanged prior claims first. Keep IDs and audit
+    # history, but report and post the evidence from this revision.
+    for fid, fresh in refreshed.items():
+        earlier = prior[fid]
+        if fid in saved:
+            # An already sealed review must still match authenticated posting
+            # and the exact wording already shown to its synthesizer.
+            sealed = fd.Finding.model_validate(saved[fid])
+            earlier.title, earlier.detail = sealed.title, sealed.detail
+            earlier.quotes, earlier.severity = sealed.quotes, sealed.severity
+            continue
+        earlier.title = fresh[0].title
+        earlier.severity = "blocker" if any(f.severity == "blocker" for f in fresh) else "advice"
+        details = [
+            f.detail if f.title == earlier.title else f"{f.title} {f.detail}".strip() for f in fresh
+        ]
+        earlier.detail = "\n\n".join(dict.fromkeys(filter(None, details)))
+        earlier.quotes = list(dict.fromkeys(q for f in fresh for q in f.quotes))
+    store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     for finding in outcome.findings:
         audience = list(finding.raised_by)
         if not interactive_private(work):

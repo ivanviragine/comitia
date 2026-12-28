@@ -72,11 +72,16 @@ class PauseError(Exception):
     """No further call should be dispatched."""
 
 
-def report(run: store.RunFolder, *, verified: planning.Plan | None = None) -> dict[str, Any]:
+def report(run: store.RunFolder) -> dict[str, Any]:
+    return report_with_plan(run)[0]
+
+
+def report_with_plan(run: store.RunFolder, *, exporting: bool = False) -> tuple[Row, planning.Plan]:
+    """Return the projection with its verified plan for the same request."""
     # A worker may hand control to a different reader while a report is built.
     # Discard the whole projection if its audience changes before publication.
     audience = control.turn_state(run)
-    plan = verified if verified is not None else records.verify(run)[0]
+    plan, _ = records.verify(run)
     data = _report(run, audience[0], plan)
     pending = data["pending"]
     if (
@@ -88,9 +93,9 @@ def report(run: store.RunFolder, *, verified: planning.Plan | None = None) -> di
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
         if data["status"] != "waiting":
             data["reason"] = None
-    if not run.report_html.is_file():
+    if not exporting and not run.report_html.is_file():
         data["html"] = None
-    return data
+    return data, plan
 
 
 def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[str, Any]:
@@ -268,7 +273,7 @@ def render(data: Row) -> str:
 def write(run: store.RunFolder) -> Row:
     from comitia.inspection import source_html
 
-    data = report(run)
+    data, _ = report_with_plan(run, exporting=True)
     saved = data
     if request := data.get("pending"):
         # An old export path can outlive its recipient's turn. Only the live
@@ -372,8 +377,8 @@ class Runner:
         self.file_list = ""
 
     def invoke(
-        self, who: str, key: str, prompt: str, schema: Row | None, commit: Callable[[str], Any]
-    ) -> Any:
+        self, who: str, key: str, prompt: str, schema: Row | None, after: contextlib.ExitStack
+    ) -> str:
         seat = self.plan.seat(who)
         required = {RestrictionChannel(c) for c in self.plan.require_blocked}
         tool = AIToolID(seat.tool)
@@ -397,92 +402,84 @@ class Runner:
             raise capacity.LaunchRefusedError(
                 "Cannot prepare workspace. Check storage and permissions, then resume."
             ) from exc
-        try:
-            request = AskRequest(
-                backend=CliBackend(
-                    tool=tool,
-                    model=seat.model,
-                    effort=EffortLevel(seat.effort) if seat.effort else None,
-                ),
-                prompt=prompt,
-                response_schema=schema if tool.value == "antigravity-cli" else None,
-                workspace=workspace,
-                timeout_seconds=self.plan.turn_timeout,
-                require_blocked=frozenset(required),
-                readable_dirs=(self.run.root,) if seat.project else (),
-            )
-            workflow = capacity.workflow(self.plan.format, key)
-            before = None
-            if who in self.plan.capacity_seats:
-                before = capacity.before_launch(seat, workspace.path, workflow)
-            # Quota lookups can take time. Check the actual route after them.
-            capacity.verify_launch(seat, workspace.path)
-            if "usage_details" in AskRequest.model_fields:
-                request = request.model_copy(update={"usage_details": True})
-            started = datetime.now(UTC)
-            result = self.ask(request, cancel=self.cancel)
-            finished = datetime.now(UTC)
-            metrics = result.usage.model_dump(mode="json") if result.usage else None
-            # Keep raw provider metadata local to the journal. Never project it as
-            # evidence or include raw denial details in the public report.
-            with self._call_lock:
-                call = self.data["calls"][key]
-                call.setdefault("sessions", []).append(
-                    {
-                        "attempt": call["attempts"],
-                        "attempt_id": attempt_id,
-                        "status": result.status.value,
-                        "duration_seconds": result.duration_seconds,
-                        "provenance": result.provenance.model_dump(mode="json"),
-                        "usage": metrics,
-                        "denials": list(result.denials),
-                    }
-                )
-            # Commit a validated answer before quota observation or workspace
-            # cleanup can delay or interrupt recovery. Rejected text stays out
-            # of the ledger. The failure path records its session separately.
-            try:
-                answer = self._answer(result, call["phase"], request.response_schema is not None)
-                return commit(answer)
-            finally:
-                if self.plan.format != "delphi":
-                    usage.record(
-                        attempt_id=attempt_id,
-                        project=self.run.root,
-                        working_dir=workspace.path,
-                        tool=result.provenance.tool,
-                        model=result.provenance.observed_model
-                        or result.provenance.requested_model
-                        or seat.model,
-                        effort=seat.effort,
-                        workflow=workflow,
-                        started_at=started,
-                        finished_at=finished,
-                        outcome=result.status.value,
-                        metrics=metrics,
-                        source="crossby.ask",
-                        before=before,
-                        private_workspace=own,
-                    )
-        finally:
-            if own:
-                # A completed provider call must survive an OS error while
-                # removing the temporary persona, just as it survives drift.
+        if own:
+
+            def cleanup() -> None:
                 try:
                     api.cleanup(workspace)
                 except (api.WorkspaceError, OSError):
                     with self._call_lock:
                         self.data["cleanup_incomplete"] = True
 
-    @staticmethod
-    def _answer(result: api.AskResult, phase: str, structured: bool) -> str:
+            after.callback(cleanup)
+
+        request = AskRequest(
+            backend=CliBackend(
+                tool=tool,
+                model=seat.model,
+                effort=EffortLevel(seat.effort) if seat.effort else None,
+            ),
+            prompt=prompt,
+            response_schema=schema if tool.value == "antigravity-cli" else None,
+            workspace=workspace,
+            timeout_seconds=self.plan.turn_timeout,
+            require_blocked=frozenset(required),
+            readable_dirs=(self.run.root,) if seat.project else (),
+        )
+        workflow = capacity.workflow(self.plan.format, key)
+        before = None
+        if who in self.plan.capacity_seats:
+            before = capacity.before_launch(seat, workspace.path, workflow)
+        # Quota lookups can take time. Check the actual route after them.
+        capacity.verify_launch(seat, workspace.path)
+        if "usage_details" in AskRequest.model_fields:
+            request = request.model_copy(update={"usage_details": True})
+        started = datetime.now(UTC)
+        result = self.ask(request, cancel=self.cancel)
+        finished = datetime.now(UTC)
+        metrics = result.usage.model_dump(mode="json") if result.usage else None
+        # Keep raw provider metadata local to the journal. Never project it as
+        # evidence or include raw denial details in the public report.
+        with self._call_lock:
+            call = self.data["calls"][key]
+            call.setdefault("sessions", []).append(
+                {
+                    "attempt": call["attempts"],
+                    "attempt_id": attempt_id,
+                    "status": result.status.value,
+                    "duration_seconds": result.duration_seconds,
+                    "provenance": result.provenance.model_dump(mode="json"),
+                    "usage": metrics,
+                    "denials": list(result.denials),
+                }
+            )
+        if self.plan.format != "delphi":
+            after.callback(
+                usage.record,
+                attempt_id=attempt_id,
+                project=self.run.root,
+                working_dir=workspace.path,
+                tool=result.provenance.tool,
+                model=result.provenance.observed_model
+                or result.provenance.requested_model
+                or seat.model,
+                effort=seat.effort,
+                workflow=workflow,
+                started_at=started,
+                finished_at=finished,
+                outcome=result.status.value,
+                metrics=metrics,
+                source="crossby.ask",
+                before=before,
+                private_workspace=own,
+            )
         if not result.succeeded:
             raise SessionError(result)
         if isinstance(result.output, api.JsonOutput):
             value = result.output.value
-            if structured and phase == "dispatch":
+            if request.response_schema and call["phase"] == "dispatch":
                 value = _antigravity_dispatch(value)
-            elif structured and phase == "claims":
+            elif request.response_schema and call["phase"] == "claims":
                 # Antigravity requires an object at the root of every schema.
                 if not isinstance(value, dict) or set(value) != {"claims"}:
                     raise ValueError("Missing structured claims")
@@ -610,7 +607,11 @@ class Runner:
                 self.data["pending"] = None
             call = self.data["calls"][key]
 
-            def commit(answer: str, prompt: str = prompt) -> Any:
+            # Make both accepted and rejected outcomes durable before quota
+            # observation and cleanup, even on retry, cancellation or a pause.
+            after = contextlib.ExitStack()
+            try:
+                answer = pending["reply"] if human else self.invoke(who, key, prompt, schema, after)
                 if parse_json is None:
                     value = text_answer(answer)
                 else:
@@ -619,19 +620,6 @@ class Runner:
                 # Reject them while this attempt can still be retried safely.
                 if not store.exportable(value):
                     raise ValueError("Response cannot be saved as UTF-8 JSON")
-                with self._call_lock:
-                    self.ledger.finish(
-                        key,
-                        value=value,
-                        inputs=[r["id"] for r in context],
-                        prompt_sha=records.digest(prompt),
-                    )
-                return value
-
-            try:
-                if human:
-                    return commit(pending["reply"])
-                return self.invoke(who, key, prompt, schema, commit)
             except capacity.LaunchRefusedError as exc:
                 # No ask was sent. Restore the previous ledger entry so a
                 # local refusal cannot consume a retry or imply uncertain delivery.
@@ -643,8 +631,6 @@ class Runner:
                     self.ledger.save()
                 raise planning.PlanError(str(exc)) from exc
             except (ValueError, RecursionError, api.AskError, api.WorkspaceError) as exc:
-                if call["state"] == "committed":
-                    raise
                 if isinstance(exc, SessionError):
                     code = exc.code
                 elif isinstance(exc, api.WorkspaceError):
@@ -680,6 +666,17 @@ class Runner:
                 if transient and call["attempts"] < self.spec.attempts and self.cancel.wait(1):
                     raise PauseError("Stopped") from exc
                 continue
+            else:
+                with self._call_lock:
+                    self.ledger.finish(
+                        key,
+                        value=value,
+                        inputs=[r["id"] for r in context],
+                        prompt_sha=records.digest(prompt),
+                    )
+                return value
+            finally:
+                after.close()
         self.failures.append(key)
         return None
 

@@ -458,7 +458,7 @@ def test_matched_claim_uses_current_evidence_for_reporting_and_delivery(project)
             [
                 dict(
                     title="Release gate",
-                    severity="blocker",
+                    severity="blocker" if month == "May" else "advice",
                     detail=f"Gate is {month}",
                     quote=path.read_text(),
                 )
@@ -477,3 +477,15 @@ def test_matched_claim_uses_current_evidence_for_reporting_and_delivery(project)
     assert fd.load(first).get("F1").quotes == ["Release before May"]
     body = posting.compose(project.root, second).body
     assert "Gate is September" in body and "Gate is May" not in body
+    assert finding.severity == "advice"
+    path.write_text("Release after testing.")
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    vote = json.dumps(
+        {
+            "F1": dict(
+                verdict="fixed", reason="removed", kind="deletion", text="Release before September"
+            )
+        }
+    )
+    assert runner.execute(third, ask=Responses("[]", vote))["status"] == "done"
+    assert fd.load(third).get("F1").status == "resolved"

@@ -147,9 +147,14 @@ def load_prior_evidence(
     )
     origins = dict((inputs.prior_evidence or {}).get("origins", {}))
     for f in outcome.findings:
-        if f.first_run == prior:
+        # A linked fresh claim brings its own wording and evidence forward.
+        # A judgment alone (or a dismissal objection) does not replace it.
+        refreshed = f.status != "dismissed" and any(
+            ref.run == prior and ref.turn == f"claims-{ref.participant}" for ref in f.turns
+        )
+        if f.first_run == prior or refreshed:
             origins[f.id] = (
-                _cited_draft(f, sealed["records"], material)
+                _cited_draft(f, sealed["records"], material, prior)
                 if old.format == "critique"
                 else material
             )
@@ -172,10 +177,10 @@ def load_prior_evidence(
 
 
 def _cited_draft(
-    finding: fd.Finding, rows: list[dict[str, Any]], fallback: dict[str, str]
+    finding: fd.Finding, rows: list[dict[str, Any]], fallback: dict[str, str], run_id: int
 ) -> dict[str, str]:
     """Resolve a critic's turn to the draft it reviewed, or a reviser's own artifact."""
-    cited = {ref.turn for ref in finding.turns if ref.run == finding.first_run}
+    cited = {ref.turn for ref in finding.turns if ref.run == run_id}
     versions = {
         row["value"]["version"]
         for row in rows

@@ -48,3 +48,30 @@ def test_critique_deletions_use_each_cited_draft(project):
     result = findings.load(second)
     assert [f.status for f in result.findings] == ["resolved", "resolved"]
     assert [f.evidence.text for f in result.findings] == versions[:2]
+
+
+def test_old_owner_citation_prompt_keeps_queued_valid_human_claims(project):
+    from test_drafts import CHANGE
+    from test_synthesis import reply
+
+    from comitia import records
+
+    text = (
+        DRAFT.replace("reader: {tool: claude}", "owner: {human: true}").replace(
+            "type: artifact", "primary: true, type: artifact"
+        )
+        + "  review: {type: findings, source: participants}\n"
+    )
+    run = prepare(project, text, material=[project.root / "PRD.md"])
+    script = Responses(json.dumps(CHANGE), "[]")
+    assert runner.execute(run, ask=script)["status"] == "waiting"
+    reply(run, "improve the draft")
+    assert runner.execute(run, ask=script)["status"] == "waiting"
+    reply(run, [dict(title="Risk", severity="advice", turns=["critique-0-owner"])])
+    ledger = records.Ledger(run)
+    request = ledger.data["pending"]
+    assert "Allowed IDs: critique-0-owner." in request["prompt"]
+    request["prompt"] = request["prompt"].replace("critique-0-owner.", "critique-0-owner, v0.", 1)
+    ledger.save()
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert findings.load(run).get("F1").title == "Risk"

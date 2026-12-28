@@ -106,16 +106,26 @@ class Ledger:
         Do not alter the exchange, regenerate unrelated fields or lose a queued reply.
         """
         header, boundary, raw = request["prompt"].rpartition(visibility.EVIDENCE_HEADER)
-        if not boundary or '"revision"' not in raw:
+        owner_claims = request.get("key") == "claims-owner" and header.startswith(
+            "Role owner · claims\n"
+        )
+        if not boundary or (not owner_claims and '"revision"' not in raw):
             return
         try:
             rows = json.loads(raw)
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError("Invalid evidence rows")
-            if not any(row.get("kind") == "revision" for row in rows):
+            if not owner_claims and not any(row.get("kind") == "revision" for row in rows):
                 return
             plan = verify_plan(self.run)
             assert plan.spec is not None
+            if owner_claims and plan.format == "critique":
+                # Correct only the earlier generated citation list. The queued
+                # answer must still pass validation against genuine turn IDs.
+                own = visibility.own_turns(rows, "owner")
+                old = ", ".join(sorted(own | {"v0"}))
+                current = ", ".join(sorted(own))
+                header = header.replace(f"Allowed IDs: {old}.", f"Allowed IDs: {current}.", 1)
             visible = visibility.prompt_evidence(plan.spec, request["role"], rows)
         except (PlanError, KeyError, ValueError, TypeError, RecursionError) as exc:
             raise store.StoreError("Cannot verify saved request evidence") from exc
