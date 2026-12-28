@@ -103,7 +103,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | Participant field | Meaning |
 | --- | --- |
 | `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
-| `tool` | Crossby tool ID. The 0.91 catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
+| `tool` | Crossby tool ID. The catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
 | `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
 | `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet all access requirements and have a verified quota pool. See [shared quota](../README.md#shared-quota-and-usage). |
 | `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
@@ -116,7 +116,18 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 
 **Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
 
-With Crossby 0.91, use a fixed isolated tool for AI synthesizers and Delphi respondents. No supported backend combines mandatory read isolation with automatic quota selection. Omit `capacity_candidates` on those roles. For instance, a writer for a shared discussion can use `synthesizer: {tool: claude, inputs: [shared_turns]}`. A human synthesizer needs no tool or quota settings.
+An AI synthesizer or Delphi respondent must pass workspace isolation checks for every selected model. For example, this synthesizer can use either of two explicit Claude Code models for a shared discussion.
+
+```yaml
+synthesizer:
+  tool: claude
+  model: claude-sonnet-5.6
+  capacity_candidates:
+    - {tool: claude, model: claude-opus-5.6}
+  inputs: [shared_turns]
+```
+
+For Delphi, use the same `tool`, `model` and `capacity_candidates` fields on each AI respondent. Crossby must verify the native Claude.ai login, the five-hour and weekly limits, and any applicable model cap. API keys, custom routes, spend-only readings and text-only usage cannot establish this quota. For a fixed isolated tool, omit `capacity_candidates`. A human synthesizer needs no tool or quota settings.
 
 ### Turn rules
 

@@ -366,6 +366,79 @@ outputs: {{result: {{type: aggregate, source: exchange}}}}
     assert not possible.refusals, possible.refusals
 
 
+@pytest.mark.parametrize("role", ["synthesizer", "respondent"])
+def test_claude_candidates_respect_isolation_and_shared_limits(project, monkeypatch, role):
+    """Use Crossby's real model mapping with a controlled native quota reading."""
+    from datetime import timedelta
+
+    from crossby.models.usage import AccountUsage
+    from crossby.services import capacity as provider
+
+    usage = {"five_hour": 20, "seven_day": 60, "seven_day_sonnet": 100}
+
+    def read(scopes):
+        now = datetime.now(UTC)
+        return {
+            scope: AccountUsage(
+                source="claude get_usage",
+                status=api.UsageStatus.AVAILABLE,
+                observed_at=now,
+                account_key="verified",
+                windows=tuple(
+                    api.QuotaWindow(
+                        name=name,
+                        pool_id="claude-code",
+                        window_id=name,
+                        used_percent=used,
+                        resets_at=now + timedelta(hours=1),
+                    )
+                    for name, used in usage.items()
+                ),
+            )
+            for scope in scopes
+        }
+
+    monkeypatch.setattr(provider, "read_capacity_usage", read)
+    monkeypatch.setattr(provider, "claude_subscription_context", lambda _: True)
+    choice = (
+        "tool: claude, model: claude-sonnet-5.6, "
+        "capacity_candidates: [{tool: claude, model: claude-opus-5.6}]"
+    )
+    if role == "synthesizer":
+        recipe = f"""participants: {{reader: {{human: true}}}}
+exchange: {{type: independent}}
+synthesizer: {{{choice}, inputs: [responses]}}
+outputs: {{result: {{type: summary, source: synthesizer}}}}
+"""
+        seats = ["synthesizer"]
+    else:
+        recipe = f"""participants: {{a: {{{choice}}}, b: {{{choice}}}}}
+exchange: {{type: delphi, minimum: 2}}
+outputs: {{result: {{type: aggregate, source: exchange}}}}
+"""
+        seats = ["a", "b"]
+    approved, inputs = check(project, recipe)
+    assert not approved.refusals, approved.refusals
+    assert len(approved.capacity.pools) == 2
+    for pool in approved.capacity.pools:
+        assert pool.seats == seats and pool.demand is None
+    for who in seats:
+        seat = approved.seat(who)
+        assert seat.model == "claude-opus-5.6"
+        assert not seat.project and seat.folder == "own"
+        assert seat.restrictions["reads_outside_workspace"] == "enforced"
+
+    workspace = project.root.parent / "isolated"
+    workspace.mkdir()
+    seat = approved.seat(seats[0])
+    assert capacity.before_launch(seat, workspace, "review").status == "available"
+    usage["seven_day"] = 100
+    with pytest.raises(capacity.LaunchRefusedError, match="Quota unavailable"):
+        capacity.before_launch(seat, workspace, "review")
+    assert plan.recheck(approved, inputs, preflight=enforced).refusals
+    assert check(project, recipe)[0].refusals
+
+
 @pytest.mark.parametrize("visibility", ["shared", "private"])
 def test_prior_quota_counts_only_eligible_judges(project, quota, visibility):
     from test_claims import CLAIM
