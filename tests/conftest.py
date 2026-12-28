@@ -65,6 +65,22 @@ class Project:
         path.write_text(text, encoding="utf-8")
         return path
 
+    def link_recipes(self) -> Path:
+        """Use a junction on Windows, which needs no symlink privilege."""
+        folder = self.root / "recipes"
+        elsewhere = folder.rename(self.root.parent / "linked")
+        if os.name == "nt":
+            import subprocess
+
+            subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/J", "recipes", r"..\linked"],
+                cwd=self.root,
+                check=True,
+            )
+        else:
+            folder.symlink_to(elsewhere, target_is_directory=True)
+        return elsewhere
+
     def plan(
         self,
         material: str = "PRD.md",

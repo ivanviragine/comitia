@@ -30,7 +30,8 @@ when starting the local browser for approval.
 
 For agent-launched commands on native Windows, Comitia checks the process
 tree for Antigravity CLI (`agy.exe`) or Cursor CLI (`cursor-agent.exe`) on
-PATH. It also recognizes Cursor's launcher and JavaScript entry point in its
+PATH. The executable must match the first installation on PATH and be
+outside the project. Comitia also recognizes Cursor's launcher and JavaScript entry point in its
 per-user installation. An open desktop editor or a generic Node process
 does not identify a CLI host. Strict approval still requires the host's
 hook, a plain `comitia` invocation and readable session settings. If the

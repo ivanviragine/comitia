@@ -319,16 +319,38 @@ def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
     """Recognize installed CLIs, never a desktop app or a bare agent/node process."""
     if not executable.is_absolute():
         return None
+    executable = executable.resolve()
     name = executable.name.casefold()
-    grok = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
-    if name == "grok.exe" or executable.is_relative_to(grok):
-        return AIToolID.GROK
-    if name in {"agy.exe", "cursor-agent.exe"}:
-        # Do not let a same-named file in the project identify a host.
+    # A checkout can put a same-named tool in a local bin directory. Even
+    # when it is on PATH, it cannot vouch for approval of its own project.
+    project = store.project_root()
+    if executable.is_relative_to(project) or not executable.is_file():
+        return None
+    grok = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok").resolve()
+    if executable.is_relative_to(grok):
+        if executable.parent == grok / "bin" and name in {
+            "agent.exe",
+            "agent-host.exe",
+            "grok.exe",
+            "cursor-agent.exe",
+        }:
+            return AIToolID.GROK
+        return None
+    launchers = {
+        "agy.exe": AIToolID.ANTIGRAVITY_CLI,
+        "cursor-agent.exe": AIToolID.CURSOR,
+        "grok.exe": AIToolID.GROK,
+    }
+    if name in launchers:
         for entry in os.get_exec_path():
             folder = Path(entry.strip('"'))
-            if folder.is_absolute() and executable == folder / name:
-                return AIToolID.ANTIGRAVITY_CLI if name == "agy.exe" else AIToolID.CURSOR
+            if not folder.is_absolute():
+                continue
+            candidate = folder / name
+            if candidate.is_file():
+                if candidate.resolve() == executable:
+                    return launchers[name]
+                break
     # Cursor also ships a versioned launcher or runs its entry point via Node.
     if name in {"node.exe", "bun.exe"}:
         if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
@@ -337,10 +359,17 @@ def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
         if not script.is_absolute() or ".." in script.parts:
             return None
         executable = script.resolve()
+        if executable.is_relative_to(project) or not executable.is_file():
+            return None
     elif name not in {"agent.exe", "agent-host.exe", "cursor-agent.exe"}:
         return None
     for root in (Path.home() / ".local/share", Path(os.getenv("LOCALAPPDATA", ""))):
-        if root.is_absolute() and executable.is_relative_to(root / "cursor-agent"):
+        if not root.is_absolute():
+            continue
+        install = root / "cursor-agent"
+        if executable.parent in {install, install / "bin"} or (
+            executable.parent.parent == install / "versions"
+        ):
             return AIToolID.CURSOR
     return None
 
@@ -371,7 +400,11 @@ def nearest_agent() -> AgentProcess | None:
             tool = _windows_tool(path, argv)
             if tool and argv and process.is_running():
                 return AgentProcess(process.pid, tool, argv, Path(process.cwd()))
-        except (psutil.Error, OSError):
+            # Ordinary task runners may sit between a shell and the CLI.
+            # Leave approval of wrapped commands to the strict invocation check.
+            if name in {"node.exe", "bun.exe"} and argv:
+                continue
+        except (psutil.Error, OSError, RuntimeError):
             return None
         # Never attribute an unidentified inner launcher to a host further up.
         break
@@ -1264,6 +1297,11 @@ def _is_dialect_hook(entry: Any, dialect: str) -> bool:
     if not isinstance(command, str):
         return False
     words = command.split()
+    if sys.platform == "win32" and command.startswith('"'):
+        match = re.fullmatch(r'"([^"]+)"\s+hook\s+(\w+)', command)
+        if not match or not Path(match[1]).is_absolute():
+            return False
+        words = [match[1], "hook", match[2]]
     if len(words) != 3 or _program_name(words[0]) != COMMAND or words[1:] != ["hook", dialect]:
         return False
     # By its path, the program must be there: a hook that cannot start asks nothing.
@@ -1974,6 +2012,8 @@ def _ansi_c(text: str) -> str:
 
 def _unquoted(text: str) -> str:
     """The text without quote marks and backslashes, which a shell drops from a word."""
+    if sys.platform == "win32":
+        text = text.casefold()
     return re.sub(r"[\\'\"]", "", _ansi_c(text))
 
 
@@ -2004,6 +2044,17 @@ def asked_start(command: str) -> str | None:
     """How a shell command starts a comitia command only the user may approve: ``plain``,
     as the host's rule matches it; ``wrapped``, in any other form; ``None`` when it does
     not start one."""
+    if sys.platform == "win32":
+        # Check both native paths and shell escapes (Git Bash). A wrapped
+        # start in either interpretation must never pass as a plain one.
+        command = command.casefold()
+        if "\\" in command:
+            starts = {_asked_start(command), _asked_start(command.replace("\\", "/"))}
+            return "wrapped" if "wrapped" in starts else "plain" if "plain" in starts else None
+    return _asked_start(command)
+
+
+def _asked_start(command: str) -> str | None:
     # A shell drops quotes and backslashes from a name: com'itia' is comitia.
     if COMMAND not in _unquoted(command):
         return None

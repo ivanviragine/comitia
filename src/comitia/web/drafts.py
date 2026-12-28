@@ -17,6 +17,7 @@ from typing import Any
 from comitia import contract, locking, recipe, store, visibility
 
 _UNSUPPORTED_RENAME = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+_NO_EXCHANGE = "Atomic replacement unavailable on this filesystem. Save a copy instead."
 
 
 class LinkedDirectoryError(recipe.RecipeError):
@@ -96,15 +97,18 @@ class _Directory:
                         raise Conflict(
                             f"Replacement failed. Recover the original from {saved}."
                         ) from exc
+                # Only after recovering the backup, distinguish unsupported
+                # ReplaceFile operations from access or sharing failures.
+                # INVALID_FUNCTION, NOT_SUPPORTED, CALL_NOT_IMPLEMENTED
+                if error.winerror in {1, 50, 120}:
+                    raise recipe.RecipeError(_NO_EXCHANGE) from error
                 raise error
             return saved
         try:
             self._rename(source, target, exclusive=False)
         except OSError as exc:
             if exc.errno in _UNSUPPORTED_RENAME:
-                raise recipe.RecipeError(
-                    "Atomic replacement unavailable on this filesystem. Save a copy instead."
-                ) from exc
+                raise recipe.RecipeError(_NO_EXCHANGE) from exc
             raise
         return source
 

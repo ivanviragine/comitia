@@ -672,19 +672,24 @@ class Service:
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
         try:
-            own = drafts.project_files(self.root)
-        except drafts.LinkedDirectoryError:
-            if plan.recipe_file or plan.recipe not in recipe.builtins():
-                return None
-            name = plan.recipe
-        except (OSError, recipe.RecipeError):
+            own, warning = self._catalog()
+        except ApiError:
             return None
-        else:
-            name, original = recipe.catalog_identity(self.root, plan.recipe)
-            # Repeating a shadowed .yaml must not silently select the .yml sibling.
-            selected = own[name].name if name in own else None
-            if Path(name).name != name or (plan.recipe_file or original) != selected:
+        # Use the same directory snapshot as the catalog. A second path lookup
+        # could cross a newly linked folder or choose a different override.
+        name = plan.recipe
+        if Path(name).name != name:
+            path = self.root / name
+            if own.get(path.stem) != path:
                 return None
+            name = path.stem
+        selected = own[name].name if name in own else None
+        if plan.recipe_file and (not selected or Path(plan.recipe_file) != Path(selected)):
+            return None
+        if warning and name not in recipe.builtins():
+            return None
+        if selected and not plan.recipe_file and name in recipe.builtins():
+            return None
         form: dict[str, Any] = {
             "recipe": name,
             "goal": plan.goal,

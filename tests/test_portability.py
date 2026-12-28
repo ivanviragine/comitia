@@ -44,9 +44,12 @@ def test_browser_create_edit_and_delete(project):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows API")
-def test_partial_windows_replacement_restores_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize("winerror", [1177, 50])
+def test_partial_windows_replacement_restores_original(tmp_path, monkeypatch, winerror):
     import ctypes
     from types import SimpleNamespace
+
+    from comitia import recipe
 
     target = tmp_path / "original.yml"
     target.write_bytes(b"original")
@@ -54,13 +57,26 @@ def test_partial_windows_replacement_restores_original(tmp_path, monkeypatch):
 
     def partial(original, replacement, backup, *_):
         os.rename(original, backup)
-        ctypes.set_last_error(1177)
+        ctypes.set_last_error(winerror)
         return 0
 
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(ReplaceFileW=partial))
-    with pytest.raises(OSError):
+    with pytest.raises(recipe.RecipeError if winerror == 50 else OSError):
         drafts._Directory(tmp_path, None).swap("new", target.name)
     assert target.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires case-insensitive Windows paths")
+def test_repeat_windows_project_recipe_uppercase_extension(project):
+    from test_runner import Responses, prepare
+
+    from comitia import runner, web
+
+    project.write("recipes/sample.YML", DIRECT)
+    run = prepare(project)
+    assert runner.execute(run, ask=Responses("ok"))["status"] == "done"
+    page = web.Service(project.root, can_approve=False)
+    assert page.run(str(run.id))["repeat"]["recipe"] == "sample"
 
 
 def test_replace_retries_only_transient_windows_sharing_errors(tmp_path, monkeypatch):
@@ -518,6 +534,14 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
         "cursor" if dialect == "cursor" else "antigravity-cli"
     )
     assert not cli._interactive()
+    task = SimpleNamespace(cmdline=lambda: ["node", "task.js"])
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            host,
+            "_windows_lineage",
+            lambda: iter([(task, str(folder / "node.exe")), (parent, str(tool))]),
+        )
+        assert host.agent_name() is not None
     via = cli._approve(root, "run", "Proceed?", as_json=False, approval="host")
     assert host.agent_name() in via
     page = web.Service(root, can_approve=True, from_terminal=False)
@@ -532,6 +556,9 @@ def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, ex
     args.pop()
     chain.insert(1, "uv.exe")
     assert host.refusal(root, "run", home=home) is not None
+    monkeypatch.chdir(root)
+    (root / exe).touch()
+    monkeypatch.setenv("PATH", str(root) + os.pathsep + str(folder))
     chain[:] = [str(root / exe)]
     assert host.agent_name() is None
     assert not page._can_approve("host")
@@ -545,11 +572,95 @@ def test_cursor_runtime_must_be_the_installed_entry_point(tmp_path, monkeypatch)
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     node = tmp_path / "node.exe"
+    node.touch()
     install = tmp_path / "cursor-agent" / "versions" / "current"
+    install.mkdir(parents=True)
     script = install / "index.js"
+    assert host._windows_tool(node, ("node", str(script))) is None
+    script.touch()
     assert host._windows_tool(node, ("node", str(script))) == host.AIToolID.CURSOR
     assert host._windows_tool(node, ("node", "other.js", str(script))) is None
     assert host._windows_tool(tmp_path / "agent.exe", ("agent",)) is None
+    unrelated = tmp_path / "cursor-agent" / "logs" / "index.js"
+    unrelated.parent.mkdir()
+    unrelated.touch()
+    assert host._windows_tool(node, ("node", str(unrelated))) is None
     grok = tmp_path / "grok"
     monkeypatch.setenv("GROK_HOME", str(grok))
-    assert host._windows_tool(grok / "agent-host.exe", ("agent",)) == host.AIToolID.GROK
+    agent = grok / "bin" / "agent-host.exe"
+    agent.parent.mkdir(parents=True)
+    agent.touch()
+    assert host._windows_tool(agent, ("agent",)) == host.AIToolID.GROK
+    other = grok / "node.exe"
+    other.touch()
+    assert host._windows_tool(other, ("node",)) is None
+
+
+@pytest.mark.parametrize(
+    "command, plain",
+    [
+        ("Comitia run sample", True),
+        ("COMITIA run sample", True),
+        ("COMITIA.EXE run sample", False),
+        (r"C:\Tools\Comitia.exe run sample", False),
+        ("uv run Comitia run sample", False),
+        (r"com\itia run sample", False),
+    ],
+)
+def test_windows_hooks_recognize_command_casing(monkeypatch, command, plain):
+    import json
+
+    from comitia import host
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert host.asked_start(command) == ("plain" if plain else "wrapped")
+    cursor = host.hook_decision(json.dumps({"command": command}), "cursor")
+    assert cursor["permission"] == ("ask" if plain else "deny")
+    call = {"name": "run_command", "args": {"CommandLine": command}}
+    agy = host.hook_decision(json.dumps({"toolCall": call}), "antigravity")
+    assert agy["decision"] == ("force_ask" if plain else "deny")
+
+
+def test_windows_quoted_hook_path_requires_installed_program(tmp_path, monkeypatch):
+    from comitia import host
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    program = tmp_path / "Program Files" / "comitia.exe"
+    entry = {"command": f'"{program}" hook cursor'}
+    assert not host._is_dialect_hook(entry, "cursor")
+    program.parent.mkdir()
+    program.touch(mode=0o755)
+    assert host._is_dialect_hook(entry, "cursor")
+
+
+def test_linked_folder_keeps_builtins_separate_from_overrides(project):
+    from conftest import fake_preflight
+
+    from comitia import recipe, web
+
+    page = web.Service(project.root, can_approve=False, preflight=fake_preflight)
+    name = "second-opinion"
+    original = page.recipe(name)
+    project.write(f"recipes/{name}.yml", DIRECT)
+    override = page.recipe(name)
+    assert override["source"] == "project"
+    elsewhere = project.link_recipes()
+    catalog = page.recipes()
+    assert "linked" in catalog["warning"]
+    assert {r["name"] for r in catalog["recipes"]} == set(recipe.builtins())
+    assert page.recipe(name) == original
+    payload = {"recipe": name, "goal": "test", "origin": "builtin"}
+    checked = page.check(payload)["plan"]
+    assert not checked.get("recipe_file") and not checked["refusals"]
+    with pytest.raises(web.ApiError, match="source changed"):
+        page.check(dict(payload, origin="project"))
+    with pytest.raises(web.ApiError, match="removed"):
+        page.check(dict(payload, expected_revision=override["revision"]))
+    with pytest.raises(web.ApiError, match="linked"):
+        page.recipe("review")
+    with pytest.raises(web.ApiError):
+        page.save_recipe("new", {"new": True, "text": DIRECT})
+    with pytest.raises(web.ApiError):
+        page.delete_recipe(name, {"expected_revision": drafts.revision(DIRECT)})
+    assert not (elsewhere / "new.yml").exists()
+    assert (elsewhere / f"{name}.yml").read_text() == DIRECT

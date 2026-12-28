@@ -363,38 +363,3 @@ def test_unavailable_exchange_preserves_original(project, monkeypatch, reason):
     assert error.value.status == 400
     assert file.read_text() == DIRECT and before == set(file.parent.iterdir())
     page.save_recipe("copy", {"new": True, "text": DIRECT})
-
-
-def test_linked_folder_keeps_builtins_separate_from_overrides(project):
-    from conftest import fake_preflight
-
-    from comitia.web import drafts
-
-    page = web.Service(project.root, can_approve=False, preflight=fake_preflight)
-    name = "second-opinion"
-    original = page.recipe(name)
-    project.write(f"recipes/{name}.yml", DIRECT)
-    override = page.recipe(name)
-    assert override["source"] == "project"
-    folder = project.root / "recipes"
-    elsewhere = folder.rename(project.root.parent / "linked")
-    folder.symlink_to(elsewhere, target_is_directory=True)
-    catalog = page.recipes()
-    assert "linked" in catalog["warning"]
-    assert {r["name"] for r in catalog["recipes"]} == set(recipe.builtins())
-    assert page.recipe(name) == original
-    payload = {"recipe": name, "goal": "test", "origin": "builtin"}
-    checked = page.check(payload)["plan"]
-    assert not checked.get("recipe_file") and not checked["refusals"]
-    with pytest.raises(web.ApiError, match="source changed"):
-        page.check(dict(payload, origin="project"))
-    with pytest.raises(web.ApiError, match="removed"):
-        page.check(dict(payload, expected_revision=override["revision"]))
-    with pytest.raises(web.ApiError, match="linked"):
-        page.recipe("review")
-    with pytest.raises(web.ApiError):
-        page.save_recipe("new", {"new": True, "text": DIRECT})
-    with pytest.raises(web.ApiError):
-        page.delete_recipe(name, {"expected_revision": drafts.revision(DIRECT)})
-    assert not (elsewhere / "new.yml").exists()
-    assert (elsewhere / f"{name}.yml").read_text() == DIRECT
