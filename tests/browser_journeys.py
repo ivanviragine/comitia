@@ -237,7 +237,9 @@ def test_same_request_and_queued_ack(browser_page):
     field.fill("<img onerror='broken'>")
     field.evaluate("el => el.setSelectionRange(2,5)")
     for _ in range(2):
-        with page.expect_response("**/api/runs/" + ref):
+        with page.expect_response(
+            lambda response: response.url.endswith(f"/api/runs/{ref}?poll=1")
+        ):
             pass
         expect(field).to_be_focused()
         assert field.evaluate("el => [el.selectionStart,el.selectionEnd]") == [2, 5]

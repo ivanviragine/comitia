@@ -15,6 +15,10 @@ Shared replies reach peers on later turns. Directed replies remain private to th
 
 A chair draft may survive reload in the same tab for the same live request. Storage can be disabled. Refresh after a lost connection. If a reply is queued, wait for the worker or resume when prompted. For an uncertain call, retrying can duplicate work and skipping can leave a missing result. No automatic resubmission occurs.
 
+If a worker cannot start, open the failed run, check the run folder permissions and process limits, then choose **Resume**. If the page says a reader is blocking the handoff, close the stalled reader first. A queued reply stays saved.
+
+Automatic progress refreshes reuse verification of unchanged captures for up to a minute. Changes in file metadata trigger another check. Reload the page to force full verification. Approval and execution always verify the inputs again.
+
 ## Choose an exchange
 
 | Exchange | What to expect |

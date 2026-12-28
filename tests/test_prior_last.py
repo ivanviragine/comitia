@@ -388,3 +388,26 @@ def test_prior_rejects_changed_citation_origins(project, field, value):
     first.findings.write_text(json.dumps(data))
     with pytest.raises(plan.PlanError, match="sealed participant claims"):
         prepare(project, REVIEW, material=material, prior=first.id)
+
+
+def test_matching_identity_survives_unrelated_plan_damage(project):
+    material = [project.root / "PRD.md"]
+    first, damaged = [prepare(project, REVIEW, material=material) for _ in range(2)]
+    for run in first, damaged:
+        runner.execute(run, ask=Responses(CLAIM))
+    data = json.loads(damaged.plan.read_text())
+    data["max_sessions"] = "broken"
+    damaged.plan.write_text(json.dumps(data))
+    with pytest.raises(plan.PlanError, match=f"verify review {damaged.id}.*--prior {first.id}"):
+        prepare(project, REVIEW, material=material, prior="last")
+    assert (
+        records.verify(prepare(project, REVIEW, material=material, prior=first.id))[0].prior
+        == first.id
+    )
+    # Damage in a different review must not interfere.
+    data["material"][0]["path"] = "other.md"
+    damaged.plan.write_text(json.dumps(data))
+    assert (
+        records.verify(prepare(project, REVIEW, material=material, prior="last"))[0].prior
+        == first.id
+    )

@@ -356,6 +356,22 @@ def allocate(
                         unavailable.append(
                             f"{who} · {option.seat.tool} · {option.seat.model} · {detail}"
                         )
+                if (
+                    demand.get(who)
+                    and all(o.seat.folder == "own" and not o.seat.project for o in group)
+                    and not any(
+                        load.target and readings[load.target].windows
+                        for o in group
+                        for load in o.loads
+                    )
+                ):
+                    refusals.append(
+                        f"{who}: no candidate combines workspace isolation with verified quota. "
+                        "Remove capacity_candidates for this role and choose a fixed tool "
+                        "that enforces isolation, such as Claude Code. Check the new plan."
+                    )
+                    viable_groups.append(group[:1])
+                    continue
                 refusals.append(
                     f"{who}: approved binding lacks verified headroom. Check again."
                     if pinned

@@ -335,3 +335,70 @@ outputs:
     )
     assert not next_plan.refusals
     assert sum(pool.sessions for pool in next_plan.capacity.pools) == 1
+
+
+@pytest.mark.parametrize("role", ["synthesizer", "delphi"])
+def test_quota_requires_both_isolation_and_a_verified_pool(project, quota, role):
+    from conftest import fake_preflight
+
+    chosen = (
+        "tool: grok, model: grok-4.7, "
+        "capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]"
+    )
+    if role == "synthesizer":
+        text = f"""participants: {{reader: {{human: true}}}}
+exchange: {{type: independent}}
+synthesizer: {{{chosen}, inputs: [responses]}}
+outputs: {{result: {{type: summary, source: synthesizer}}}}
+"""
+    else:
+        text = f"""participants: {{a: {{{chosen}}}, b: {{human: true}}}}
+exchange: {{type: delphi, minimum: 2}}
+outputs: {{result: {{type: aggregate, source: exchange}}}}
+"""
+    blocked, _ = plan.bind(
+        project.root, "quota", contract.parse(text), [], goal="go?", preflight=fake_preflight
+    )
+    assert any("isolation" in r and "Remove capacity_candidates" in r for r in blocked.refusals)
+    api.preview_capacity.assert_not_called()
+    # A tool that can enforce both constraints remains eligible.
+    possible, _ = check(project, text)
+    assert not possible.refusals, possible.refusals
+
+
+@pytest.mark.parametrize("visibility", ["shared", "private"])
+def test_prior_quota_counts_only_eligible_judges(project, quota, visibility):
+    from test_claims import CLAIM
+    from test_runner import ByRole
+
+    from comitia import service
+
+    spec = contract.parse(f"""participants:
+  reader: {{tool: codex, model: gpt-6}}
+  peer:
+    tool: grok
+    model: grok-4.7
+    capacity_candidates: [{{tool: antigravity-cli, model: gemini-4-neon}}]
+exchange: {{type: independent, visibility: {visibility}}}
+attempts: 1
+outputs: {{issues: {{source: participants, type: findings}}}}
+""")
+    material = [project.root / "PRD.md"]
+    p, inputs = plan.bind(project.root, "review", spec, material, preflight=enforced)
+    first = engine.prepare(project.root, p, inputs)
+    answers = ByRole(reader=Responses(CLAIM), peer=Responses("[]"))
+    assert runner.execute(first, ask=answers)["status"] == "done"
+    p, inputs = plan.bind(
+        project.root, "review", spec, material, prior=first.id, preflight=enforced
+    )
+    assert not p.refusals, p.refusals
+    assert sum(pool.sessions for pool in p.capacity.pools) == (2 if visibility == "shared" else 1)
+    run = engine.prepare(project.root, p, inputs)
+    ledger = records.Ledger(run)
+    ledger.begin("claims-peer", "peer", "claims", 1)
+    ledger.finish("claims-peer", value=[])
+    run.update_state(status="stopped")
+    quota.update({"grok": 0, "antigravity-cli": 0})
+    preview = service.preview_resume(run, preflight=enforced)
+    assert bool(preview["refusals"]) == (visibility == "shared")
+    assert ("judge-peer" in preview["todo"]) == (visibility == "shared")

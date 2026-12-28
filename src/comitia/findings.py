@@ -94,6 +94,11 @@ class Finding(_Model):
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
 
+    def needs_judgment(self, who: str, *, shared: bool, fresh: bool) -> bool:
+        """The author can also link a fresh claim to a closed finding."""
+        mine = who in self.raised_by
+        return (self.status == "open" and (shared or mine)) or (fresh and mine)
+
     def matches_claim(self, original: dict[str, Any] | None) -> bool:
         """Authenticate participant content independently of the author's annotations."""
         return original is not None and all(

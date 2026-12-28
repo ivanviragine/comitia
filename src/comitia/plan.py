@@ -834,6 +834,7 @@ def schedule(
     source_rows: list[visibility.Row] | None,
     prior: int | None,
     calls: dict[str, Any] | None = None,
+    prior_evidence: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Possible call IDs and their occupants. Committed choices narrow the upper bound."""
     seen = calls or {}
@@ -912,6 +913,23 @@ def schedule(
                 spec.exchange.type != "independent" or not exhausted(f"claims-{seat.id}", seat.id)
             ):
                 slots[f"judge-{seat.id}"] = seat.id
+    if prior_evidence:
+        from comitia.findings import Outcome
+
+        prior_findings = Outcome.model_validate(prior_evidence["outcome"]).findings
+        for who in spec.roles:
+            claims = seen.get(f"claims-{who}", {})
+            # Only independent reviews collect fresh claims before judging.
+            fresh = spec.exchange.type == "independent" and (
+                claims.get("state") != "committed" or bool(claims.get("value"))
+            )
+            if not any(
+                finding.needs_judgment(
+                    who, shared=spec.exchange.visibility == "shared", fresh=fresh
+                )
+                for finding in prior_findings
+            ):
+                slots.pop(f"judge-{who}", None)
     if "synthesis" in slots and source_rows is None:
         possible = (
             key for key, who in slots.items() if key != "synthesis" and not exhausted(key, who)
@@ -1290,11 +1308,16 @@ def bind(
         chosen = tuple(group[0] for group in groups)
         if flexible:
             calls_so_far = previous_calls or {}
-            slots = schedule(spec, [item.seat for item in chosen], source_rows, prior, calls_so_far)
+            slots = schedule(
+                spec,
+                [item.seat for item in chosen],
+                source_rows,
+                prior,
+                calls_so_far,
+                inputs.prior_evidence,
+            )
             # Keep the approved upper bound stable, but do not reserve quota
             # for calls the captured inputs already rule out.
-            if inputs.prior_evidence and not inputs.prior_evidence["outcome"]["findings"]:
-                slots = {key: who for key, who in slots.items() if not key.startswith("judge-")}
             if source_rows is None and spec.synthesizer:
                 possible = visibility.expected_evidence(spec)
                 if items:

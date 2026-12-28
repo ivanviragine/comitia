@@ -105,7 +105,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
 | `tool` | Crossby tool ID. The 0.91 catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
 | `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
-| `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. See [shared quota](../README.md#shared-quota-and-usage). |
+| `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet all access requirements and have a verified quota pool. See [shared quota](../README.md#shared-quota-and-usage). |
 | `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
 | `persona` | Agent folder containing `instructions.md` and optional text references. Choose either this or `instructions`. |
 | `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
@@ -115,6 +115,8 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 **Lead.** Set `authority` to `moderate` for a nonbinding conclusion or `decide` for a binding decision. Select an existing role with `lead: {participant: cto, authority: decide}`. This form inherits the participant's configuration. For a separate lead use `authority` and an occupant, for example `lead: {human: true, authority: decide}`. A dedicated agent lead accepts `tool`, `model`, `effort`, `capacity_candidates` and `instructions`. A human lead can also have instructions.
 
 **Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
+
+With Crossby 0.91, use a fixed isolated tool for AI synthesizers and Delphi respondents. No supported backend combines mandatory read isolation with automatic quota selection. Omit `capacity_candidates` on those roles. For instance, a writer for a shared discussion can use `synthesizer: {tool: claude, inputs: [shared_turns]}`. A human synthesizer needs no tool or quota settings.
 
 ### Turn rules
 

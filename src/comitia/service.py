@@ -217,6 +217,7 @@ def _resume_work(
     p: plan.Plan,
     ledger: records.Ledger,
     *,
+    prior_evidence: dict[str, Any] | None,
     hidden: bool,
     uncertain: str | None = None,
 ) -> dict[str, Any]:
@@ -230,7 +231,9 @@ def _resume_work(
     if p.source is not None:
         parent = records.Ledger(store.find_run(run.root, p.source))
         source_rows = parent.snapshot(p.source_digest)["records"]
-    for key, who in plan.schedule(p.spec, p.seats, source_rows, p.prior, calls).items():
+    for key, who in plan.schedule(
+        p.spec, p.seats, source_rows, p.prior, calls, prior_evidence
+    ).items():
         call = calls.get(key, {})
         name = "private turn" if hidden else key
         left = p.spec.attempts - call.get("attempts", 0)
@@ -272,14 +275,16 @@ def preview_resume(
     run: store.RunFolder, *, preflight: plan.Preflight | None = None, uncertain: str | None = None
 ) -> dict[str, Any]:
     """Read the ledger and repeat preflight without approval, dispatch or recovery."""
-    p, _ = records.verify(run)
+    p, inputs = records.verify(run)
     assert p.spec
     state = control.current_status(run.read_state())
     if state not in {"interrupted", "waiting", "stopped", "failed"}:
         raise plan.PlanError("Run cannot resume")
     ledger = records.Ledger(run, require_existing=True)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
-    work = _resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain)
+    work = _resume_work(
+        run, p, ledger, prior_evidence=inputs.prior_evidence, hidden=hidden, uncertain=uncertain
+    )
     if uncertain is not None and uncertain not in work["uncertain"]:
         raise plan.PlanError("Use --check alone to see the available recovery choices.")
     changes: list[str] = []
@@ -326,7 +331,7 @@ def resume(
     hide_roles: bool = False,
 ) -> None:
     with records.lease(run):
-        p, _ = records.verify(run)
+        p, inputs = records.verify(run)
         ledger = records.Ledger(run, require_existing=True)
         pending = ledger.data["pending"]
         if ledger.obsolete_writer(p) and reply is not None:
@@ -375,7 +380,16 @@ def resume(
         elif changes:
             raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
         if show_work is not None:
-            show_work(_resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain))
+            show_work(
+                _resume_work(
+                    run,
+                    p,
+                    ledger,
+                    prior_evidence=inputs.prior_evidence,
+                    hidden=hidden,
+                    uncertain=uncertain,
+                )
+            )
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")

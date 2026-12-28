@@ -10,14 +10,14 @@ Comitia runs human and AI discussions from YAML recipes. Use a second opinion, a
 
 ## First run
 
-Use Python 3.11 or later. To install the latest published release, run
+Comitia 2 requires Python 3.11 or later. Install it with [uv](https://docs.astral.sh/uv/) and check the version.
 
 ```sh
 uv tool install comitia
 comitia --version
 ```
 
-This guide requires **Comitia 2.x**. To upgrade from 0.x once 2.x is available, [migrate your settings](#upgrading-from-0x) and run `uv tool upgrade comitia`. If the published release is still 0.x, or you want to test an unpublished build, run `uv tool install .` from the root of a reviewed v2 checkout.
+Check that the command prints a 2.x version, such as `comitia 2.0.0`. If you already use 0.x, [back up your projects and migrate your settings](#upgrading-from-0x) before running `uv tool upgrade comitia`. For a source install, run `uv tool install .` from the root of your checkout.
 
 To keep an existing 0.x tool installation available, run `uv sync --locked --extra dev` in the checkout and activate its environment with `source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`). Check `comitia --version` again, then change to your project root and [migrate your settings](#upgrading-from-0x) before setup.
 
@@ -43,7 +43,7 @@ Choose **Let them discuss** for two shared rounds and a transcript. Speakers see
 
 Independent reviews let you filter findings, inspect evidence, add notes and preview Markdown or a verified pull request review. A partial review with zero claims can still be missing responses. Critiques show the accepted draft, with comparisons when earlier versions are published. Delphi displays published aggregates only. A small group can still make estimates identifiable.
 
-An eligible chair draft can survive a refresh in this tab until the request changes. After an interruption, refresh and check the active request. A queued reply needs no resubmission. If the previous call’s outcome is unknown, retrying can duplicate work. Check the run before approving a retry or skip.
+An eligible chair draft can survive a refresh in this tab until the request changes. After an interruption, refresh and check the active request. A queued reply needs no resubmission. If the worker cannot start, check the run folder permissions and process limits, then resume the same run. If the previous call’s outcome is unknown, retrying can duplicate work. Check the run before approving a retry or skip.
 
 
 ### Browser walkthrough
@@ -144,7 +144,7 @@ Use `comitia resume RUN --check` (optionally `--json`) to repeat preflight, see 
 - When no participant completes a turn, Comitia skips synthesis and marks its outputs missing. It also skips a writer with no visible input from its selected sources. A completed review with zero findings still supplies valid claims input. Foreground `run` and `resume` exit 1 when every call fails. Delphi requires at least one published aggregate for synthesis and a successful exit. The report stays `partial` so diagnostics and usage remain available. Partial runs with committed work can still exit 0. Check the report status and missing outputs in automation.
 - On a failed or partial run, read `diagnostics` in the JSON report. Check quota, sign-in or model availability before retrying. Keep completed results and explain which outputs are missing. A failed synthesizer leaves direct results available.
 - `--source` requires a sealed exchange with completed contributions visible to the requested synthesizer. A completed review with zero findings can supply empty claims. A run with no completed contributions cannot be reused. A partial exchange stays partial when rewritten. A synthesizer failure alone does not invalidate a complete exchange.
-- `--prior RUN` or `--prior last` rechecks earlier findings against revised material at the same paths with the same roles and exchange. `last` searches completed and partial reviews of this recipe, matching files or the original PR or diff selection. A recipe in the project’s `recipes/` folder has the same name whether selected by short name, relative path or absolute path. If both extensions exist, the short name selects `.yml` and the explicit `.yaml` path stays distinct. Files outside that folder keep separate identities. Check pins the chosen number. If the latest matching review has damaged evidence, check suggests an older verified number when available. Select it explicitly to change the review you are comparing against. Each captured PR records its host, owner and repository. If an older snapshot lacks that identity or the repository has moved, start a new run with `--pr` and no `--prior` from the current repository. Approve a fresh plan for older stopped independent rechecks and for paused extractions whose session budget has changed. Earlier text may reach reviewers again. Both reuse paths preserve stricter approval and required blocks. Repeat or narrow any provider allowlist. Choose one of `--prior` and `--source` per plan.
+- `--prior RUN` or `--prior last` rechecks earlier findings against revised material at the same paths with the same roles and exchange. `last` searches completed and partial reviews of this recipe, matching files or the original PR or diff selection. A recipe in the project’s `recipes/` folder has the same name whether selected by short name, relative path or absolute path. If both extensions exist, the short name selects `.yml` and the explicit `.yaml` path stays distinct. Files outside that folder keep separate identities. Check pins the chosen number. If the latest identifiable match has a damaged plan or evidence, check suggests an older verified number when available. A plan too damaged to identify its recipe, roles or material cannot be matched. Confirm the selected run number in the plan. Select it explicitly to change the review you are comparing against. Each captured PR records its host, owner and repository. If an older snapshot lacks that identity or the repository has moved, start a new run with `--pr` and no `--prior` from the current repository. Approve a fresh plan for older stopped independent rechecks and for paused extractions whose session budget has changed. Earlier text may reach reviewers again. Both reuse paths preserve stricter approval and required blocks. Repeat or narrow any provider allowlist. Choose one of `--prior` and `--source` per plan.
 
 ## Track findings
 
@@ -183,7 +183,7 @@ For a document, use a template containing `$body`. A custom output takes a flat 
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort. For approvals under Grok Build, run Comitia in your own terminal or start the browser there.
 
-To compare quota across accounts, add up to six `capacity_candidates` to an AI participant, a separate AI lead or the synthesizer. Edit the alternatives in YAML. For example, in a participant definition use the following fields.
+To compare quota across accounts, give an eligible AI participant or lead up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
 
 ```yaml
 tool: grok
@@ -195,6 +195,10 @@ capacity_candidates:
 `comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
 
 Automatic selection requires a verified model-to-pool mapping. Crossby 0.91 supports this for specific Grok Build and Antigravity models. A visible account balance alone does not establish that mapping. For example, the provider may label a pool “Gemini Neon” while the CLI accepts `gemini-4-neon`. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
+
+**Isolated roles.** Crossby 0.91 has no tool that both enforces workspace isolation and reports a verified model quota pool. For AI synthesizers, Delphi respondents and other roles requiring isolated reads, omit `capacity_candidates` and use a fixed tool that passes isolation checks, such as `tool: claude`. You can still compare quota for other eligible roles in the same recipe. Check the plan before approving it.
+
+A private recheck budgets judgments only for eligible authors. In a shared review, all reviewers may be asked about open findings. The session limit remains a conservative ceiling.
 
 The plan ID covers the selected tools and models. Reading timestamps and remaining quota can change. If check proposes a different assignment, review and approve a new plan. Resume keeps the original assignment and checks remaining demand. A provider can still refuse a call after approval.
 
