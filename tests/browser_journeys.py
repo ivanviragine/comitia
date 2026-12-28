@@ -954,3 +954,20 @@ def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
     ) as saved:
         resume.click()
     assert saved.value.ok and run.read_state()["status"] == "done"
+
+
+def test_linked_recipes_directory_keeps_new_run_usable(browser_page, project):
+    page, _, _ = browser_page
+    folder = project.root / "recipes"
+    elsewhere = folder.rename(project.root.parent / "shared")
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    page.reload()
+    expect(page.get_by_text("Only built-in recipes", exact=False)).to_be_visible()
+    page.get_by_role("combobox", name="Recipe").select_option("second-opinion")
+    page.get_by_placeholder("What should we decide or produce?").fill("What is missing?")
+    page.get_by_text("Show the plan", exact=True).click()
+    expect(page.get_by_text("Approve and run", exact=True)).to_be_visible()
+    page.goto(page.url.split("#")[0] + "#/recipes")
+    expect(page.get_by_text("Only built-in recipes", exact=False)).to_be_visible()
+    page.get_by_role("link", name="second-opinion", exact=True).click()
+    expect(page.get_by_role("tab", name="YAML")).to_be_visible(timeout=30_000)

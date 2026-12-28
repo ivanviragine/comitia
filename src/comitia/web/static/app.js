@@ -207,7 +207,7 @@ function diffSlug(revisions) {
 /* ---------------- new run ---------------- */
 
 async function viewNew(mine) {
-  const [{ recipes }, { runs }] = await Promise.all([api("GET", "/api/recipes"), api("GET", "/api/runs")]);
+  const [{ recipes, warning }, { runs }] = await Promise.all([api("GET", "/api/recipes"), api("GET", "/api/runs")]);
   const given = prefill || {};
   prefill = null;
   const state = {
@@ -466,7 +466,11 @@ async function viewNew(mine) {
     problem,
   );
 
-  if (!show(mine, page(head("New run", "Choose a recipe and provide a goal or material. Nothing runs until you approve the plan."), form, planBox))) return;
+  if (!show(mine, page(
+    head("New run", "Choose a recipe and provide a goal or material. Nothing runs until you approve the plan."),
+    warning ? h("p", { class: "notice" }, warning) : null,
+    form, planBox,
+  ))) return;
   paintRecipe();
   paintSource();
   paintMaterial();
@@ -518,7 +522,7 @@ function planCard(result, { onApprove, origin }) {
 /* ---------------- recipes ---------------- */
 
 async function viewRecipes(mine) {
-  const { recipes } = await api("GET", "/api/recipes");
+  const { recipes, warning } = await api("GET", "/api/recipes");
   const rows = recipes.map((item) =>
     h("tr", { class: "link recipe-row", onclick: () => { location.hash = `#/recipe/${encodeURIComponent(item.name)}`; } },
       h("td", {}, h("a", { href: `#/recipe/${encodeURIComponent(item.name)}` }, item.name)),
@@ -530,12 +534,13 @@ async function viewRecipes(mine) {
   );
   show(mine, page(
     head("Recipes", "A recipe defines who participates, how they interact and what they produce.",
-      h("a", { class: "button primary", href: "#/recipe/+new" }, "New recipe")),
+      warning ? null : h("a", { class: "button primary", href: "#/recipe/+new" }, "New recipe")),
+    warning ? h("p", { class: "notice" }, warning) : null,
     h("div", { class: "card flush" },
       h("table", {},
         h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, ""), h("th", {}, "Participants"))),
         h("tbody", {}, rows))),
-    h("p", { class: "hint" }, "Your recipes are plain YAML files in ", h("code", {}, "recipes/"), " of this project. Save a built-in recipe to make your own copy."),
+    warning ? null : h("p", { class: "hint" }, "Your recipes are plain YAML files in ", h("code", {}, "recipes/"), " of this project. Save a built-in recipe to make your own copy."),
   ));
 }
 

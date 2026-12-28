@@ -43,20 +43,23 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from crossby.ai_tools import AbstractAITool
 from crossby.api import (
     AgentProcess,
     AIToolID,
     agent_ancestors,
-    nearest_agent,
     parent_program,
     tool_display_name,
 )
+from crossby.api import nearest_agent as _nearest_agent
 from crossby.api import under_agent as under_agent
 
 from comitia import __version__, store
+
+if TYPE_CHECKING:
+    import psutil
 
 SKILL_NAME = "discuss"
 _SHARED_SKILL_DIR = Path(".agents/skills")
@@ -291,7 +294,7 @@ def _codex_marked(env: Mapping[str, str]) -> bool:
     return bool(env.get(_CODEX_THREAD) or env.get(_CODEX_SANDBOX))
 
 
-def _windows_parents() -> Iterator[tuple[int, str]]:
+def _windows_lineage() -> Iterator[tuple[psutil.Process, str]]:
     """Walk live parents, checking for PID reuse and stopping on lost access."""
     import psutil
 
@@ -301,10 +304,78 @@ def _windows_parents() -> Iterator[tuple[int, str]]:
             parent = process.parent()
             if parent is None:
                 break
-            yield parent.pid, parent.exe()
+            yield parent, parent.exe()
             process = parent
     except (psutil.Error, OSError):
         return
+
+
+def _windows_parents() -> Iterator[tuple[int, str]]:
+    for process, executable in _windows_lineage():
+        yield process.pid, executable
+
+
+def _windows_tool(executable: Path, argv: tuple[str, ...]) -> AIToolID | None:
+    """Recognize installed CLIs, never a desktop app or a bare agent/node process."""
+    if not executable.is_absolute():
+        return None
+    name = executable.name.casefold()
+    grok = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+    if name == "grok.exe" or executable.is_relative_to(grok):
+        return AIToolID.GROK
+    if name in {"agy.exe", "cursor-agent.exe"}:
+        # Do not let a same-named file in the project identify a host.
+        for entry in os.get_exec_path():
+            folder = Path(entry.strip('"'))
+            if folder.is_absolute() and executable == folder / name:
+                return AIToolID.ANTIGRAVITY_CLI if name == "agy.exe" else AIToolID.CURSOR
+    # Cursor also ships a versioned launcher or runs its entry point via Node.
+    if name in {"node.exe", "bun.exe"}:
+        if len(argv) < 2 or Path(argv[1]).name.casefold() not in {"index.js", "index.mjs"}:
+            return None
+        script = Path(argv[1])
+        if not script.is_absolute() or ".." in script.parts:
+            return None
+        executable = script.resolve()
+    elif name not in {"agent.exe", "agent-host.exe", "cursor-agent.exe"}:
+        return None
+    for root in (Path.home() / ".local/share", Path(os.getenv("LOCALAPPDATA", ""))):
+        if root.is_absolute() and executable.is_relative_to(root / "cursor-agent"):
+            return AIToolID.CURSOR
+    return None
+
+
+def nearest_agent() -> AgentProcess | None:
+    """Use Crossby on POSIX. Its process readers cannot inspect native Windows."""
+    if sys.platform != "win32":
+        return _nearest_agent()
+    import psutil
+
+    for process, executable in _windows_lineage():
+        path = Path(executable)
+        name = path.name.casefold()
+        if name in {"explorer.exe", "windowsterminal.exe", "claude.exe", "codex.exe"}:
+            break
+        if name not in {
+            "agy.exe",
+            "cursor-agent.exe",
+            "agent.exe",
+            "agent-host.exe",
+            "node.exe",
+            "bun.exe",
+            "grok.exe",
+        }:
+            continue
+        try:
+            argv = tuple(process.cmdline())
+            tool = _windows_tool(path, argv)
+            if tool and argv and process.is_running():
+                return AgentProcess(process.pid, tool, argv, Path(process.cwd()))
+        except (psutil.Error, OSError):
+            return None
+        # Never attribute an unidentified inner launcher to a host further up.
+        break
+    return None
 
 
 def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
@@ -478,9 +549,25 @@ def project_asks(
 # -- how this process was started ----------------------------------------------------------
 
 
+def _program_name(value: str) -> str:
+    if sys.platform == "win32":
+        return PureWindowsPath(value).name.casefold().removesuffix(".exe")
+    return Path(value).name
+
+
 def _invocation() -> tuple[str, str | None]:
-    """How this process was started: its ``argv[0]``, and the program that started it."""
-    return sys.argv[0], parent_program()
+    """Identify the program outside the Windows console entry point and venv shim."""
+    if sys.platform != "win32":
+        return sys.argv[0], parent_program()
+    parents = iter(_windows_parents())
+    parent = next(parents, None)
+    if parent and _program_name(parent[1]) == "python":
+        parent = next(parents, None)
+        if not parent or _program_name(parent[1]) != COMMAND:
+            return sys.argv[0], None
+    if parent and _program_name(parent[1]) == COMMAND:
+        parent = next(parents, None)
+    return sys.argv[0], parent[1] if parent else None
 
 
 def started_as_command() -> bool:
@@ -491,9 +578,9 @@ def started_as_command() -> bool:
     named, the answer is no.
     """
     argv0, parent = _invocation()
-    if Path(argv0).name != COMMAND or parent is None:
+    if _program_name(argv0) != COMMAND or parent is None:
         return False
-    launcher = Path(parent).name.lower()
+    launcher = _program_name(parent).lower()
     return launcher not in _LAUNCHERS and not launcher.startswith("python")
 
 
@@ -1177,11 +1264,11 @@ def _is_dialect_hook(entry: Any, dialect: str) -> bool:
     if not isinstance(command, str):
         return False
     words = command.split()
-    if len(words) != 3 or Path(words[0]).name != COMMAND or words[1:] != ["hook", dialect]:
+    if len(words) != 3 or _program_name(words[0]) != COMMAND or words[1:] != ["hook", dialect]:
         return False
     # By its path, the program must be there: a hook that cannot start asks nothing.
     program = Path(words[0]).expanduser()
-    return "/" not in words[0] or (program.is_file() and os.access(program, os.X_OK))
+    return program.name == words[0] or (program.is_file() and os.access(program, os.X_OK))
 
 
 def _matches_tool(matcher: Any, tool: str) -> bool:

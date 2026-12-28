@@ -476,3 +476,80 @@ def test_windows_command_limits_apply_after_escaping(project, monkeypatch):
     assert result.exit_code == 2
     data = json.loads(result.stdout)
     assert data["plan_id"] and "too long" in data["refusals"][0] and "run_command" not in data
+
+
+@pytest.mark.parametrize(
+    ("exe", "dialect", "unsafe"),
+    [
+        ("agy.exe", "antigravity", "--dangerously-skip-permissions"),
+        ("cursor-agent.exe", "cursor", "--force"),
+    ],
+)
+def test_windows_host_checks_real_hooks_and_cli_policy(tmp_path, monkeypatch, exe, dialect, unsafe):
+    from types import SimpleNamespace
+
+    from comitia import cli, host, web
+
+    root = tmp_path / "project"
+    root.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = folder / "comitia.exe"
+    program.touch(mode=0o755)
+    tool = folder / exe
+    tool.touch(mode=0o755)
+    monkeypatch.setattr(host, "_is_installed", lambda tool: True)
+    monkeypatch.setattr(host.shutil, "which", lambda name, **kw: str(folder / (name + ".exe")))
+    monkeypatch.setenv("PATH", str(folder))
+    for key in ["AI_AGENT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CLAUDECODE"]:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", [str(program), "run"])
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Error=OSError))
+    args = [str(tool)]
+    parent = SimpleNamespace(
+        pid=42, cmdline=lambda: args, cwd=lambda: str(root), is_running=lambda: True
+    )
+    chain = [str(program), "pwsh.exe", str(tool)]
+    monkeypatch.setattr(host, "_windows_lineage", lambda: ((parent, item) for item in chain))
+    assert host.nearest_agent().tool.value == (
+        "cursor" if dialect == "cursor" else "antigravity-cli"
+    )
+    assert not cli._interactive()
+    via = cli._approve(root, "run", "Proceed?", as_json=False, approval="host")
+    assert host.agent_name() in via
+    page = web.Service(root, can_approve=True, from_terminal=False)
+    assert page._can_approve("host") and not page._can_approve("strict")
+    assert host.refusal(root, "run", home=home) is not None
+    setup = host.setup_cursor if dialect == "cursor" else host.setup_antigravity
+    assert setup(root, strict=True, home=home)
+    assert setup(root, strict=True, home=home) == []
+    assert host.refusal(root, "run", home=home) is None
+    args.append(unsafe)
+    assert host.refusal(root, "run", home=home) is not None
+    args.pop()
+    chain.insert(1, "uv.exe")
+    assert host.refusal(root, "run", home=home) is not None
+    chain[:] = [str(root / exe)]
+    assert host.agent_name() is None
+    assert not page._can_approve("host")
+    chain[:] = [str(tool)]
+    parent.cmdline = lambda: (_ for _ in ()).throw(PermissionError())
+    assert host.agent_name() is None
+
+
+def test_cursor_runtime_must_be_the_installed_entry_point(tmp_path, monkeypatch):
+    from comitia import host
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    node = tmp_path / "node.exe"
+    install = tmp_path / "cursor-agent" / "versions" / "current"
+    script = install / "index.js"
+    assert host._windows_tool(node, ("node", str(script))) == host.AIToolID.CURSOR
+    assert host._windows_tool(node, ("node", "other.js", str(script))) is None
+    assert host._windows_tool(tmp_path / "agent.exe", ("agent",)) is None
+    grok = tmp_path / "grok"
+    monkeypatch.setenv("GROK_HOME", str(grok))
+    assert host._windows_tool(grok / "agent-host.exe", ("agent",)) == host.AIToolID.GROK

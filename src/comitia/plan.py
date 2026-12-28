@@ -931,13 +931,18 @@ def bind(
     approved_inputs: Inputs | None = None,
     previous_calls: dict[str, Any] | None = None,
     captured_only: bool = False,
+    builtin: bool = False,
 ) -> tuple[Plan, Inputs]:
     """Resolve a v2 recipe without contacting a model."""
     # Preserve the exact identity in already approved plans during replay.
-    if approved_plan is None:
-        name, recipe_file = catalog_identity(root, name)
-    else:
+    if approved_plan is not None:
         recipe_file = approved_plan.recipe_file
+    elif builtin:
+        # The browser already resolved this from the shipped catalog. Avoid
+        # probing through a linked recipes folder for a namesake on disk.
+        recipe_file = None
+    else:
+        name, recipe_file = catalog_identity(root, name)
     # Rechecks and the run store use the canonical project, even through aliases.
     root = root.resolve()
     goal = (goal or "").strip() or None

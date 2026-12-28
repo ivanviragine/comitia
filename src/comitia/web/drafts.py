@@ -16,6 +16,12 @@ from typing import Any
 
 from comitia import contract, locking, recipe, store, visibility
 
+_UNSUPPORTED_RENAME = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+class LinkedDirectoryError(recipe.RecipeError):
+    """The browser must never follow a linked recipes directory."""
+
 
 class Conflict(recipe.RecipeError):
     """A browser edit needs a fresh revision or confirmation."""
@@ -59,7 +65,7 @@ class _Directory:
         try:
             self._rename(source, target, exclusive=True)
         except OSError as exc:
-            if exc.errno in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}:
+            if exc.errno in _UNSUPPORTED_RENAME:
                 raise recipe.RecipeError(
                     "This filesystem cannot safely create a recipe. "
                     "Choose a volume with hard links or exclusive rename support."
@@ -95,9 +101,9 @@ class _Directory:
         try:
             self._rename(source, target, exclusive=False)
         except OSError as exc:
-            if exc.errno == errno.ENOSYS:
+            if exc.errno in _UNSUPPORTED_RENAME:
                 raise recipe.RecipeError(
-                    "Atomic replacement unavailable. Save a copy instead."
+                    "Atomic replacement unavailable on this filesystem. Save a copy instead."
                 ) from exc
             raise
         return source
@@ -145,7 +151,12 @@ def _reparse(info: os.stat_result) -> bool:
 @contextmanager
 def _directory(path: Path) -> Iterator[_Directory]:
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+    if stat.S_ISLNK(info.st_mode) or _reparse(info):
+        raise LinkedDirectoryError(
+            "The browser cannot read or edit project recipes through a linked recipes "
+            "directory. Only built-in recipes are available."
+        )
+    if not stat.S_ISDIR(info.st_mode):
         raise recipe.RecipeError("Choose a regular recipes directory.")
     if sys.platform == "win32":
         from ctypes import wintypes
