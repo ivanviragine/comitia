@@ -359,14 +359,20 @@ class Runner:
         own = seat.folder == "own"
         if own and not seat.project:
             required.add(RestrictionChannel.READS_OUTSIDE_WORKSPACE)
-        path = self.run.participants / who / str(self.data["calls"][key]["attempts"]) / key
+        # A refused launch restores its attempt number. Never reuse a directory
+        # that a failed setup might have populated only in part.
+        attempt_id = self.data["calls"][key]["attempt_ids"][-1]
+        path = self.run.participants / who / attempt_id.removeprefix("comitia:") / key
         try:
             workspace = planning.workspace_for(
                 who, tool, root=self.run.root, own_folder=path if own else None, inputs=self.inputs
             )
-        except OSError as exc:
+        except (OSError, api.WorkspaceError) as exc:
             # Only setup is known to precede dispatch. An I/O error in ask()
             # must still leave the durable attempt for explicit recovery.
+            if own:
+                with self._call_lock:
+                    self.data["cleanup_incomplete"] = True
             raise capacity.LaunchRefusedError(
                 "Cannot prepare workspace. Check storage and permissions, then resume."
             ) from exc
@@ -392,7 +398,6 @@ class Runner:
             capacity.verify_launch(seat, workspace.path)
             if "usage_details" in AskRequest.model_fields:
                 request = request.model_copy(update={"usage_details": True})
-            attempt_id = self.data["calls"][key]["attempt_ids"][-1]
             started = datetime.now(UTC)
             result = self.ask(request, cancel=self.cancel)
             finished = datetime.now(UTC)

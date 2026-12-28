@@ -17,7 +17,7 @@ uv tool install comitia
 comitia --version
 ```
 
-This guide requires **Comitia 2.x**. If the published release is still 0.x, or you want to test an unpublished build, run `uv tool install .` from the root of a reviewed v2 checkout.
+This guide requires **Comitia 2.x**. To upgrade from 0.x once 2.x is available, [migrate your settings](#upgrading-from-0x) and run `uv tool upgrade comitia`. If the published release is still 0.x, or you want to test an unpublished build, run `uv tool install .` from the root of a reviewed v2 checkout.
 
 To keep an existing 0.x tool installation available, run `uv sync --locked --extra dev` in the checkout and activate its environment with `source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`). Check `comitia --version` again, then change to your project root and [migrate your settings](#upgrading-from-0x) before setup.
 

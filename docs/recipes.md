@@ -73,7 +73,9 @@ Save a recipe as `recipes/NAME.yml`. A project recipe with a built-in name takes
 
 Use unique string keys. Quote names that YAML would read as booleans, such as `"on"`. Participant IDs, parameter names and output names start with a lowercase letter and contain up to 32 lowercase letters, digits, underscores or hyphens. Participant IDs `lead`, `synthesizer` and `all` are reserved.
 
-For a recipe with a `days` integer parameter, use `--params '{"days":5}'` in a POSIX shell or `--params "{\"days\":5}"` in Command Prompt. On Windows, copy the entire command printed by `check`, including `--windows-args` when present. It escapes special characters as UTF-8 bytes (for example, `_20` for a space) so Command Prompt and PowerShell pass the same values. Review the readable values in the plan before approving.
+For a recipe with a `days` integer parameter, use `--params '{"days":5}'` in a POSIX shell or `--params "{\"days\":5}"` in Command Prompt. In PowerShell 7.3 or later with [standard argument passing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing#passing-arguments-to-native-commands), use the POSIX example. In Windows PowerShell, use `--params '{\"days\":5}'`.
+
+On Windows, copy the entire command printed by `check`, including `--windows-args` when present. It escapes special characters as UTF-8 bytes (for example, `_20` for a space) so Command Prompt and PowerShell pass the same values. Review the readable values in the plan before approving. If the command exceeds the [Command Prompt limit](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/command-line-string-limitation), use PowerShell. For very long inputs, use the browser or move the text to a material file.
 
 ### Top-level fields
 

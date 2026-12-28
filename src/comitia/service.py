@@ -133,9 +133,11 @@ def _checked_versions(
     except (plan.PlanError, OSError) as exc:
         if private:
             raise PreflightRefusedError(_PRIVATE_REFUSAL) from None
-        if isinstance(exc, plan.PlanError):
-            raise PreflightRefusedError(str(exc)) from exc
-        raise
+        if isinstance(exc, OSError):
+            raise PreflightRefusedError(
+                "Cannot recheck the plan. Check file access and storage, then retry."
+            ) from exc
+        raise PreflightRefusedError(str(exc)) from exc
     if checked.refusals:
         if private:
             if checked.requires_new_plan:
@@ -150,7 +152,7 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     assert p.spec
     latest = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
     if latest != run.read_state().get("approval"):
-        raise plan.PlanError("Policy changed. Reapprove before continuing.")
+        raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
     ledger = records.Ledger(run)
     versions = _checked_versions(
@@ -163,7 +165,7 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
         private=ledger.data["pending"] is not None or p.format == "delphi",
     )
     if versions != state.get("approved_versions", {}):
-        raise plan.PlanError("Tool versions changed after approval. Resume to reapprove.")
+        raise PreflightRefusedError("Tool versions changed after approval. Resume to reapprove.")
     return p
 
 

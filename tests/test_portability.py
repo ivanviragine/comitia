@@ -312,7 +312,13 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(host, "under_agent", lambda env=None: True)
-    parents = ["python.exe", "comitia.exe", "pwsh.exe", "windowsterminal.exe"]
+    monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
+    monkeypatch.setenv("PROGRAMW6432", "C:/Program Files")
+    terminal_app = (
+        "C:/Program Files/WindowsApps/Microsoft.WindowsTerminal_1.0_x64__8wekyb3d8bbwe/"
+        "WindowsTerminal.exe"
+    )
+    parents = ["python.exe", "comitia.exe", "pwsh.exe", terminal_app]
     monkeypatch.setattr(host, "_windows_parents", lambda: iter(parents))
     questions = []
     monkeypatch.setattr(cli, "_confirm", lambda question: questions.append(question) or True)
@@ -323,13 +329,17 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
     terminal = cli._interactive()
     page = web.Service(project.root, can_approve=terminal, from_terminal=terminal)
     assert page._can_approve(policy)
-    parents[:] = ["uv.exe", "cmd.exe", "explorer.exe"]
+    explorer = "C:/Windows/Explorer.exe"
+    parents[:] = ["uv.exe", "cmd.exe", explorer]
     assert cli._interactive()
     for marker in ["AI_AGENT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CLAUDECODE"]:
         with monkeypatch.context() as patch:
             patch.setenv(marker, "1")
             assert not cli._interactive()
-    for unknown in [[], ["pwsh.exe"], ["cmd.exe", "agent.exe", "explorer.exe"], ["explorer.exe"]]:
+    for unknown in [
+        [], ["pwsh.exe"], ["cmd.exe", "agent.exe", explorer], [explorer],
+        ["cmd.exe", "C:/private/explorer.exe"], ["pwsh.exe", "C:/tmp/WindowsTerminal.exe"],
+    ]:
         parents[:] = unknown
         assert not cli._interactive()
 
@@ -349,16 +359,17 @@ def test_read_native_windows_shell_parent(tmp_path):
         shell=True,
         check=True,
     )
-    assert "cmd.exe" in result.stdout
+    assert "cmd.exe" in result.stdout.casefold()
 
 
-def test_windows_check_command_round_trip(project, monkeypatch):
+@pytest.mark.parametrize("shell", ["cmd", "pwsh"] if sys.platform == "win32" else ["split"])
+def test_windows_check_command_round_trip(project, monkeypatch, shell):
     import json
     import re
 
     from typer.testing import CliRunner
 
-    from comitia import commands, records
+    from comitia import commands, records, store
 
     project.write(".comitia.yml", "approval: none\n")
     project.write(
@@ -378,14 +389,39 @@ def test_windows_check_command_round_trip(project, monkeypatch):
     checked = json.loads(result.stdout)
     cmd = checked["run_command"]
     assert re.fullmatch(r"comitia run [a-zA-Z0-9_.+ -]+", cmd) and "days" in cmd
-    if sys.platform == "win32":
-        result = subprocess.run(cmd + " --json", shell=True, capture_output=True, text=True)
+    if shell != "split":
+        launch = ["cmd", "/d", "/c"] if shell == "cmd" else ["pwsh", "-NoProfile", "-Command"]
+        result = subprocess.run(
+            [*launch, cmd + " --json"], capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
         assert result.returncode == 0, result.stderr + result.stdout
-        assert json.loads(result.stdout)["status"] == "waiting"
+        data = json.loads(result.stdout)
+        assert data["status"] == "waiting"
+        run = store.find_run(project.root, data["run"])
     else:
         runs = []
         monkeypatch.setattr(commands, "launch", lambda run, *_: runs.append(run))
         replayed = CliRunner().invoke(commands.app, cmd.split()[1:])
         assert replayed.exit_code == 0, replayed.output
-        actual = records.verify_plan(runs[0])
-        assert actual.plan_id == checked["plan_id"] and actual.goal == goal
+        run = runs[0]
+    actual = records.verify_plan(run)
+    assert actual.plan_id == checked["plan_id"] and actual.goal == goal
+
+
+def test_windows_command_limits_apply_after_escaping(project, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from comitia import commands
+
+    project.write("recipes/short.yml", DIRECT.replace("tool: claude", "human: true"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    args = ["check", "short", "--json", "--goal"]
+    result = CliRunner().invoke(commands.app, [*args, "?" * 2800])
+    assert result.exit_code == 0, (result.exception, result.stderr[:120])
+    data = json.loads(result.stdout)
+    assert len(data["run_command"]) > 8191 and "PowerShell" in data["command_warning"]
+    result = CliRunner().invoke(commands.app, [*args, "é" * 6000])
+    assert result.exit_code == 2 and "too long" in json.loads(result.stdout)["error"]

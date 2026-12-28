@@ -391,3 +391,29 @@ def test_io_failure_during_dispatch_stays_uncertain(project):
     ledger = records.Ledger(run)
     assert ledger.uncertain(records.verify_plan(run)) == ["response-reader"]
     assert ledger.data["calls"]["response-reader"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("error", [OSError, api.WorkspaceError])
+def test_resume_after_partial_workspace_setup(project, monkeypatch, error):
+    from test_delphi import build, enforced
+
+    from comitia import records, service
+
+    run = build(project, DIRECT + "attempts: 1\nrequire_blocked: [reads_outside_workspace]\n")
+    left = []
+
+    def partial(who, tool, *, own_folder, **kwargs):
+        own_folder.mkdir(parents=True)
+        leftover = own_folder / "unverified"
+        leftover.write_text("partial")
+        left.append(leftover)
+        raise error("could not finish setup")
+
+    replies = Responses("ok")
+    with monkeypatch.context() as patch:
+        patch.setattr(plan, "workspace_for", partial)
+        assert runner.execute(run, ask=replies)["status"] == "failed"
+    assert not replies.prompts and not records.Ledger(run).data["calls"]
+    service.resume(run, lambda policy: "terminal", preflight=enforced)
+    assert runner.execute(run, ask=replies)["status"] == "done"
+    assert left[0].read_text() == "partial" and len(replies.prompts) == 1

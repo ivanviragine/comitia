@@ -42,7 +42,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from crossby.ai_tools import AbstractAITool
@@ -301,7 +301,7 @@ def _windows_parents() -> Iterator[str]:
             parent = process.parent()
             if parent is None:
                 break
-            yield parent.name().casefold()
+            yield parent.exe()
             process = parent
     except (psutil.Error, OSError):
         return
@@ -321,11 +321,24 @@ def personal_terminal() -> bool:
     ):
         return False
     shell = False
-    for name in _windows_parents():
+    for executable in _windows_parents():
+        path = PureWindowsPath(executable)
+        name = path.name.casefold()
         if name in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
             shell = True
-        elif name in {"windowsterminal.exe", "explorer.exe"}:
-            return shell
+        elif name == "explorer.exe":
+            root = PureWindowsPath(os.environ.get("SYSTEMROOT", ""))
+            return shell and root.is_absolute() and path == root / name
+        elif name == "windowsterminal.exe":
+            programs = PureWindowsPath(
+                os.environ.get("PROGRAMW6432") or os.getenv("PROGRAMFILES", "")
+            )
+            return (
+                shell
+                and programs.is_absolute()
+                and path.parent.parent == programs / "WindowsApps"
+                and path.parent.match("Microsoft.WindowsTerminal*_8wekyb3d8bbwe")
+            )
         elif shell or name not in {"python.exe", "py.exe", "uv.exe", "uvx.exe", "comitia.exe"}:
             return False
     return False

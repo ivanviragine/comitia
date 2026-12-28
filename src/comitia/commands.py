@@ -159,11 +159,22 @@ def check(
         cmd += ["--prior", str(p.prior)]
     if source is not None:
         cmd += ["--source", str(source)]
-    if goal:
-        cmd += ["--goal", goal]
+    if p.goal:
+        cmd += ["--goal", p.goal]
     if p.launch_key and p.origin:
         cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
     command = _run_command(cmd)
+    # The Windows command consists of ASCII, so its length is also its
+    # UTF-16 length. Leave room for resolving the executable's full path.
+    command_warning = None
+    if sys.platform == "win32" and len(command) > 8191:
+        if len(command) > 32000:
+            cli._fail(
+                "Run command too long for Windows. Shorten the inputs or use comitia ui.",
+                code=cli.EXIT_REFUSED,
+                as_json=as_json,
+            )
+        command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
     warning = host.check_warning(cli._root()) if p.approval == "strict" else None
     if p.approval == "host":
         warning = host.grok_approval_refusal("run")
@@ -175,10 +186,12 @@ def check(
                 **p.preview(),
                 **(integration.binding(p) if p.launch_key else {}),
                 "run_command": command,
+                **({"command_warning": command_warning} if command_warning else {}),
                 "host_warning": warning,
             },
             description
             + ("\n! " + warning if warning else "")
+            + ("\n! " + command_warning if command_warning else "")
             + "\nTo run exactly this plan\n"
             + command,
         )
@@ -410,9 +423,9 @@ def resume(
             show_changes=changes.extend,
             show_work=work.update if cli._interactive() else None,
         )
+        launch(folder, background, as_json)
     except service.PreflightRefusedError as exc:
         cli._fail(str(exc), code=cli.EXIT_REFUSED, as_json=as_json)
-    launch(folder, background, as_json)
 
 
 def _show_report(
