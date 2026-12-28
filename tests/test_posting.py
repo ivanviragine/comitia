@@ -313,7 +313,7 @@ def test_post_preview_preserves_crlf(reviewed):
         posting.compose(project.root, folder)
 
 
-@pytest.mark.parametrize("refusal", [401, 403, 422, 429, "missing"])
+@pytest.mark.parametrize("refusal", [401, 403, 422, 429, "missing", "denied"])
 def test_retry_after_definite_refusal(reviewed, monkeypatch, refusal):
     from subprocess import CompletedProcess
 
@@ -330,6 +330,8 @@ def test_retry_after_definite_refusal(reviewed, monkeypatch, refusal):
         if len(requests) == 1:
             if refusal == "missing":
                 raise FileNotFoundError
+            if refusal == "denied":
+                raise PermissionError
             return CompletedProcess(args, 1, f"HTTP/2.0 {refusal} Refused\n\n{{}}".encode(), b"")
         return CompletedProcess(
             args,
@@ -339,7 +341,7 @@ def test_retry_after_definite_refusal(reviewed, monkeypatch, refusal):
         )
 
     monkeypatch.setattr(posting.subprocess, "run", gh)
-    with pytest.raises(posting.PostError, match=r"refused|not installed"):
+    with pytest.raises(posting.PostError, match=r"refused|not installed|execution permissions"):
         posting.send(project.root, folder, preview, approved_via="first")
     assert records.Ledger(folder).data["delivery"][preview.digest]["state"] == "failed"
     with pytest.raises(posting.PostError, match="approved"):
@@ -482,3 +484,22 @@ def test_post_omits_recipe_directories_from_older_plans(reviewed, monkeypatch, n
     )
     body = posting.compose(project.root, folder).body
     assert "of `check`" in body and "private" not in body
+
+
+def test_browser_reports_run_contention_before_delivery(reviewed, monkeypatch):
+    from comitia import records
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, 1)
+    page = web.Service(project.root, can_approve=True)
+    monkeypatch.setattr(posting, "_gh", lambda *_: pytest.fail("unexpected delivery"))
+    preview = page.post_preview("1", {})
+    with records.lease(folder), pytest.raises(web.ApiError, match="busy") as exc:
+        page.post("1", {"digest": preview["digest"]})
+    assert exc.value.status == 409
+    assert not records.Ledger(folder).data.get("delivery")
+
+    next(folder.material.iterdir()).unlink()
+    with pytest.raises(web.ApiError, match="captured material") as exc:
+        page.post_preview("1", {})
+    assert exc.value.status == 409

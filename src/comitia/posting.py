@@ -318,6 +318,10 @@ def _gh(root: Path, arguments: list[str], payload: dict[str, Any]) -> dict[str, 
         raise RefusedError(
             "Posting to a pull request needs `gh`, which is not installed."
         ) from None
+    except PermissionError:
+        raise RefusedError(
+            "Cannot start `gh`. Check execution permissions before retrying."
+        ) from None
     except subprocess.TimeoutExpired:
         raise PostError(f"GitHub did not answer within {_TIMEOUT}s; check delivery.") from None
     # Only trust the HTTP status line emitted by gh --include. Error text can

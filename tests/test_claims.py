@@ -73,3 +73,13 @@ def test_independent_material_ids_are_never_turns(project):
     assert len(script.prompts) == 2
     assert all('"turns": []' in prompt for prompt in script.prompts)
     assert runner.report(run)["outputs"]["views"]["value"][0]["quotes"] == ["Gate 1 ships"]
+
+
+def test_seat_named_owner_cannot_cite_the_callers_initial_draft():
+    from comitia import visibility
+
+    rows = [
+        visibility.row("v0", "owner", "artifact", "original"),
+        visibility.row("v1", "owner", "artifact", "revision"),
+    ]
+    assert visibility.own_turns(rows, "owner") == {"v1"}

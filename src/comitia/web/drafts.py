@@ -28,8 +28,9 @@ class Conflict(recipe.RecipeError):
     """A browser edit needs a fresh revision or confirmation."""
 
 
-def revision(text: str) -> str:
-    return store.sha256(text.encode("utf-8"))
+def revision(text: str, filename: str | None) -> str:
+    """Changing which file owns a catalog entry invalidates an open editor."""
+    return store.sha256(((filename or "") + "\0" + text).encode("utf-8"))
 
 
 class _Directory:
@@ -256,7 +257,9 @@ def _claim(directory: _Directory, name: str, old: str) -> Iterator[None]:
 
 def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Path:
     """Claim the checked revision and never replace a concurrent save."""
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name):
+    # Only existing catalog entries can use legacy names. A supplied revision
+    # never authorizes constructing a new path from an arbitrary stem.
+    if not payload.get("expected_revision") and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name):
         raise recipe.RecipeError("Choose a lowercase name with letters, digits, - or _.")
     path = root / recipe.RECIPES_DIR
     with _project_lock(root):
@@ -273,7 +276,7 @@ def edit(root: Path, name: str, payload: dict[str, Any], text: str | None) -> Pa
             old = None
             if current is not None:
                 old, mode = directory.read(current.name)
-                if payload.get("new") or revision(old) != expected:
+                if payload.get("new") or revision(old, current.name) != expected:
                     raise Conflict("Recipe already exists or changed. Reload or save a copy.")
                 if text == old:
                     return current

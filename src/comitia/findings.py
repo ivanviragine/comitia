@@ -77,6 +77,8 @@ class Finding(_Model):
     severity: Severity = "advice"
     status: Status = "open"
     first_run: int
+    # A citation on its own does not prove the wording or quotes were replaced.
+    refreshed_in: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # True when this run raised it for the first time.
     new: bool = True
     raised_by: list[str] = Field(default_factory=list)
@@ -87,7 +89,7 @@ class Finding(_Model):
     objections: list[Objection] = Field(default_factory=list)
     dismissal: Dismissal | None = None
     notes: list[Note] = Field(default_factory=list)
-    # The words of the material its reviewers quoted when they first raised it.
+    # The words of the material its reviewers quoted the last time they raised it.
     quotes: list[str] = Field(default_factory=list)
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
@@ -170,7 +172,7 @@ def _readings(text: str) -> tuple[str, ...]:
 
 
 def check_evidence(
-    kind: str, text: str, *, current: str, prior: str | None
+    kind: str, text: str, *, current: str | tuple[str, ...], prior: str | tuple[str, ...] | None
 ) -> tuple[bool, str | None]:
     """Whether ``text`` is real evidence of a change; ``(ok, why not)``.
 
@@ -184,9 +186,17 @@ def check_evidence(
     wanted = normalise(text.strip(_QUOTE_MARKS))
     if len(wanted) < MIN_EVIDENCE_CHARS:
         return False, f"the evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-    if normalise(current) == normalise(prior):
+
+    # A phrase must appear in a single file or draft. Joining captures can
+    # manufacture a quote across the boundary between unrelated versions.
+    def readings(sources: str | tuple[str, ...]) -> tuple[str, ...]:
+        if isinstance(sources, str):
+            return _readings(sources)
+        return tuple(item for source in sources for item in _readings(source))
+
+    now, before = readings(current), readings(prior)
+    if now == before:
         return False, "the material did not change"
-    now, before = _readings(current), _readings(prior)
     if kind == "quote":
         if not any(wanted in reading for reading in now):
             return False, "the quote is not in the revised material"

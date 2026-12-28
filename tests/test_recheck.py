@@ -204,7 +204,10 @@ def test_reworded_claim_links_to_prior_id(project, dismissed):
     script = Responses(claims, '{"F1":{"verdict":"open","reason":"still applies","matches":[1]}}')
     assert runner.execute(run, ask=script)["status"] == "done"
     outcome = fd.load(run)
-    assert [(f.id, f.title) for f in outcome.findings] == [("F1", "risk"), ("F2", "New problem")]
+    assert [(f.id, f.title) for f in outcome.findings] == [
+        ("F1", "risk" if dismissed else "Risk worded differently"),
+        ("F2", "New problem"),
+    ]
     prior = outcome.get("F1")
     assert not prior.new and prior.turns[-1].run == run.id
     assert "matches" in script.prompts[-1]
@@ -442,3 +445,68 @@ def test_shadowed_recipe_cannot_supply_a_different_catalog_entry(project):
         check("sample", "last")
     assert web.Service(project.root, can_approve=False).run(str(run.id))["repeat"] is None
     assert check("recipes/../recipes/sample.yml")[0].recipe == "sample"
+
+
+def test_matched_claim_uses_current_evidence_for_reporting_and_delivery(project):
+    from comitia import posting
+
+    path = project.root / "PRD.md"
+
+    def claim(month):
+        path.write_text(f"Release before {month}")
+        return json.dumps(
+            [
+                dict(
+                    title="Release gate",
+                    severity="blocker" if month == "May" else "advice",
+                    detail=f"Gate is {month}",
+                    quote=path.read_text(),
+                )
+            ]
+        )
+
+    before = claim("May")
+    first = prepare(project, REVIEW, material=[path])
+    assert runner.execute(first, ask=Responses(before))["status"] == "done"
+    after = claim("September")
+    second = prepare(project, REVIEW, material=[path], prior=first.id)
+    vote = '{"F1":{"verdict":"open","reason":"same problem","matches":[1]}}'
+    assert runner.execute(second, ask=Responses(after, vote))["status"] == "done"
+    finding = fd.load(second).get("F1")
+    assert finding.quotes == ["Release before September"] and finding.first_run == first.id
+    assert fd.load(first).get("F1").quotes == ["Release before May"]
+    body = posting.compose(project.root, second).body
+    assert "Gate is September" in body and "Gate is May" not in body
+    assert finding.severity == "advice"
+    path.write_text("Release after testing.")
+    third = prepare(project, REVIEW, material=[path], prior=second.id)
+    vote = json.dumps(
+        {
+            "F1": dict(
+                verdict="fixed", reason="removed", kind="deletion", text="Release before September"
+            )
+        }
+    )
+    assert runner.execute(third, ask=Responses("[]", vote))["status"] == "done"
+    assert fd.load(third).get("F1").status == "resolved"
+
+
+def test_prior_last_matches_a_pre_upgrade_explicit_uppercase_path(project):
+    from conftest import fake_preflight
+
+    from comitia import service
+
+    ref = "recipes/Sample.YML"
+    project.write(ref, REVIEW)
+    path = project.root / "PRD.md"
+    earlier = prepare(project, REVIEW, material=[path], catalog=(ref, None))
+    assert runner.execute(earlier, ask=Responses(CLAIM))["status"] == "done"
+    current, _ = service.check(
+        project.root,
+        ref,
+        service.load(project.root, ref),
+        [path],
+        prior="last",
+        preflight=fake_preflight,
+    )
+    assert current.prior == earlier.id

@@ -71,8 +71,10 @@ def reserve(p: plan.Plan, inputs: plan.Inputs, required: Approval, via: str) -> 
         digest = records.digest(p.dump())
         store.write_json(path, {"plan_digest": digest})
         run = engine.prepare(root, p, inputs)
-        run.update_state(approval=required, approved_via=via)
+        # Publish the number first. Once approved_via is durable, lookup can
+        # always find the run. A crash before approval still fails closed.
         store.write_json(path, {"plan_digest": digest, "run": run.id})
+        run.update_state(approval=required, approved_via=via)
         return run
 
 

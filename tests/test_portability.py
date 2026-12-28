@@ -51,9 +51,13 @@ def test_browser_create_edit_and_delete(project):
     assert target == drafts.project_files(project.root)["saved"]
     assert drafts.read(target) == DIRECT
     edited = "# user\n" + DIRECT
-    drafts.edit(project.root, "saved", {"expected_revision": drafts.revision(DIRECT)}, edited)
+    drafts.edit(
+        project.root, "saved", {"expected_revision": drafts.revision(DIRECT, target.name)}, edited
+    )
     assert drafts.read(target) == edited
-    drafts.edit(project.root, "saved", {"expected_revision": drafts.revision(edited)}, None)
+    drafts.edit(
+        project.root, "saved", {"expected_revision": drafts.revision(edited, target.name)}, None
+    )
     assert not target.exists()
 
 
@@ -742,6 +746,17 @@ def test_linked_folder_keeps_builtins_separate_from_overrides(project):
     with pytest.raises(web.ApiError):
         page.save_recipe("new", {"new": True, "text": DIRECT})
     with pytest.raises(web.ApiError):
-        page.delete_recipe(name, {"expected_revision": drafts.revision(DIRECT)})
+        page.delete_recipe(name, {"expected_revision": override["revision"]})
     assert not (elsewhere / "new.yml").exists()
     assert (elsewhere / f"{name}.yml").read_text() == DIRECT
+
+
+def test_explicit_uppercase_recipe_extension_keeps_catalog_identity(project):
+    from pathlib import Path
+
+    from comitia import recipe
+
+    path = project.write("recipes/Sample.YML", DIRECT)
+    assert recipe.catalog_identity(project.root, str(path)) == ("Sample", "Sample.YML")
+    if sys.platform == "win32":
+        assert Path(recipe.catalog_identity(project.root, "Sample")[1]) == Path("Sample.YML")

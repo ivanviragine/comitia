@@ -680,12 +680,18 @@ def test_post_error_does_not_resend(browser_page, project, monkeypatch):
     monkeypatch.setattr(
         service,
         "post_preview",
-        lambda ref, payload: dict(preview(ref, payload), pr=42, can_approve=True),
+        lambda ref, payload: dict(
+            preview(ref, payload),
+            pr=42,
+            to="github.com/example/docs#42 at abc123",
+            can_approve=True,
+        ),
     )
     page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
     show = page.get_by_text("Show as Markdown…")
     for i, message in enumerate(("Check the findings", "Verify delivery"), 1):
         show.click()
+        expect(page.locator("#stage")).to_contain_text("github.com/example/docs#42 at abc123")
         page.get_by_text("Post this review to PR #42").evaluate("el => {el.click(); el.click()}")
         expect(page.locator("#stage")).to_contain_text(message)
         reset = page.get_by_text("Refresh findings")

@@ -3,7 +3,7 @@ import json
 import pytest
 from test_claims import REVIEW
 from test_routing import PANEL
-from test_runner import Responses, prepare
+from test_runner import ByRole, Responses, prepare
 
 from comitia import inspection, runner, web
 
@@ -128,7 +128,7 @@ def test_corrupt_revision_withholds_only_the_damaged_turn(project, damaged):
     spec += "  issues: {type: findings, source: participants, primary: true}\n"
     run = prepare(project, spec, material=[project.root / "PRD.md"])
     claim = '[{"title":"Risk","severity":"advice","turns":["v1"]}]'
-    script = Responses("comment", json.dumps(CHANGE), claim, "[]")
+    script = ByRole(reader=Responses("comment", "[]"), editor=Responses(json.dumps(CHANGE), claim))
     assert runner.execute(run, ask=script)["status"] == "done"
     report = runner.report(run)
     path = run.path / "records.json"
@@ -178,7 +178,9 @@ def test_published_artifact_omits_unpublished_revision_reason(project, visibilit
     first = json.dumps({**CHANGE, "reason": "PRIVATE REASON", "stop": False})
     last = json.dumps({**CHANGE, "base": "v1", "text": "Final", "reason": "PRIVATE REASON"})
     claims = '[{"title":"Risk","severity":"advice","turns":["v1","v2"]}]'
-    script = Responses("comment", first, "again", last, claims, "[]")
+    script = ByRole(
+        reader=Responses("comment", "again", "[]"), editor=Responses(first, last, claims)
+    )
     assert runner.execute(run, ask=script)["status"] == "done"
     page = web.Service(project.root, can_approve=False)
     text = run.report_html.read_text()
@@ -237,7 +239,7 @@ def test_revision_reason_is_a_separate_transcript_citation(project, publish, vis
     spec += "  issues: {type: findings, source: participants, primary: true}\n"
     run = prepare(project, spec, material=[project.root / "PRD.md"])
     claim = '[{"title":"Risk","severity":"advice","turns":["reason-v1"]}]'
-    script = Responses("comment", json.dumps(CHANGE), claim, "[]")
+    script = ByRole(reader=Responses("comment", "[]"), editor=Responses(json.dumps(CHANGE), claim))
     assert runner.execute(run, ask=script)["status"] == "done"
     page = web.Service(project.root, can_approve=False)
     text = run.report_html.read_text()
@@ -262,7 +264,12 @@ def test_damaged_transcript_row_keeps_other_citations(project):
     run = prepare(project, spec, material=[project.root / "PRD.md"])
     claim = '[{"title":"Risk","severity":"advice","turns":["v1"]}]'
     assert (
-        runner.execute(run, ask=Responses("comment", json.dumps(CHANGE), claim, "[]"))["status"]
+        runner.execute(
+            run,
+            ask=ByRole(
+                reader=Responses("comment", "[]"), editor=Responses(json.dumps(CHANGE), claim)
+            ),
+        )["status"]
         == "done"
     )
     report = runner.report(run)

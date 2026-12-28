@@ -377,6 +377,8 @@ def resume(
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")
+        if reply is not None and pending["expires"] <= time.time():
+            raise plan.PlanError("Stale or mismatched human reply")
         for key in lost:
             ledger.data["calls"][key].update(
                 state="failed",
@@ -402,7 +404,7 @@ def resume(
         )
 
 
-def execute(run: store.RunFolder, **kwargs: Any) -> dict[str, Any]:
+def _start_worker(run: store.RunFolder) -> None:
     try:
         if not run.read_state().get("approved_via"):
             raise plan.PlanError("Approval required")
@@ -414,4 +416,7 @@ def execute(run: store.RunFolder, **kwargs: Any) -> dict[str, Any]:
         ):
             run.update_state(status="failed", reason=str(exc))
         raise
-    return runner.execute(run, **kwargs)
+
+
+def execute(run: store.RunFolder, **kwargs: Any) -> dict[str, Any]:
+    return runner.execute(run, before_start=_start_worker, **kwargs)

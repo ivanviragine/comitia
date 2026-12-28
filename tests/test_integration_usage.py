@@ -108,3 +108,40 @@ def test_anonymous_launch_recovers_only_nonprivate_binding(project):
     assert data["usage_summary_v1"] == {"withheld": True}
     assert "completed" not in data and "usage_by_role" not in data
     assert "secret" not in out.stdout
+
+
+def test_launch_key_is_recoverable_at_the_approval_boundary(project, monkeypatch):
+    key = uuid4().hex
+    args = checked(project, key)
+    update = store.RunFolder.update_state
+
+    def crash(self, **changes):
+        result = update(self, **changes)
+        if changes.get("approved_via"):
+            raise OSError("approval already published")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.RunFolder, "update_state", crash)
+        with pytest.raises(OSError, match="approval already"):
+            service.start(*args, lambda _: "user")
+    assert integration.lookup(project.root, key).id == 1
+    with pytest.raises(integration.ExistingLaunchError):
+        service.start(*args, lambda _: "user")
+    assert len(store.run_ids(project.root)) == 1
+
+
+def test_renamed_document_labels_the_prior_evidence_with_its_original_name(project):
+    from test_claims import CLAIM, REVIEW
+
+    project.write("recipes/review.yml", REVIEW)
+    first = service.start(*checked(project, uuid4().hex), lambda _: "terminal")
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    project.write("next.md", "Updated")
+    second = service.start(
+        *checked(project, uuid4().hex, path="next.md", prior=first.id), lambda _: "terminal"
+    )
+    script = Responses("[]", '{"F1":{"verdict":"open","reason":"still applies"}}')
+    assert runner.execute(second, ask=script)["status"] == "done"
+    prompt = script.prompts[-1]
+    assert '"name": "PRD.md"' in prompt and '"name": "next.md"' in prompt

@@ -73,10 +73,16 @@ class PauseError(Exception):
 
 
 def report(run: store.RunFolder) -> dict[str, Any]:
+    return report_with_plan(run)[0]
+
+
+def report_with_plan(run: store.RunFolder, *, exporting: bool = False) -> tuple[Row, planning.Plan]:
+    """Return the projection with its verified plan for the same request."""
     # A worker may hand control to a different reader while a report is built.
     # Discard the whole projection if its audience changes before publication.
     audience = control.turn_state(run)
-    data = _report(run, audience[0])
+    plan, _ = records.verify(run)
+    data = _report(run, audience[0], plan)
     pending = data["pending"]
     if (
         control.turn_state(run) != audience
@@ -87,11 +93,12 @@ def report(run: store.RunFolder) -> dict[str, Any]:
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
         if data["status"] != "waiting":
             data["reason"] = None
-    return data
+    if not exporting and not run.report_html.is_file():
+        data["html"] = None
+    return data, plan
 
 
-def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
-    plan, _ = records.verify(run)
+def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[str, Any]:
     ledger = records.Ledger(run)
     assert plan.spec
     state = run.read_state()
@@ -266,7 +273,7 @@ def render(data: Row) -> str:
 def write(run: store.RunFolder) -> Row:
     from comitia.inspection import source_html
 
-    data = report(run)
+    data, _ = report_with_plan(run, exporting=True)
     saved = data
     if request := data.get("pending"):
         # An old export path can outlive its recipient's turn. Only the live
@@ -369,7 +376,9 @@ class Runner:
         self._call_lock = threading.Lock()
         self.file_list = ""
 
-    def invoke(self, who: str, key: str, prompt: str, schema: Row | None = None) -> str:
+    def invoke(
+        self, who: str, key: str, prompt: str, schema: Row | None, after: contextlib.ExitStack
+    ) -> str:
         seat = self.plan.seat(who)
         required = {RestrictionChannel(c) for c in self.plan.require_blocked}
         tool = AIToolID(seat.tool)
@@ -393,77 +402,80 @@ class Runner:
             raise capacity.LaunchRefusedError(
                 "Cannot prepare workspace. Check storage and permissions, then resume."
             ) from exc
-        try:
-            request = AskRequest(
-                backend=CliBackend(
-                    tool=tool,
-                    model=seat.model,
-                    effort=EffortLevel(seat.effort) if seat.effort else None,
-                ),
-                prompt=prompt,
-                response_schema=schema if tool.value == "antigravity-cli" else None,
-                workspace=workspace,
-                timeout_seconds=self.plan.turn_timeout,
-                require_blocked=frozenset(required),
-                readable_dirs=(self.run.root,) if seat.project else (),
-            )
-            workflow = capacity.workflow(self.plan.format, key)
-            before = None
-            if who in self.plan.capacity_seats:
-                before = capacity.before_launch(seat, workspace.path, workflow)
-            # Quota lookups can take time. Check the actual route after them.
-            capacity.verify_launch(seat, workspace.path)
-            if "usage_details" in AskRequest.model_fields:
-                request = request.model_copy(update={"usage_details": True})
-            started = datetime.now(UTC)
-            result = self.ask(request, cancel=self.cancel)
-            finished = datetime.now(UTC)
-            metrics = result.usage.model_dump(mode="json") if result.usage else None
-            # Keep raw provider metadata local to the journal. Never project it as
-            # evidence or include raw denial details in the public report.
-            with self._call_lock:
-                call = self.data["calls"][key]
-                call.setdefault("sessions", []).append(
-                    {
-                        "attempt": call["attempts"],
-                        "attempt_id": attempt_id,
-                        "status": result.status.value,
-                        "duration_seconds": result.duration_seconds,
-                        "provenance": result.provenance.model_dump(mode="json"),
-                        "usage": metrics,
-                        "denials": list(result.denials),
-                    }
-                )
-                # Make the native result durable even if parsing or cleanup fails.
-                self.ledger.save()
-            if self.plan.format != "delphi":
-                usage.record(
-                    attempt_id=attempt_id,
-                    project=self.run.root,
-                    working_dir=workspace.path,
-                    tool=result.provenance.tool,
-                    model=result.provenance.observed_model
-                    or result.provenance.requested_model
-                    or seat.model,
-                    effort=seat.effort,
-                    workflow=workflow,
-                    started_at=started,
-                    finished_at=finished,
-                    outcome=result.status.value,
-                    metrics=metrics,
-                    source="crossby.ask",
-                    before=before,
-                    private_workspace=own,
-                )
-        finally:
-            if own:
-                # A completed provider call must survive an OS error while
-                # removing the temporary persona, just as it survives drift.
+        if own:
+
+            def cleanup() -> None:
                 try:
                     api.cleanup(workspace)
                 except (api.WorkspaceError, OSError):
                     with self._call_lock:
                         self.data["cleanup_incomplete"] = True
+
+            after.callback(cleanup)
+
+        request = AskRequest(
+            backend=CliBackend(
+                tool=tool,
+                model=seat.model,
+                effort=EffortLevel(seat.effort) if seat.effort else None,
+            ),
+            prompt=prompt,
+            response_schema=schema if tool.value == "antigravity-cli" else None,
+            workspace=workspace,
+            timeout_seconds=self.plan.turn_timeout,
+            require_blocked=frozenset(required),
+            readable_dirs=(self.run.root,) if seat.project else (),
+        )
+        workflow = capacity.workflow(self.plan.format, key)
+        before = None
+        if who in self.plan.capacity_seats:
+            before = capacity.before_launch(seat, workspace.path, workflow)
+        # Quota lookups can take time. Check the actual route after them.
+        capacity.verify_launch(seat, workspace.path)
+        if "usage_details" in AskRequest.model_fields:
+            request = request.model_copy(update={"usage_details": True})
+        started = datetime.now(UTC)
+        result = self.ask(request, cancel=self.cancel)
+        finished = datetime.now(UTC)
+        metrics = result.usage.model_dump(mode="json") if result.usage else None
+        # Keep raw provider metadata local to the journal. Never project it as
+        # evidence or include raw denial details in the public report.
+        with self._call_lock:
+            call = self.data["calls"][key]
+            call.setdefault("sessions", []).append(
+                {
+                    "attempt": call["attempts"],
+                    "attempt_id": attempt_id,
+                    "status": result.status.value,
+                    "duration_seconds": result.duration_seconds,
+                    "provenance": result.provenance.model_dump(mode="json"),
+                    "usage": metrics,
+                    "denials": list(result.denials),
+                }
+            )
+            # Preserve native session metadata even if parsing is interrupted.
+            # The validated result is committed before the deferred callbacks.
+            self.ledger.save()
+        if self.plan.format != "delphi":
+            after.callback(
+                usage.record,
+                attempt_id=attempt_id,
+                project=self.run.root,
+                working_dir=workspace.path,
+                tool=result.provenance.tool,
+                model=result.provenance.observed_model
+                or result.provenance.requested_model
+                or seat.model,
+                effort=seat.effort,
+                workflow=workflow,
+                started_at=started,
+                finished_at=finished,
+                outcome=result.status.value,
+                metrics=metrics,
+                source="crossby.ask",
+                before=before,
+                private_workspace=own,
+            )
         if not result.succeeded:
             raise SessionError(result)
         if isinstance(result.output, api.JsonOutput):
@@ -597,8 +609,12 @@ class Runner:
                 # Persist removal and the validation outcome in the same write.
                 self.data["pending"] = None
             call = self.data["calls"][key]
+
+            # Make both accepted and rejected outcomes durable before quota
+            # observation and cleanup, even on retry, cancellation or a pause.
+            after = contextlib.ExitStack()
             try:
-                answer = pending["reply"] if human else self.invoke(who, key, prompt, schema)
+                answer = pending["reply"] if human else self.invoke(who, key, prompt, schema, after)
                 if parse_json is None:
                     value = text_answer(answer)
                 else:
@@ -653,14 +669,17 @@ class Runner:
                 if transient and call["attempts"] < self.spec.attempts and self.cancel.wait(1):
                     raise PauseError("Stopped") from exc
                 continue
-            with self._call_lock:
-                self.ledger.finish(
-                    key,
-                    value=value,
-                    inputs=[r["id"] for r in context],
-                    prompt_sha=records.digest(prompt),
-                )
-            return value
+            else:
+                with self._call_lock:
+                    self.ledger.finish(
+                        key,
+                        value=value,
+                        inputs=[r["id"] for r in context],
+                        prompt_sha=records.digest(prompt),
+                    )
+                return value
+            finally:
+                after.close()
         self.failures.append(key)
         return None
 
@@ -1054,12 +1073,19 @@ def _stop_at_handoff(run: store.RunFolder) -> Row:
 
 
 def execute(
-    run: store.RunFolder, *, ask: Ask = api.ask, cancel: threading.Event | None = None
+    run: store.RunFolder,
+    *,
+    ask: Ask = api.ask,
+    cancel: threading.Event | None = None,
+    before_start: Callable[[store.RunFolder], None] | None = None,
 ) -> Row:
     cancel = cancel or threading.Event()
-    with records.lease(run), control.cancellation(run, cancel) as token:
+    with records.execution_lock(run), control.cancellation(run, cancel) as token:
         if run.read_state()["status"] != "starting":
             raise store.StoreError("Run is not ready")
+        # Only the lease owner may publish a startup failure or begin work.
+        if before_start is not None:
+            before_start(run)
         runner = Runner(run, ask, cancel)
         run.update_state(status="running", pid=os.getpid(), stop_token=token)
         reason = None

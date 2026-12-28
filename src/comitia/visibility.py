@@ -58,7 +58,9 @@ def own_turns(visible: list[Row], who: str) -> set[str]:
     return {
         r["id"]
         for r in visible
-        if r["role"] == who and r["kind"] not in {"material", "goal", "claims"}
+        if r.get("role") == who
+        and r["kind"] not in {"material", "goal", "claims"}
+        and r["id"] != "v0"  # The initial draft belongs to the caller, even for a seat named owner.
     }
 
 

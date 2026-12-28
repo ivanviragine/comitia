@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 from comitia import contract, diffs, plan, records, store, visibility
 from comitia import findings as fd
+from comitia.recipe import RECIPES_DIR
 
 if TYPE_CHECKING:
     from comitia.runner import Runner
@@ -85,6 +86,14 @@ def resolve_prior(
                 continue
             # Never infer a saved source from today's project files.
             previous = data["recipe"], data.get("recipe_file")
+            # Older explicit .YML paths were stored verbatim. Match only the
+            # recorded project path, without resolving on-disk aliases.
+            if (
+                recipe_file
+                and previous[1] is None
+                and root / previous[0] == root / RECIPES_DIR / recipe_file
+            ):
+                previous = name, recipe_file
             # The browser keeps on-disk spelling. The CLI can resolve the
             # same Windows file via a differently cased name or extension.
             if previous != (name, recipe_file) and not (
@@ -147,16 +156,30 @@ def load_prior_evidence(
     )
     origins = dict((inputs.prior_evidence or {}).get("origins", {}))
     for f in outcome.findings:
-        if f.first_run == prior:
+        if (f.refreshed_in or f.first_run) == prior:
             origins[f.id] = (
-                _cited_draft(f, sealed["records"], material)
+                _cited_draft(f, sealed["records"], material, prior)
                 if old.format == "critique"
                 else material
             )
         elif f.id not in origins:
-            origins[f.id] = records.verify(store.find_run(root, f.first_run))[1].material
+            origins[f.id] = records.verify(store.find_run(root, f.refreshed_in or f.first_run))[
+                1
+            ].material
     return old, {
         "origins": origins,
+        # Preserve prompts already approved before integration names were bound.
+        **(
+            {
+                "original_names": {
+                    fid: next(iter(evidence)).removeprefix("1-")
+                    for fid, evidence in origins.items()
+                    if "draft" not in evidence
+                }
+            }
+            if origin and (captured is None or "original_names" in captured)
+            else {}
+        ),
         "material": inputs.material,
         "digest": records.digest(sealed),
         # Older verdicts made an omitted match list indistinguishable from [].
@@ -172,10 +195,10 @@ def load_prior_evidence(
 
 
 def _cited_draft(
-    finding: fd.Finding, rows: list[dict[str, Any]], fallback: dict[str, str]
+    finding: fd.Finding, rows: list[dict[str, Any]], fallback: dict[str, str], run_id: int
 ) -> dict[str, str]:
     """Resolve a critic's turn to the draft it reviewed, or a reviser's own artifact."""
-    cited = {ref.turn for ref in finding.turns if ref.run == finding.first_run}
+    cited = {ref.turn for ref in finding.turns if ref.run == run_id}
     versions = {
         row["value"]["version"]
         for row in rows
@@ -193,10 +216,20 @@ def _cited_draft(
     ]
     if not drafts:
         return fallback
-    for draft in drafts:
-        if any(fd.normalise(quote) in fd.normalise(draft) for quote in finding.quotes):
-            return {"draft": draft}
-    return {"draft": drafts[0]}
+    # Distinct matched claims can cite different versions of the same draft.
+    # Keep the newest cited source of each quote for the next deletion check.
+    cited_drafts = {}
+    for quote in finding.quotes:
+        for index, draft in enumerate(drafts):
+            if fd.normalise(quote) in fd.normalise(draft):
+                cited_drafts[index] = draft
+                break
+    if not cited_drafts:
+        return {"draft": drafts[0]}
+    return {
+        ("draft" if i == 0 else f"draft-{i + 1}"): cited_drafts[key]
+        for i, key in enumerate(sorted(cited_drafts))
+    }
 
 
 class Vote(BaseModel):
@@ -227,7 +260,7 @@ def recheck(
     outcome.run = work.run.id
     current = next(
         (r["value"] for r in reversed(work.rows) if r["kind"] == "artifact"),
-        "\n".join(work.inputs.material.values()),
+        tuple(work.inputs.material.values()),
     )
     votes: dict[str, list[fd.Evidence]] = {}
     disputed: set[str] = set()
@@ -289,9 +322,14 @@ def recheck(
             if digest not in keys:
                 label = f"original-{len(keys) + 1}"
                 keys[digest] = label
-                originals[label] = (
-                    origin if "draft" in origin else work.plan.material_evidence(origin)
-                )
+                if "draft" in origin:
+                    originals[label] = origin
+                elif fid in before.get("original_names", {}):
+                    originals[label] = [
+                        {"name": before["original_names"][fid], "text": next(iter(origin.values()))}
+                    ]
+                else:
+                    originals[label] = work.plan.material_evidence(origin)
             references[fid] = keys[digest]
         context = [
             *visibility.project(work.rows, who),
@@ -361,7 +399,7 @@ def recheck(
                 vote.kind,
                 vote.text,
                 current=current,
-                prior="\n".join(before["origins"][fid].values()),
+                prior=tuple(before["origins"][fid].values()),
             )
             if vote.verdict == "fixed" and valid:
                 votes.setdefault(fid, []).append(

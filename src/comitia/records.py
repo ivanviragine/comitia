@@ -47,7 +47,14 @@ def verify(run: store.RunFolder) -> tuple[Plan, Inputs]:
     if store.sha256(inputs.model_dump_json(exclude_unset=True).encode()) != plan.inputs_sha:
         raise PlanError("Plan or captured inputs changed")
     for item in plan.material:
-        if store.sha256((run.material / item.copy_name).read_bytes()) != item.sha256:
+        try:
+            captured = (run.material / item.copy_name).read_bytes()
+        except OSError:
+            # A human handoff may not disclose even the original filename.
+            raise PlanError(
+                "Cannot read captured material. Check its availability and permissions."
+            ) from None
+        if store.sha256(captured) != item.sha256:
             raise PlanError("Captured material changed")
     return plan, inputs
 
@@ -63,9 +70,17 @@ def saved_approval(run: store.RunFolder, plan: Plan | None = None) -> Approval:
 
 
 @contextmanager
-def lease(run: store.RunFolder) -> Iterator[None]:
-    verify(run)
+def execution_lock(run: store.RunFolder) -> Iterator[None]:
+    """Only a valid v2 folder may be locked. Startup verifies the capture under this lock."""
+    verify_plan(run)
     with locking.exclusive(run.path / ".execution", wait=False):
+        yield
+
+
+@contextmanager
+def lease(run: store.RunFolder) -> Iterator[None]:
+    with execution_lock(run):
+        verify(run)
         yield
 
 
@@ -99,16 +114,31 @@ class Ledger:
         Do not alter the exchange, regenerate unrelated fields or lose a queued reply.
         """
         header, boundary, raw = request["prompt"].rpartition(visibility.EVIDENCE_HEADER)
-        if not boundary or '"revision"' not in raw:
+        owner_claims = request.get("key") == "claims-owner" and header.startswith(
+            "Role owner · claims\n"
+        )
+        if not boundary or (not owner_claims and '"revision"' not in raw):
             return
         try:
             rows = json.loads(raw)
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError("Invalid evidence rows")
-            if not any(row.get("kind") == "revision" for row in rows):
+            if not owner_claims and not any(row.get("kind") == "revision" for row in rows):
                 return
             plan = verify_plan(self.run)
             assert plan.spec is not None
+            if owner_claims and plan.format == "critique":
+                # Correct only the earlier generated citation list. The queued
+                # answer must still pass validation against genuine turn IDs.
+                own = visibility.own_turns(rows, "owner")
+                if not own:
+                    request.update(
+                        expires=0, prompt="No contribution to cite. Resume without a reply."
+                    )
+                    return
+                old = ", ".join(sorted(own | {"v0"}))
+                current = ", ".join(sorted(own))
+                header = header.replace(f"Allowed IDs: {old}.", f"Allowed IDs: {current}.", 1)
             visible = visibility.prompt_evidence(plan.spec, request["role"], rows)
         except (PlanError, KeyError, ValueError, TypeError, RecursionError) as exc:
             raise store.StoreError("Cannot verify saved request evidence") from exc

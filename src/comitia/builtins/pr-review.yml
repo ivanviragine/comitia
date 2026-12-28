@@ -66,7 +66,9 @@ synthesizer:
   inputs:
   - claims
   instructions: |
-    List blockers first, then advice ordered by impact. Count as a blocker only what a reviewer showed with an input and the wrong result. Include only in-scope findings. Where two reviewers flag the same lines for different reasons, keep both reasons. Call out disagreements about whether something blocks the merge.
+    In issues, include every claim exactly once. Keep each group's strongest severity.
+    List blockers first, then advice by impact. Preserve distinct reasons for findings on the same lines.
+    In the assessment, flag scope concerns, disagreements and blockers without a failing example.
 reuse_inputs:
 - claims
 outputs:

@@ -215,7 +215,12 @@ def test_external_writer_before_claim_keeps_its_new_revision(project, monkeypatc
 
     monkeypatch.setattr(owner, method, interleave)
     with pytest.raises(drafts.Conflict):
-        drafts.edit(project.root, "notes", {"expected_revision": drafts.revision(DIRECT)}, update)
+        drafts.edit(
+            project.root,
+            "notes",
+            {"expected_revision": drafts.revision(DIRECT, "notes.yml")},
+            update,
+        )
     assert original.read_text() == newer
 
 
@@ -235,7 +240,10 @@ def test_external_writer_after_claim_never_gets_replaced(project, monkeypatch):
 
     monkeypatch.setattr(drafts._Directory, "swap", interleave)
     drafts.edit(
-        project.root, "notes", {"expected_revision": drafts.revision(DIRECT)}, "# web\n" + DIRECT
+        project.root,
+        "notes",
+        {"expected_revision": drafts.revision(DIRECT, "notes.yml")},
+        "# web\n" + DIRECT,
     )
     assert original.read_text() == newer
 
@@ -256,7 +264,7 @@ def test_interruption_never_removes_live_recipe(project, monkeypatch):
         drafts.edit(
             project.root,
             "notes",
-            {"expected_revision": drafts.revision(DIRECT)},
+            {"expected_revision": drafts.revision(DIRECT, "notes.yml")},
             "# web\n" + DIRECT,
         )
     assert original.is_file()
@@ -282,7 +290,7 @@ def test_interleaved_writes_during_rollback(project, monkeypatch, updates):
         drafts.edit(
             project.root,
             "notes",
-            {"expected_revision": drafts.revision(DIRECT)},
+            {"expected_revision": drafts.revision(DIRECT, "notes.yml")},
             "# edit\n" + DIRECT,
         )
     assert original.read_bytes() == updates[-1]
@@ -358,8 +366,36 @@ def test_unavailable_exchange_preserves_original(project, monkeypatch, reason):
     monkeypatch.setattr(drafts._Directory, "_rename", unsupported)
     with pytest.raises(web.ApiError, match="Save a copy") as error:
         page.save_recipe(
-            "notes", {"expected_revision": drafts.revision(DIRECT), "text": "# changed\n" + DIRECT}
+            "notes",
+            {
+                "expected_revision": drafts.revision(DIRECT, "notes.yml"),
+                "text": "# changed\n" + DIRECT,
+            },
         )
     assert error.value.status == 400
     assert file.read_text() == DIRECT and before == set(file.parent.iterdir())
     page.save_recipe("copy", {"new": True, "text": DIRECT})
+
+
+def test_existing_mixed_case_recipe_can_be_edited_and_deleted(project):
+    page = web.Service(project.root, can_approve=False)
+    path = project.write("recipes/Team.Review.yaml", DIRECT)
+    with pytest.raises(web.ApiError, match="lowercase"):
+        page.save_recipe("NewReview", {"new": True, "text": DIRECT})
+    first = page.recipe("Team.Review")
+    result = page.save_recipe(
+        "Team.Review", {"expected_revision": first["revision"], "text": "# changed\n" + DIRECT}
+    )
+    assert path.read_text().startswith("# changed")
+    page.delete_recipe("Team.Review", {"expected_revision": result["revision"]})
+    assert not path.exists()
+
+
+def test_duplicate_stem_does_not_redirect_an_edit_to_a_different_file(project):
+    page = web.Service(project.root, can_approve=False)
+    old = project.write("recipes/notes.yaml", DIRECT)
+    stamp = page.recipe("notes")["revision"]
+    other = project.write("recipes/notes.yml", DIRECT)
+    with pytest.raises(web.ApiError, match="changed"):
+        page.delete_recipe("notes", {"expected_revision": stamp})
+    assert old.exists() and other.exists()
