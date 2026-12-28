@@ -14,6 +14,17 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.0.0](https://github.com/ivanviragine/comitia/compare/v0.8.0...v2.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* See https://github.com/ivanviragine/comitia/blob/main/README.md#upgrading-from-0x
+
+### Features
+
+* unify human and AI recipes, panels and reports in Comitia v2 ([#53](https://github.com/ivanviragine/comitia/issues/53)) ([e0d5396](https://github.com/ivanviragine/comitia/commit/e0d5396707b0cdb792e7974a9411bdf9f5ded9c0))
+
 ## [0.8.0](https://github.com/ivanviragine/comitia/compare/v0.7.0...v0.8.0) (2026-12-22)
 
 
