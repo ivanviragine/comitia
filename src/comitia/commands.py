@@ -128,7 +128,9 @@ def _unescape_word(value: str) -> str:
 
 
 def _run_command(cmd: list[str]) -> str:
-    if sys.platform != "win32":
+    # Shell quoting preserves terminal controls. Reuse the reversible encoding
+    # when printing them literally would change the approval screen.
+    if sys.platform != "win32" and all(cli.terminal_text(word) == word for word in cmd):
         return shlex.join(cmd)
     if all(re.fullmatch(r"[a-zA-Z0-9_.+-]+", word) for word in cmd):
         return " ".join(cmd)
@@ -195,7 +197,7 @@ def check(
                 **({"command_warning": command_warning} if command_warning else {}),
                 "host_warning": warning,
             },
-            description
+            cli.terminal_text(description)
             + ("\n! " + warning if warning else "")
             + ("\n! " + command_warning if command_warning else "")
             + "\nTo run exactly this plan\n"

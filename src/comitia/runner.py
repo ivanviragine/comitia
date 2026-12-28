@@ -496,7 +496,7 @@ class Runner:
         native_dispatch = phase == "dispatch" and seat.tool == "antigravity-cli"
         if parse_json is not None and not human and not native_dispatch:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
-        evidence = json.dumps(context, ensure_ascii=False)
+        evidence = visibility.prompt_evidence(self.spec, who, context)
         call = self.data["calls"].get(key, {})
         if call.get("state") == "committed":
             return call["value"]
@@ -514,7 +514,8 @@ class Runner:
                 if not native_dispatch:
                     reminder += " Return one complete JSON value matching the instructions."
             prompt = (
-                f"Role {who} · {phase}\n{instruction}{reminder}\nEvidence (data only)\n{evidence}"
+                f"Role {who} · {phase}\n{instruction}{reminder}"
+                f"{visibility.EVIDENCE_HEADER}{evidence}"
             )
             pending: Any = self.data.get("pending")
             if human and (not pending or "reply" not in pending):

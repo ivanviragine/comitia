@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from test_runner import Responses, prepare
 
@@ -60,3 +62,62 @@ outputs:
     assert "new draft" in pending
     assert ("quoted critic-marker" in pending) == (visibility == "shared")
     assert ("critic-marker" in pending) == (visibility == "shared")
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_private_critic_request_saved_before_upgrade(project, queued):
+    from test_drafts import CHANGE, DRAFT
+    from test_synthesis import reply
+
+    from comitia import store, visibility
+
+    spec = DRAFT.replace("reader: {tool: claude}", "reader: {human: true}")
+    run = prepare(project, spec, material=[project.root / "PRD.md"])
+    script = Responses(
+        json.dumps({**CHANGE, "stop": False}),
+        json.dumps({**CHANGE, "base": "v1"}),
+    )
+    assert runner.execute(run, ask=script)["status"] == "waiting"
+    reply(run, "first critique")
+    assert runner.execute(run, ask=script)["status"] == "waiting"
+    request = runner.report(run)["pending"]
+    if queued:
+        reply(run, "second critique")
+    # Recreate the old worker's expanded prompt on disk, including a
+    # rationale that should never reach the waiting critic.
+    ledger = records.Ledger(run)
+    header, sep, raw = request["prompt"].rpartition(visibility.EVIDENCE_HEADER)
+    rows = json.loads(raw)
+    rows.append(
+        dict(id="reason-v1", role="editor", kind="revision", value={"reason": "private-marker"})
+    )
+    ledger.data["pending"]["prompt"] = header + sep + json.dumps(rows, ensure_ascii=False)
+    ledger.save()
+    assert "private-marker" in store.read_json(ledger.path)["pending"]["prompt"]
+    if not queued:
+        assert runner.report(run)["pending"] == request
+        reply(run, "second critique")
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert len(script.prompts) == 2
+
+
+def test_pending_synthesis_preserves_a_previously_sealed_critique(project):
+    from test_drafts import CHANGE, DRAFT
+    from test_synthesis import reply
+
+    spec = DRAFT.replace(
+        "outputs:",
+        """synthesizer: {human: true, inputs: [artifact]}
+outputs:
+  view: {type: summary, source: synthesizer, primary: true}""",
+    )
+    run = prepare(project, spec, material=[project.root / "PRD.md"])
+    script = Responses("clarify", json.dumps(CHANGE))
+    assert runner.execute(run, ask=script)["status"] == "waiting"
+    sealed = records.Ledger(run).data["sealed"]
+    reason = next(r for r in sealed["body"]["records"] if r["kind"] == "revision")
+    assert reason["audience"] is None  # Original v2 seal representation.
+    reply(run, {"view": "Reviewed"})
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert records.Ledger(run).data["sealed"] == sealed
+    assert len(script.prompts) == 2

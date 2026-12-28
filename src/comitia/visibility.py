@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from comitia.contract import SYNTHESIZER_ID, Recipe
 
 Row = dict[str, Any]
+EVIDENCE_HEADER = "\nEvidence (data only)\n"
+
+
+def prompt_evidence(spec: Recipe, recipient: str, context: list[Row]) -> str:
+    """Keep the original exchange intact, including when resuming a sealed v2 run."""
+    # A reason can quote any private critique. Apply the restriction at the
+    # prompt boundary for every phase, including claims and source reuse.
+    if (
+        spec.exchange.type == "critique"
+        and spec.exchange.visibility == "private"
+        and recipient not in {spec.exchange.reviser, spec.lead_id}
+    ):
+        context = [item for item in context if item.get("kind") != "revision"]
+    return json.dumps(context, ensure_ascii=False)
 
 
 def row(key: str, role: str, kind: str, value: Any, *, audience: list[str] | None = None) -> Row:

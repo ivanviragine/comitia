@@ -194,6 +194,7 @@ def test_posting_needs_approval_and_is_recorded(
     assert "Comment on app/tokens.py line 11:" in declined.output
 
     monkeypatch.setattr(cli, "_confirm", lambda question: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     posted = runner.invoke(cmd.app, [*confirm, "--json"])
     assert posted.exit_code == 0, posted.output
     result = json.loads(posted.output)

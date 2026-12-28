@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -476,15 +477,44 @@ def test_terminal_run_shows_bound_plan_before_asking(commands, monkeypatch, poli
     commands.write(".comitia.yml", f"approval: {policy}\n")
     checked = _check()
     monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: as_json)
     args = ["run", "review", "--material", "PRD.md", "--plan", checked["plan_id"]]
     result = runner.invoke(cmd.app, [*args, *(["--json"] if as_json else [])], input="n\n")
     assert result.exit_code == cli.EXIT_NOT_APPROVED, result.output
-    before, prompt, _ = result.stderr.partition("Approve run?")
+    output = result.stderr if as_json else result.stdout
+    before, prompt, _ = output.partition("Approve run?")
     assert prompt and checked["plan_id"] in before
     assert "PRD.md" in before and f"Sessions: at most {checked['max_sessions']}" in before
     if as_json:
         assert "Not approved" in json.loads(result.stdout)["error"]
+    else:
+        assert checked["plan_id"] not in result.stderr
     assert not store.run_ids(commands.root)
+
+
+def test_json_approval_cannot_prompt_into_a_log(commands, monkeypatch):
+    checked = _check()
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: False)
+    monkeypatch.setattr(cli, "_confirm", pytest.fail)
+    args = ["run", "review", "--material", "PRD.md", "--plan", checked["plan_id"], "--json"]
+    refused = runner.invoke(cmd.app, args)
+    assert refused.exit_code == cli.EXIT_NOT_APPROVED
+    assert "visible prompt" in json.loads(refused.stdout)["error"]
+    assert not refused.stderr and not store.run_ids(commands.root)
+
+
+def test_terminal_plan_cannot_clear_or_reorder_the_screen(commands, monkeypatch):
+    goal = "one\x1b[2Jtwo\rthree\u202efour"
+    checked = _check("--goal", goal)
+    assert checked["goal"] == goal
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    assert "\x1b" not in checked["run_command"] and "\u202e" not in checked["run_command"]
+    args = shlex.split(checked["run_command"])[1:]
+    declined = runner.invoke(cmd.app, args, input="n\n", color=True)
+    assert declined.exit_code == cli.EXIT_NOT_APPROVED
+    assert r"one\x1b[2Jtwo\rthree\u202efour" in declined.output
+    assert "\x1b[2J" not in declined.output and "\u202e" not in declined.output
 
 
 def test_a_run_records_its_approval(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -635,6 +665,7 @@ def _reviewed(commands: Project, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A run with findings F1-F3, in the user's terminal; returns each question asked."""
     asked: list[str] = []
     monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda question: asked.append(question) or True)
     assert (
         runner.invoke(

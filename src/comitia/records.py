@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
-from comitia import locking, store
+from comitia import locking, store, visibility
 from comitia.plan import Inputs, Plan, PlanError, _hash, has_contribution
 from comitia.settings import Approval, effective_approval
 
@@ -88,6 +88,29 @@ class Ledger:
         )
         if not isinstance(self.data, dict):
             raise store.StoreError("Invalid run ledger")
+        request = self.data.get("pending")
+        if isinstance(request, dict) and isinstance(request.get("prompt"), str):
+            self._restrict_saved_prompt(request)
+
+    def _restrict_saved_prompt(self, request: dict[str, Any]) -> None:
+        """Older v2 workers rendered private revision reasons into critic prompts.
+
+        Project the stored evidence in memory before display or reply matching.
+        Do not alter the exchange, regenerate unrelated fields or lose a queued reply.
+        """
+        header, boundary, raw = request["prompt"].rpartition(visibility.EVIDENCE_HEADER)
+        if not boundary or '"revision"' not in raw:
+            return
+        try:
+            plan = verify_plan(self.run)
+            assert plan.spec is not None
+            rows = json.loads(raw)
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise ValueError("Invalid evidence rows")
+            visible = visibility.prompt_evidence(plan.spec, request["role"], rows)
+        except (PlanError, KeyError, ValueError, TypeError, RecursionError) as exc:
+            raise store.StoreError("Cannot verify saved request evidence") from exc
+        request["prompt"] = header + boundary + visible
 
     @property
     def pending_request(self) -> dict[str, Any] | None:

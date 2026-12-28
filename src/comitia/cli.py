@@ -50,8 +50,18 @@ def _interactive() -> bool:
     return host.interactive_terminal()
 
 
+def _prompt_stderr() -> bool:
+    """Leave stdout free for JSON when stderr reaches the terminal."""
+    return sys.stderr is not None and sys.stderr.isatty()
+
+
 def _confirm(question: str) -> bool:
-    return typer.confirm(question, default=False, err=True)
+    return typer.confirm(question, default=False, err=_prompt_stderr())
+
+
+def terminal_text(text: str) -> str:
+    """Show control characters in plan fields literally, preserving layout."""
+    return "".join(c if c == "\n" or c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 def _root() -> Path:
@@ -87,8 +97,14 @@ def _approve(
     if reason := host.grok_approval_refusal(command):
         _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
     if _interactive():
+        if as_json and not _prompt_stderr():
+            _fail(
+                "Approval requires a visible prompt. Remove --json or keep stderr on the terminal.",
+                code=EXIT_NOT_APPROVED,
+                as_json=True,
+            )
         if preview is not None:
-            typer.echo(preview(), err=True)
+            typer.echo(terminal_text(preview()), err=_prompt_stderr())
         if not _confirm(question):
             _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
         return "the terminal"
