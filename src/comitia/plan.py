@@ -544,7 +544,7 @@ def _seat(
             )
             detail = f": {item.mechanism}" if item.mechanism else ""
             refusals.append(f"{seat_id}: {seat.tool.value} {what}{detail}.")
-    except (api.AskError, api.WorkspaceError, ValueError) as exc:
+    except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
         refusals.append(f"{seat_id}: {seat.tool.value} cannot run this: {exc}")
 
     reads_blocked = restrictions.get(RestrictionChannel.READS_OUTSIDE_WORKSPACE.value) == "enforced"

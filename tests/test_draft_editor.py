@@ -288,3 +288,51 @@ def test_interleaved_writes_during_rollback(project, monkeypatch, updates):
     assert original.read_bytes() == updates[-1]
     backups = list(original.parent.glob(".notes.yml.*.saved"))
     assert [file.read_bytes() for file in backups] == updates[:-1]
+
+
+@pytest.mark.parametrize("racing", [True, False])
+def test_save_without_hard_links_never_overwrites_an_external_save(project, monkeypatch, racing):
+    import errno
+    import sys
+
+    from comitia.web import drafts
+
+    if sys.platform not in {"linux", "darwin"}:
+        pytest.skip("Requires POSIX exclusive rename")
+    target = project.root / "recipes" / "fresh.yml"
+    page = web.Service(project.root, can_approve=False)
+
+    def unsupported(*args, **kwargs):
+        if racing:
+            target.write_text("# external\n" + DIRECT)
+        raise OSError(errno.ENOTSUP, "links unavailable")
+
+    monkeypatch.setattr(drafts.os, "link", unsupported)
+    if racing:
+        with pytest.raises(web.ApiError) as error:
+            page.save_recipe("fresh", {"text": DIRECT})
+        assert error.value.status == 409
+        assert target.read_text() == "# external\n" + DIRECT
+    else:
+        page.save_recipe("fresh", {"text": DIRECT})
+        assert target.read_text() == DIRECT
+    assert not list(target.parent.glob(".*.saved"))
+
+
+def test_save_reports_missing_filesystem_features(project, monkeypatch):
+    import errno
+    import sys
+
+    from comitia.web import drafts
+
+    if sys.platform == "win32":
+        pytest.skip("Windows uses rename directly")
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "unsupported")
+
+    monkeypatch.setattr(drafts.os, "link", unsupported)
+    monkeypatch.setattr(drafts._Directory, "_rename", unsupported)
+    with pytest.raises(web.ApiError, match="hard links or exclusive rename support"):
+        web.Service(project.root, can_approve=False).save_recipe("fresh", {"text": DIRECT})
+    assert not (project.root / "recipes/fresh.yml").exists()

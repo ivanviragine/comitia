@@ -65,3 +65,19 @@ def test_no_closing_claims_from_rebuttal(project):
     assert runner.execute(run, ask=script)["status"] == "partial"
     assert "claims-left" in runner.report(run)["failures"]
     assert not script.answers
+
+
+def test_stance_only_belongs_to_a_speaker():
+    from comitia import contract
+
+    for mode in ("independent", "delphi"):
+        with pytest.raises(ValueError, match="stance is only for discussion and debate speakers"):
+            contract.parse(DEBATE.replace("type: debate", f"type: {mode}"))
+    led = DEBATE.replace("type: debate", "type: discussion").replace(
+        "outputs:", "lead: {participant: left, authority: decide}\noutputs:"
+    )
+    with pytest.raises(ValueError, match="left: stance"):
+        contract.parse(led)
+    with pytest.raises(ValueError, match="stance must contain"):
+        contract.parse(DEBATE.replace("stance: adopt", 'stance: " "'))
+    assert contract.parse(DEBATE.replace("type: debate", "type: discussion"))

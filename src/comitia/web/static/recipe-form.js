@@ -37,7 +37,9 @@ export function recipeForm(spec, repaint, project) {
     return group;
   }
 
-  function settingsFor(role, participant) {
+  function settingsFor(role, participant, id) {
+    const speaker = participant && ["discussion","debate"].includes(spec.exchange.type)
+      && spec.lead?.participant !== id;
     const info = project.tools.find(t => t.id === role.tool);
     const tools = [...new Set(["human", ...project.tools.map(t=>t.id), role.tool].filter(Boolean))];
     const occupant = choose("Occupant", tools, role.human ? "human" : role.tool, value => {
@@ -111,7 +113,7 @@ export function recipeForm(spec, repaint, project) {
         agent && (info?.takes_model !== false || role.model) ? model : null,
         agent ? modelText : null,
         agent && (efforts.length || role.effort) ? effort : null,
-        participant ? field("Stance", h("input", {value:role.stance||"",
+        speaker || role.stance != null ? field("Stance", h("input", {value:role.stance||"",
           oninput:e=>set(role,"stance",e.target.value)})) : null,
         participant && agent ? [field("Persona folder", persona), folders] : null),
       field("Instructions", instructions),
@@ -147,7 +149,7 @@ export function recipeForm(spec, repaint, project) {
         h("button",{onclick:rename},"Rename"),
         h("button",{disabled:!pos,onclick:()=>move(-1)},"Move up"),
         h("button",{disabled:pos===ids.length-1,onclick:()=>move(1)},"Move down"))),
-      settingsFor(role,true),
+      settingsFor(role,true,id),
       h("button",{onclick:()=>{
         const reviser = spec.exchange.reviser===id;
         if(spec.lead?.participant===id || (reviser && spec.exchange.type==="critique"))

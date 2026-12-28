@@ -299,17 +299,21 @@ def resume(
             load_settings(run.root).approval, records.saved_approval(run, p)
         )
         private = pending is not None or state == "waiting" or p.format == "delphi"
-        versions, changes = resume_versions(
-            run, preflight or api.preflight, hide_roles=hide_roles, uncertain=uncertain
-        )
+        hidden = private or hide_roles
+        try:
+            versions, changes = resume_versions(
+                run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
+            )
+        except plan.PlanError:
+            if hidden:
+                raise plan.PlanError("Preflight refused for private run.") from None
+            raise
         if show_changes is not None:
             show_changes(changes)
         elif changes:
             raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
         if show_work is not None:
-            show_work(
-                _resume_work(run, p, ledger, hidden=private or hide_roles, uncertain=uncertain)
-            )
+            show_work(_resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain))
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")

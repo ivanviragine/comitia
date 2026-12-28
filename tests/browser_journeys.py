@@ -736,6 +736,12 @@ def test_editor_shadows_builtin_at_current_address(browser_page, project):
     expect(warning).to_have_count(0)
     expect(page.get_by_label("Stance").last).to_be_focused()
     exchange.select_option("delphi")
+    # Preserve existing text across a switch and let the author clear it.
+    notice = page.get_by_text("Clear the stance for", exact=False)
+    expect(notice).to_have_count(2)
+    page.get_by_label("Stance").first.fill("")
+    page.get_by_label("Stance").last.fill("")
+    expect(notice).to_have_count(0)
     minimum = page.get_by_label("Minimum responses")
     minimum.fill("3")
     # A draft can request more responses while seats are being added.
@@ -746,6 +752,7 @@ def test_editor_shadows_builtin_at_current_address(browser_page, project):
     expect(warning).to_have_count(0)
     expect(minimum).to_be_focused()
     exchange.select_option("critique")
+    expect(page.get_by_label("Stance")).to_have_count(0)
     page.get_by_role("combobox", name="Reviser", exact=True).select_option("operations")
     exchange.select_option("discussion")
     lead = page.get_by_role("combobox", name="Lead", exact=True)

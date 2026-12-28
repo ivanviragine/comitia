@@ -123,8 +123,9 @@ def test_hosted_resume_binds_approval_to_version_changes(project, monkeypatch, p
     assert "1.0.0 to 1.0.2" in message
     confirmation = shlex.split(message.split("\n")[-1])
     assert len(confirmation) == 2 and confirmation[0] == "--confirm-versions"
-    assert "reader (claude) changed from 1.0.0 to 1.0.2" in confirmation[1]
-    hidden = confirmation[1].split(" [")[0]
+    assert "reader (claude) changed from 1.0.0 to 1.0.2" in message
+    assert all(item in confirmation[1] for item in ("reader", "claude", "1.0.0", "1.0.2"))
+    hidden = confirmation[1].split("reader")[0]
     assert invoke(first, "--confirm-versions", hidden).exit_code == 3
     altered = confirmation[1].replace("1.0.2", "1.0.4")
     assert invoke(first, "--confirm-versions", altered).exit_code == 3

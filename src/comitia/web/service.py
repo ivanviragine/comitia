@@ -433,7 +433,11 @@ class Service:
         return {"run": folder.id}
 
     def _can_approve(self, approval: Approval) -> bool:
-        if approval == "host" and not self.from_terminal and host.grok_approval_refusal("ui"):
+        if (
+            approval == "host"
+            and not self.from_terminal
+            and (host.agent_name() is None or host.grok_approval_refusal("ui"))
+        ):
             return False
         return self.can_approve and (approval != "strict" or self.from_terminal)
 

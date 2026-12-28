@@ -342,6 +342,7 @@ class _Server:
 def _ui_started_by_an_agent(monkeypatch: pytest.MonkeyPatch) -> list[web.Service]:
     """`comitia ui` with no terminal of the user's; returns the service it would serve."""
     served: list[web.Service] = []
+    monkeypatch.setenv("AI_AGENT", "test")
     monkeypatch.setattr(cli, "_interactive", lambda: False)
     monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
     result = CliRunner().invoke(commands.app, ["ui", "--no-open"])
@@ -536,3 +537,17 @@ def test_only_bundled_assets_are_served(server, tmp_path, monkeypatch):
     link.symlink_to(http.STATIC_ROOT / "app.js")
     monkeypatch.setitem(http._STATIC_ASSETS, "app.js", (link, "text/javascript"))
     assert call(server, "/assets/app.js")[0] == 404
+
+
+def test_unreadable_parent_cannot_approve_through_browser(project, monkeypatch):
+    from comitia import host
+
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    served = []
+    monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
+    result = CliRunner().invoke(commands.app, ["ui", "--no-open"])
+    assert result.exit_code == 0, result.output
+    assert not served[0].can_approve
+    assert not served[0].check(REQUEST)["can_approve"]
+    # A recipe can require host approval even on an otherwise unattended page.
+    assert not make(project, can_approve=True, from_terminal=False)._can_approve("host")

@@ -158,3 +158,13 @@ def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
     result = runner.execute(run, ask=script)
     assert result["status"] == "failed" and not script.prompts
     assert not records.Ledger(run).data["calls"]
+
+
+def test_preflight_io_error_is_a_seat_refusal(project):
+    def broken(request):
+        raise OSError("temporary volume full")
+
+    p, _ = plan.bind(
+        project.root, "sample", contract.parse(DIRECT), [], goal="Review", preflight=broken
+    )
+    assert any("reader: claude" in item and "temporary volume full" in item for item in p.refusals)

@@ -235,6 +235,21 @@ def _work_lines(data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
+    if sys.platform != "win32":
+        return f"run {run} {token} {json.dumps(changes)}"
+
+    # cmd.exe has no POSIX single quotes. Keep the actual versions visible
+    # to host prompts without whitespace, shell syntax or variable expansion.
+    def encode(change: str) -> str:
+        return "".join(
+            chr(b) if (chr(b).isalnum() and b < 128) or b in b".-" else f"_{b:02x}"
+            for b in change.replace(" ", "-").encode()
+        )
+
+    return "-".join([f"run-{run}", token, *map(encode, changes)])
+
+
 @app.command()
 def resume(
     reference: str,
@@ -299,10 +314,11 @@ def resume(
             token = records.digest([str(folder.path), plan_id, changes])[:12]
             # The prompt the host shows is the command itself. Include the readable
             # changes there and require the complete argument to match exactly.
-            expected = f"run {folder.id} {token} {json.dumps(changes)}"
+            expected = _version_confirmation(folder.id, token, changes)
             if (via is not None or confirm_versions is not None) and confirm_versions != expected:
                 cli._fail(
-                    "Review the tool version changes. To approve, repeat the resume command "
+                    "Review the tool version changes.\n" + "\n".join(changes) + "\n"
+                    "To approve, repeat the resume command "
                     f"with this exact argument\n--confirm-versions {shlex.quote(expected)}",
                     code=cli.EXIT_NOT_APPROVED,
                     as_json=as_json,

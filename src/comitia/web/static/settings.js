@@ -37,6 +37,10 @@ export function exchangeControls(spec,paint) {
     if (["consultation","panel"].includes(x.type) && !spec.lead) warnings.push("Select a lead below.");
     if (x.type==="consultation" && seats.length!==1) warnings.push("Keep one expert besides the lead.");
     if (x.type==="panel" && seats.length<2) warnings.push("Choose at least two members besides the lead.");
+    for (const [id,role] of Object.entries(spec.participants)) {
+      if (role.stance!=null && (!["discussion","debate"].includes(x.type) || !seats.includes(id)))
+        warnings.push("Clear the stance for "+id+". Only discussion and debate speakers use it.");
+    }
     if (x.type==="debate" && (seats.length<2 || seats.some(id=>!spec.participants[id].stance)))
       warnings.push("Give at least two speakers a stance. The lead closes separately.");
     if (["independent","delphi"].includes(x.type) && spec.lead) warnings.push("Remove the lead for this exchange.");

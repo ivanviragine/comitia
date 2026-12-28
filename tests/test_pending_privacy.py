@@ -435,3 +435,37 @@ def test_cli_output_holds_the_publication_lock(project, monkeypatch):
     monkeypatch.setattr(commands.typer, "echo", checked)
     result = CliRunner().invoke(commands.app, ["report", str(run.id)])
     assert result.exit_code == 0 and seen
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch, hosted):
+    from test_scenarios import _installed_version
+    from typer.testing import CliRunner
+
+    from comitia import cli, commands, host
+
+    text = DIRECT.replace("reader:", "hidden_role:").replace(
+        "exchange:", "  other: {human: true}\nexchange:"
+    )
+    run = prepare(project, text)
+    assert runner.execute(run, ask=Responses("private"))["status"] == "waiting"
+    pending = runner.report(run)["pending"]
+    _installed_version(monkeypatch, "1.0.2")
+    monkeypatch.setattr(cli, "_interactive", lambda: not hosted)
+    monkeypatch.setattr(cli, "_confirm", lambda question: False)
+    monkeypatch.setattr(host, "under_agent", lambda env=None: hosted)
+    if hosted:
+        monkeypatch.setenv("AI_AGENT", "test")
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    combined = result.stdout + result.stderr
+    assert "1.0.2" in combined and "hidden_role" not in combined
+    assert ("--confirm-versions" in combined) == hosted
+    assert runner.report(run)["pending"] == pending
+
+    def unavailable(request):
+        raise OSError("hidden_role unavailable")
+
+    with pytest.raises(service.plan.PlanError, match="Preflight refused for private run") as exc:
+        service.resume(run, lambda _: pytest.fail("no approval"), preflight=unavailable)
+    assert "hidden_role" not in str(exc.value)

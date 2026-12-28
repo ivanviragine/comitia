@@ -83,7 +83,16 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
                 _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
             return "the terminal"
         if host.under_agent():
-            return f"the host's own permission flow ({host.agent_name()})"
+            # An unreadable parent also makes under_agent() return True.
+            agent = host.agent_name()
+            if agent is None:
+                _fail(
+                    "Cannot verify host approval because the parent process is unavailable. "
+                    "Use a terminal with readable process information or a recognized host.",
+                    code=EXIT_NOT_APPROVED,
+                    as_json=as_json,
+                )
+            return f"the host's own permission flow ({agent})"
         _fail(
             f"Nobody here can approve `comitia {command}`: no terminal and no coding agent. "
             "Set `approval: none` in .comitia.yml to run unattended.",
@@ -549,7 +558,11 @@ def ui(
     can_approve = (
         interactive
         or policy == "none"
-        or (policy == "host" and not host.grok_approval_refusal("ui"))
+        or (
+            policy == "host"
+            and host.agent_name() is not None
+            and not host.grok_approval_refusal("ui")
+        )
     )
     service = web.Service(root, can_approve=can_approve, from_terminal=interactive)
     try:
