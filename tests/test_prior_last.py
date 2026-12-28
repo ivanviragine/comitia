@@ -364,3 +364,14 @@ def test_recheck_refuses_a_seal_copied_from_a_different_run(project):
     ledger.save()
     with pytest.raises(plan.PlanError, match="Prior exchange"):
         prepare(project, REVIEW, material=material, prior=second.id)
+
+
+def test_recheck_rejects_erased_claims_before_sizing_quota(project):
+    material = [project.root / "PRD.md"]
+    first = prepare(project, REVIEW, material=material)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    outcome = json.loads(first.findings.read_text())
+    outcome["findings"] = []
+    first.findings.write_text(json.dumps(outcome))
+    with pytest.raises(plan.PlanError, match="sealed participant claims"):
+        prepare(project, REVIEW, material=material, prior=first.id)

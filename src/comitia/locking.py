@@ -17,14 +17,22 @@ class BusyError(store.StoreError):
     """A different process holds a non-blocking lock."""
 
 
+HANDOFF_TIMEOUT_SECONDS = 10.0
+
+
 class WaitCancelledError(Exception):
     """The worker stopped before it could publish under the handoff lock."""
 
 
 @contextmanager
 def exclusive(
-    path: Path, *, wait: bool = True, cancel: threading.Event | None = None
+    path: Path,
+    *,
+    wait: bool = True,
+    cancel: threading.Event | None = None,
+    timeout: float | None = None,
 ) -> Iterator[None]:
+    deadline = time.monotonic() + timeout if timeout is not None else None
     with path.open("a+b") as lock:
         while True:
             try:
@@ -39,7 +47,7 @@ def exclusive(
                     import fcntl
 
                     flags = fcntl.LOCK_EX
-                    if not wait or cancel is not None:
+                    if not wait or cancel is not None or deadline is not None:
                         flags |= fcntl.LOCK_NB
                     fcntl.flock(lock, flags)
                 break
@@ -48,6 +56,11 @@ def exclusive(
                     raise
                 if not wait:
                     raise BusyError("Execution already owned") from exc
+                if deadline is not None and time.monotonic() >= deadline:
+                    message = "A report reader is blocking the handoff. Close it and resume."
+                    if cancel is not None:
+                        raise WaitCancelledError(message) from exc
+                    raise BusyError(message) from exc
                 if cancel is None:
                     time.sleep(0.05)
                 elif cancel.wait(0.05):

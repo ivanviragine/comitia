@@ -185,6 +185,8 @@ def load_prior_evidence(
     outcome = (
         fd.Outcome.model_validate(captured["outcome"]) if captured is not None else fd.load(folder)
     )
+    if not outcome.matches_exchange(prior, sealed["records"]):
+        raise plan.PlanError("Prior findings do not match the sealed participant claims")
     material = next(
         ({"draft": r["value"]} for r in reversed(sealed["records"]) if r["kind"] == "artifact"),
         inputs.material,

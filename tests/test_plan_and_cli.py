@@ -1139,3 +1139,36 @@ def test_text_report_escapes_controls_only_on_the_terminal(project, monkeypatch,
     assert "first\nsecond\\x1b[2Jend" in shown and "\x1b" not in shown
     cmd._show_report(run, True)
     assert json.loads(capsys.readouterr().out)["outputs"]["choice"]["value"] == answer
+
+
+def test_rebuild_restores_finished_exports_without_rerunning(project):
+    from test_binding import DIRECT
+    from test_runner import prepare
+
+    run = prepare(project, DIRECT)
+    ask = Responses("finished answer")
+    assert execute.execute(run, ask=ask)["status"] == "done"
+    ledger = run.path / "records.json"
+    before = ledger.read_bytes()
+    run.report_html.unlink()
+    run.report_md.write_text("old checkpoint")
+    run.report_json.write_text("{")
+    result = runner.invoke(cmd.app, ["report", str(run.id), "--rebuild", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["status"] == "done"
+    for path in (run.report_json, run.report_md, run.report_html):
+        assert "finished answer" in path.read_text()
+    assert before == ledger.read_bytes() and len(ask.prompts) == 1
+
+
+def test_rebuild_refuses_waiting_human_turn(project):
+    from test_binding import DIRECT
+    from test_runner import prepare
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"), goal="PRIVATE")
+    assert execute.execute(run, ask=Responses())["status"] == "waiting"
+    before = run.report_html.read_bytes()
+    result = runner.invoke(cmd.app, ["report", str(run.id), "--rebuild", "--json"])
+    assert result.exit_code != 0 and "PRIVATE" not in result.output
+    assert "finished" in json.loads(result.output)["error"]
+    assert run.report_html.read_bytes() == before

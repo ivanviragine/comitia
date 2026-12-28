@@ -514,11 +514,20 @@ def report(
     as_json: bool = cli.JSON,
     usage_summary: bool = False,
     usage_members: bool = False,
+    rebuild: bool = typer.Option(
+        False, "--rebuild", help="Restore a finished run's report files from its saved records."
+    ),
 ) -> None:
     if (usage_summary or usage_members) and not as_json:
         raise typer.BadParameter("Usage projections require --json.")
+    folder = store.find_run(cli._root(), reference)
+    if rebuild:
+        with records.lease(folder):
+            if not control.finished(folder):
+                cli._fail("Only finished runs can rebuild reports.", as_json=as_json)
+            runner.write(folder)
     _show_report(
-        store.find_run(cli._root(), reference),
+        folder,
         as_json,
         summary=usage_summary,
         members=usage_members,

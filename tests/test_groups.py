@@ -308,13 +308,33 @@ def test_old_committed_writer_reply_preserved_but_not_published_without_evidence
     assert "retained in the ledger" in output["diagnostic"]
 
 
-def test_regroup_rejects_replaced_participant_claim(project):
+@pytest.mark.parametrize("damage", ["replace", "duplicate"])
+def test_regroup_rejects_replaced_participant_claim(project, damage):
     import json
 
     first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
     assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
     data = json.loads(first.findings.read_text())
-    data["findings"][0]["title"] = "replacement"
+    if damage == "duplicate":
+        data["findings"].append(data["findings"][0])
+    else:
+        data["findings"][0]["title"] = "replacement"
     first.findings.write_text(json.dumps(data))
     with pytest.raises(plan.PlanError, match="sealed participant claims"):
         prepare(project, GROUP, goal=None, source=first.id)
+
+
+def test_regroup_preserves_sealed_attribution_and_author_notes(project):
+    import json
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    data = json.loads(first.findings.read_text())
+    data["findings"][0]["families"] = ["replacement"]
+    first.findings.write_text(json.dumps(data))
+    fd.note(first, "F1", "triage complete")
+    child = prepare(project, GROUP, goal=None, source=first.id)
+    assert runner.execute(child, ask=Responses())["status"] == "waiting"
+    prompt = runner.report(child)["pending"]["prompt"]
+    assert "replacement" not in prompt and "triage complete" in prompt
+    assert fd.load(child).get("F1").families == ["anthropic"]

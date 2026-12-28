@@ -1059,11 +1059,7 @@ def bind(
             if regroup is None:
                 raise PlanError("Missing approved findings")
             grouped = fd.Outcome.model_validate(regroup["outcome"])
-            sealed_claims = {r["id"]: r["value"] for r in source_rows if r["kind"] == "claims"}
-            if set(sealed_claims) != {f.id for f in grouped.findings} or any(
-                not finding.matches_claim(sealed_claims.get(finding.id))
-                for finding in grouped.findings
-            ):
+            if not grouped.matches_exchange(folder.id, source_rows):
                 raise PlanError("Findings do not match the sealed participant claims")
         elif visible and "claims" in visible:
             # Bind only dismissal status for visible claims. New author text is
@@ -1297,12 +1293,12 @@ def bind(
             if inputs.prior_evidence and not inputs.prior_evidence["outcome"]["findings"]:
                 slots = {key: who for key, who in slots.items() if not key.startswith("judge-")}
             if source_rows is None and spec.synthesizer:
-                unavailable = set()
-                if not items:
-                    unavailable.add("material")
-                if not goal and not values:
-                    unavailable.add("goal")
-                if set(spec.synthesizer.inputs) <= unavailable:
+                possible = visibility.expected_evidence(spec)
+                if items:
+                    possible.add("material")
+                if goal or values:
+                    possible.add("goal")
+                if possible.isdisjoint(spec.synthesizer.inputs):
                     slots.pop("synthesis", None)
             demand: dict[str, dict[str, int]] = {}
             for key, who in slots.items():

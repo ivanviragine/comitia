@@ -291,8 +291,9 @@ def _write(run: store.RunFolder) -> Row:
         saved = dict(data, pending=None, reason=notice)
     store.write_json(run.report_json, saved)
     text = render(saved)
-    run.report_md.write_text(text, encoding="utf-8")
-    run.report_html.write_text(
+    store.write_text(run.report_md, text)
+    store.write_text(
+        run.report_html,
         '<!doctype html><meta charset="utf-8"><title>Comitia</title>'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         "<style>body{max-width:78ch;margin:3em auto;padding:0 1em;font:16px/1.5 system-ui}"
@@ -300,7 +301,6 @@ def _write(run: store.RunFolder) -> Row:
         "details{padding:.75em 0;border-top:1px solid #aaa}summary{cursor:pointer}"
         "details pre{font:14px/1.5 monospace}</style>"
         "<pre>" + html.escape(text) + "</pre>" + source_html(run, saved),
-        encoding="utf-8",
     )
     return data
 
@@ -454,6 +454,8 @@ class Runner:
             raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
         capacity.verify_launch(seat, workspace.path)
+        if self.cancel.is_set():
+            raise capacity.LaunchRefusedError("Stopped")
         if "usage_details" in AskRequest.model_fields:
             request = request.model_copy(update={"usage_details": True})
         started = datetime.now(UTC)
@@ -1086,7 +1088,7 @@ class Runner:
         )
 
 
-def _stop_at_handoff(run: store.RunFolder) -> Row:
+def _stop_at_handoff(run: store.RunFolder, reason: str = "Stopped") -> Row:
     # A reader still holds the lock. Preserve the last durable projection,
     # including any queued reply, without retrying the blocked publication.
     state = run.update_state(
@@ -1094,7 +1096,7 @@ def _stop_at_handoff(run: store.RunFolder) -> Row:
         pid=None,
         stop_token=None,
         ended=store.now(),
-        reason="Stopped",
+        reason=reason,
         reusable=False,
     )
     write(run)
@@ -1116,7 +1118,12 @@ def execute(
         try:
             if before_start is not None:
                 run.update_state(pid=os.getpid(), stop_token=token)
-                before_start(run)
+                try:
+                    before_start(run)
+                except Exception:
+                    if cancel.is_set() or (run.path / f".stop-{token}").exists():
+                        return _stop_at_handoff(run)
+                    raise
             runner = Runner(run, ask, cancel)
             run.update_state(status="running", pid=os.getpid(), stop_token=token)
         except BaseException:
@@ -1139,8 +1146,8 @@ def execute(
                 if runner.plan.format == "delphi":
                     runner.failures = ["missing estimates or outputs"]
                 reason = "Missing: " + ", ".join(runner.failures)
-        except locking.WaitCancelledError:
-            return _stop_at_handoff(run)
+        except locking.WaitCancelledError as exc:
+            return _stop_at_handoff(run, str(exc) or "Stopped")
         except PauseError as exc:
             status, reason = ("waiting" if runner.ledger.pending_request else "stopped"), str(exc)
         except Exception as exc:
@@ -1157,8 +1164,8 @@ def execute(
         )
         try:
             runner.ledger.save()
-        except locking.WaitCancelledError:
-            return _stop_at_handoff(run)
+        except locking.WaitCancelledError as exc:
+            return _stop_at_handoff(run, str(exc) or "Stopped")
         result = run.update_state(
             status=status,
             pid=None,

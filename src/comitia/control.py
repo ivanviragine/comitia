@@ -299,7 +299,7 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
             "started": state.get("started"),
             "ended": state.get("ended"),
             "counts": None,
-            "can_recheck": complete and plan.get("origin") is None,
+            "can_recheck": complete and bool(material) and plan.get("origin") is None,
         }
         if plan and folder.findings.is_file():
             try:

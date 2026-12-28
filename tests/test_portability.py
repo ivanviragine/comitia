@@ -760,3 +760,20 @@ def test_explicit_uppercase_recipe_extension_keeps_catalog_identity(project):
     assert recipe.catalog_identity(project.root, str(path)) == ("Sample", "Sample.YML")
     if sys.platform == "win32":
         assert Path(recipe.catalog_identity(project.root, "Sample")[1]) == Path("Sample.YML")
+
+
+def test_blocked_reader_times_out_without_losing_a_completed_turn(project, monkeypatch):
+    from test_runner import Responses, prepare
+    from test_synthesis import BUNDLE
+
+    from comitia import locking, records, runner, service
+
+    run = prepare(project, BUNDLE)
+    monkeypatch.setattr(locking, "HANDOFF_TIMEOUT_SECONDS", 0.1)
+    with locking.publication(run.path / ".handoff"):
+        state = runner.execute(run, ask=Responses("paid answer"))
+        assert state["status"] == "stopped" and "reader" in state["reason"]
+        assert records.Ledger(run).data["pending"] is None
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    assert "paid answer" in runner.report(run)["pending"]["prompt"]

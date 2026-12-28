@@ -190,7 +190,9 @@ class Ledger:
         # final audience check and write. Never hold this over a provider call.
         gate = self.run.path / ".handoff"
         if self.data["pending"] is not None or not gate.exists():
-            with locking.exclusive(gate, cancel=self.cancel):
+            with locking.exclusive(
+                gate, cancel=self.cancel, timeout=locking.HANDOFF_TIMEOUT_SECONDS
+            ):
                 store.write_json(self.path, self.data)
         else:
             store.write_json(self.path, self.data)

@@ -282,12 +282,22 @@ def restore(work: Runner) -> None:
         for r in work.rows
         if r["kind"] == "claims" and SYNTHESIZER_ID in (r["audience"] or [])
     }
-    if set(visible) != {f.id for f in outcome.findings}:
+    if len(visible) != len(outcome.findings) or set(visible) != {f.id for f in outcome.findings}:
         raise ValueError("Incomplete claims projection")
-    for f in outcome.findings:
+    for index, f in enumerate(outcome.findings):
         if not f.matches_claim(visible[f.id]["value"]):
             raise ValueError("Findings do not match the sealed participant claims")
-        visible[f.id]["value"] = f.model_dump(mode="json")
+        # Participant attribution and evidence come from the sealed exchange.
+        # Only author notes and dismissals can be added by the approved overlay.
+        original = fd.Finding.model_validate(visible[f.id]["value"])
+        original.notes = f.notes
+        if f.status == "dismissed" and f.dismissal:
+            original.status, original.dismissal = f.status, f.dismissal
+            original.history.extend(
+                entry for entry in f.history[len(original.history) :] if entry.status == "dismissed"
+            )
+        outcome.findings[index] = original
+        visible[f.id]["value"] = original.model_dump(mode="json")
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     publish(work)
     work.ledger.save()
