@@ -453,6 +453,9 @@ class Runner:
                     "denials": list(result.denials),
                 }
             )
+            # Preserve native session metadata even if parsing is interrupted.
+            # The validated result is committed before the deferred callbacks.
+            self.ledger.save()
         if self.plan.format != "delphi":
             after.callback(
                 usage.record,

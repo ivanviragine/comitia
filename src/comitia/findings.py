@@ -172,7 +172,7 @@ def _readings(text: str) -> tuple[str, ...]:
 
 
 def check_evidence(
-    kind: str, text: str, *, current: str, prior: str | None
+    kind: str, text: str, *, current: str | tuple[str, ...], prior: str | tuple[str, ...] | None
 ) -> tuple[bool, str | None]:
     """Whether ``text`` is real evidence of a change; ``(ok, why not)``.
 
@@ -186,9 +186,17 @@ def check_evidence(
     wanted = normalise(text.strip(_QUOTE_MARKS))
     if len(wanted) < MIN_EVIDENCE_CHARS:
         return False, f"the evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-    if normalise(current) == normalise(prior):
+
+    # A phrase must appear in a single file or draft. Joining captures can
+    # manufacture a quote across the boundary between unrelated versions.
+    def readings(sources: str | tuple[str, ...]) -> tuple[str, ...]:
+        if isinstance(sources, str):
+            return _readings(sources)
+        return tuple(item for source in sources for item in _readings(source))
+
+    now, before = readings(current), readings(prior)
+    if now == before:
         return False, "the material did not change"
-    now, before = _readings(current), _readings(prior)
     if kind == "quote":
         if not any(wanted in reading for reading in now):
             return False, "the quote is not in the revised material"

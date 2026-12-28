@@ -489,3 +489,24 @@ def test_matched_claim_uses_current_evidence_for_reporting_and_delivery(project)
     )
     assert runner.execute(third, ask=Responses("[]", vote))["status"] == "done"
     assert fd.load(third).get("F1").status == "resolved"
+
+
+def test_prior_last_matches_a_pre_upgrade_explicit_uppercase_path(project):
+    from conftest import fake_preflight
+
+    from comitia import service
+
+    ref = "recipes/Sample.YML"
+    project.write(ref, REVIEW)
+    path = project.root / "PRD.md"
+    earlier = prepare(project, REVIEW, material=[path], catalog=(ref, None))
+    assert runner.execute(earlier, ask=Responses(CLAIM))["status"] == "done"
+    current, _ = service.check(
+        project.root,
+        ref,
+        service.load(project.root, ref),
+        [path],
+        prior="last",
+        preflight=fake_preflight,
+    )
+    assert current.prior == earlier.id

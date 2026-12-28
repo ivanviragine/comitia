@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 from comitia import contract, diffs, plan, records, store, visibility
 from comitia import findings as fd
+from comitia.recipe import RECIPES_DIR
 
 if TYPE_CHECKING:
     from comitia.runner import Runner
@@ -85,6 +86,14 @@ def resolve_prior(
                 continue
             # Never infer a saved source from today's project files.
             previous = data["recipe"], data.get("recipe_file")
+            # Older explicit .YML paths were stored verbatim. Match only the
+            # recorded project path, without resolving on-disk aliases.
+            if (
+                recipe_file
+                and previous[1] is None
+                and root / previous[0] == root / RECIPES_DIR / recipe_file
+            ):
+                previous = name, recipe_file
             # The browser keeps on-disk spelling. The CLI can resolve the
             # same Windows file via a differently cased name or extension.
             if previous != (name, recipe_file) and not (
@@ -251,7 +260,7 @@ def recheck(
     outcome.run = work.run.id
     current = next(
         (r["value"] for r in reversed(work.rows) if r["kind"] == "artifact"),
-        "\n".join(work.inputs.material.values()),
+        tuple(work.inputs.material.values()),
     )
     votes: dict[str, list[fd.Evidence]] = {}
     disputed: set[str] = set()
@@ -390,7 +399,7 @@ def recheck(
                 vote.kind,
                 vote.text,
                 current=current,
-                prior="\n".join(before["origins"][fid].values()),
+                prior=tuple(before["origins"][fid].values()),
             )
             if vote.verdict == "fixed" and valid:
                 votes.setdefault(fid, []).append(

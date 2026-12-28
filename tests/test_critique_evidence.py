@@ -137,3 +137,13 @@ outputs:
     service.resume(run, lambda _: "user")
     assert runner.execute(run, ask=Responses())["status"] == "partial"
     assert records.Ledger(run).data["pending"] is None
+
+
+def test_deletion_or_quote_must_come_from_a_single_capture():
+    drafts = ("First draft. Release before", "September when ready.")
+    forged = "Release before September"
+    assert not findings.check_evidence("deletion", forged, current="Updated.", prior=drafts)[0]
+    assert not findings.check_evidence("quote", forged, current=drafts, prior="Earlier.")[0]
+    assert findings.check_evidence(
+        "deletion", "September when ready", current="Updated.", prior=drafts
+    )[0]
