@@ -14,6 +14,13 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.1.0](https://github.com/ivanviragine/comitia/compare/v2.0.0...v2.1.0) (2026-12-28)
+
+
+### Features
+
+* support quota-aware Claude models for isolated synthesizers and Delphi respondents ([#55](https://github.com/ivanviragine/comitia/issues/55)) ([4fbf9b2](https://github.com/ivanviragine/comitia/commit/4fbf9b2ffe0c9f4ea337f5b8fb9170e79302ddd2))
+
 ## [2.0.0](https://github.com/ivanviragine/comitia/compare/v0.8.0...v2.0.0) (2026-12-28)
 
 
