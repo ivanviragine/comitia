@@ -589,3 +589,24 @@ def test_background_worker_does_not_print_the_pending_prompt(project, monkeypatc
     assert result.exit_code == 0, result.output
     assert "PRIVATE_TASK" in runner.report(run)["pending"]["prompt"]
     assert result.output == ""
+
+
+def test_cli_history_rechecks_owner_before_publication(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from comitia import commands, control
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"), goal="OWNER_ONLY")
+    read = control.list_runs
+
+    def handoff(root):
+        rows = read(root)
+        assert rows[0]["goal"] == "OWNER_ONLY"
+        assert runner.execute(run)["status"] == "waiting"
+        return rows
+
+    monkeypatch.setattr(control, "list_runs", handoff)
+    result = CliRunner().invoke(commands.app, ["runs", "--json"])
+    assert result.exit_code == 1
+    assert "OWNER_ONLY" not in result.output
+    assert "changed" in json.loads(result.output)["error"]

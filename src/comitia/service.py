@@ -156,7 +156,7 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != run.read_state().get("approval"):
         raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
-    ledger = records.Ledger(run)
+    ledger = records.Ledger(run, require_existing=True)
     versions = _checked_versions(
         p,
         inputs,
@@ -188,7 +188,7 @@ def resume_versions(
 ) -> tuple[dict[str, str | None], list[str]]:
     p, inputs = records.verify(run)
     required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
-    ledger = records.Ledger(run)
+    ledger = records.Ledger(run, require_existing=True)
     private = hide_roles or p.format == "delphi" or ledger.data["pending"] is not None
     versions = _checked_versions(
         p,
@@ -277,7 +277,7 @@ def preview_resume(
     state = control.current_status(run.read_state())
     if state not in {"interrupted", "waiting", "stopped", "failed"}:
         raise plan.PlanError("Run cannot resume")
-    ledger = records.Ledger(run)
+    ledger = records.Ledger(run, require_existing=True)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
     work = _resume_work(run, p, ledger, hidden=hidden, uncertain=uncertain)
     if uncertain is not None and uncertain not in work["uncertain"]:
@@ -327,7 +327,7 @@ def resume(
 ) -> None:
     with records.lease(run):
         p, _ = records.verify(run)
-        ledger = records.Ledger(run)
+        ledger = records.Ledger(run, require_existing=True)
         pending = ledger.data["pending"]
         if ledger.obsolete_writer(p) and reply is not None:
             raise plan.PlanError("No synthesis is needed. Resume without a reply.")

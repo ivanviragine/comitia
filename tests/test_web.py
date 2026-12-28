@@ -582,3 +582,19 @@ def test_http_response_rechecks_audience_after_serialization(server, project, mo
     status, data = call(server, path.format(id=run.id))
     assert changed and status == 409
     assert "OWNER_PRIVATE" not in str(data)
+
+
+def test_unreadable_installed_skill_does_not_block_project(project, monkeypatch):
+    from pathlib import Path
+
+    page = make(project)
+    skill = project.write(".claude/skills/discuss/SKILL.md", "old")
+    read = Path.read_bytes
+
+    def denied(path):
+        if path == skill:
+            raise PermissionError
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    assert not page.project()["host"]["skill_installed"]

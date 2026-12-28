@@ -90,6 +90,10 @@ class Service:
 
     def project(self, *, include_tools: bool = True) -> dict[str, Any]:
         skill = self.root / ".claude" / "skills" / host.SKILL_NAME / "SKILL.md"
+        try:
+            installed = skill.is_file() and skill.read_bytes() == host.skill_text().encode()
+        except OSError:
+            installed = False
         asks = host.project_asks(self.root, "run", env=self._env, home=self._home)
         approval = self._project_approval()
         return {
@@ -114,8 +118,7 @@ class Service:
             ),
             "host": {
                 "name": "Claude Code",
-                "skill_installed": skill.is_file()
-                and skill.read_bytes() == host.skill_text().encode(),
+                "skill_installed": installed,
                 "asks_before_runs": asks,
                 "on_path": host.on_path(),
                 "install": host.INSTALL,

@@ -49,3 +49,14 @@ def test_pause_during_dispatch(project):
     assert "FIRST" not in report["pending"]["prompt"]
     assert not report["outputs"]
     assert "FIRST" not in runner.render(report)
+
+
+def test_lead_closes_before_primary_responses(project):
+    spec = PANEL.replace(
+        "type: transcript, source: exchange", "type: responses, source: participants"
+    )
+    run = prepare(project, spec)
+    assert runner.execute(run, ask=Responses('{"final":"done"}'))["status"] == "partial"
+    report = runner.report(run)
+    assert report["outputs"]["record"]["status"] == "missing"
+    assert report["failures"] == ["output record"]

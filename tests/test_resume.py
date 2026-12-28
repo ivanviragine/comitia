@@ -436,3 +436,21 @@ def test_stop_during_failed_preflight_is_stopped(project, monkeypatch):
     state = service.execute(run, ask=Responses())
     assert state["status"] == "stopped" and not state["pid"]
     assert not records.Ledger(run).data["calls"]
+
+
+def test_lost_ledger_cannot_repeat_paid_work(project):
+    run = prepare(project, DIRECT.replace("exchange:", "  other: {human: true}\nexchange:"))
+    calls = Responses("first answer")
+    assert runner.execute(run, ask=calls)["status"] == "waiting"
+    ledger = records.Ledger(run).path
+    ledger.unlink()
+
+    with pytest.raises(plan.PlanError, match=r"records\.json"):
+        service.preview_resume(run)
+    with pytest.raises(plan.PlanError, match=r"records\.json"):
+        service.resume(run, lambda _: pytest.fail("no approval"))
+    # A worker can also lose the file after an otherwise valid approval.
+    run.update_state(status="starting")
+    with pytest.raises(plan.PlanError, match=r"records\.json"):
+        runner.execute(run, ask=calls)
+    assert len(calls.prompts) == 1 and not ledger.exists()
