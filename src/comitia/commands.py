@@ -104,19 +104,19 @@ def resolve(
         cli._fail(str(exc), as_json=as_json)
 
 
-def _windows_word(value: str) -> str:
+def _windows_word(value: str, *, ascii_only: bool = False) -> str:
     # cmd and PowerShell disagree on quotes and variable expansion. Keep
     # ordinary text visible and escape other UTF-8 bytes as _HH, including _.
     return "".join(
-        chr(b) if (chr(b).isalnum() and b < 128) or b in b".-+" else f"_{b:02x}"
-        for b in value.encode()
+        c
+        if c in ".-+" or (c.isalnum() and (not ascii_only or c.isascii()))
+        else "".join(f"_{b:02x}" for b in c.encode())
+        for c in value
     )
 
 
 def _unescape_word(value: str) -> str:
-    return re.sub(
-        rb"_([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()
-    ).decode()
+    return re.sub(rb"_([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()).decode()
 
 
 def _run_command(cmd: list[str]) -> str:
@@ -164,17 +164,15 @@ def check(
     if p.launch_key and p.origin:
         cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
     command = _run_command(cmd)
-    # The Windows command consists of ASCII, so its length is also its
-    # UTF-16 length. Leave room for resolving the executable's full path.
     command_warning = None
-    if sys.platform == "win32" and len(command) > 8191:
-        if len(command) > 32000:
-            cli._fail(
-                "Run command too long for Windows. Shorten the inputs or use comitia ui.",
-                code=cli.EXIT_REFUSED,
-                as_json=as_json,
-            )
-        command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
+    if sys.platform == "win32":
+        length = len(command.encode("utf-16-le")) // 2
+        if length > 32766:
+            reason = "Run command too long for Windows. Shorten the inputs or use comitia ui."
+            cli._out(as_json, {**p.preview(), "refusals": [reason]}, f"{text}\n! {reason}")
+            raise typer.Exit(cli.EXIT_REFUSED)
+        if length > 8191:
+            command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
     warning = host.check_warning(cli._root()) if p.approval == "strict" else None
     if p.approval == "host":
         warning = host.grok_approval_refusal("run")
@@ -316,7 +314,8 @@ def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
 
     # cmd.exe has no POSIX single quotes. Keep the actual versions visible
     # to host prompts without whitespace, shell syntax or variable expansion.
-    return "-".join([f"run-{run}", token, *map(_windows_word, changes)])
+    encoded = [_windows_word(change, ascii_only=True) for change in changes]
+    return "-".join([f"run-{run}", token, *encoded])
 
 
 @app.command()

@@ -306,20 +306,38 @@ def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("policy", ["host", "strict"])
 def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, policy):
+    import ctypes
+    from types import SimpleNamespace
+
     from comitia import cli, host, web
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(host, "under_agent", lambda env=None: True)
-    monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
-    monkeypatch.setenv("PROGRAMW6432", "C:/Program Files")
-    terminal_app = (
-        "C:/Program Files/WindowsApps/Microsoft.WindowsTerminal_1.0_x64__8wekyb3d8bbwe/"
-        "WindowsTerminal.exe"
+
+    def system_directory(buffer, size):
+        buffer.value = "C:/Windows"
+        return len(buffer.value)
+
+    def package(handle, size, buffer):
+        buffer.value = "Microsoft.WindowsTerminal_8wekyb3d8bbwe"
+        return 0
+
+    kernel = SimpleNamespace(
+        GetSystemWindowsDirectoryW=system_directory,
+        OpenProcess=lambda access, inherit, pid: pid,
+        GetPackageFamilyName=package,
+        CloseHandle=lambda handle: True,
     )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False)
+    terminal_app = "D:/WindowsApps/terminal/WindowsTerminal.exe"
     parents = ["python.exe", "comitia.exe", "pwsh.exe", terminal_app]
-    monkeypatch.setattr(host, "_windows_parents", lambda: iter(parents))
+
+    def chain():
+        return ((1 if p == terminal_app else 0, p) for p in parents)
+
+    monkeypatch.setattr(host, "_windows_parents", chain)
     questions = []
     monkeypatch.setattr(cli, "_confirm", lambda question: questions.append(question) or True)
     assert cli._approve(project.root, "run", "Proceed?", as_json=False, approval=policy) == (
@@ -337,8 +355,12 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
             patch.setenv(marker, "1")
             assert not cli._interactive()
     for unknown in [
-        [], ["pwsh.exe"], ["cmd.exe", "agent.exe", explorer], [explorer],
-        ["cmd.exe", "C:/private/explorer.exe"], ["pwsh.exe", "C:/tmp/WindowsTerminal.exe"],
+        [],
+        ["pwsh.exe"],
+        ["cmd.exe", "agent.exe", explorer],
+        [explorer],
+        ["cmd.exe", "C:/private/explorer.exe"],
+        ["pwsh.exe", "C:/tmp/WindowsTerminal.exe"],
     ]:
         parents[:] = unknown
         assert not cli._interactive()
@@ -346,10 +368,16 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows shell")
 def test_read_native_windows_shell_parent(tmp_path):
+    from pathlib import PureWindowsPath
+
+    from comitia import host
+
     # Exercise the real process reader even on a headless CI worker.
+    explorer = PureWindowsPath(os.environ["SYSTEMROOT"], "explorer.exe")
+    assert host._windows_desktop(os.getpid(), explorer)
+    assert not host._windows_desktop(os.getpid(), PureWindowsPath("WindowsTerminal.exe"))
     (tmp_path / "parents.py").write_text(
-        "from comitia.host import _windows_parents\n"
-        "print(list(_windows_parents()))\n"
+        "from comitia.host import _windows_parents\nprint(list(_windows_parents()))\n"
     )
     result = subprocess.run(
         f'"{sys.executable}" parents.py',
@@ -371,6 +399,11 @@ def test_windows_check_command_round_trip(project, monkeypatch, shell):
 
     from comitia import commands, records, store
 
+    if shell == "pwsh":
+        import shutil
+
+        if not shutil.which("pwsh"):
+            pytest.skip("PowerShell 7 unavailable")
     project.write(".comitia.yml", "approval: none\n")
     project.write(
         "recipes/check_example.yml",
@@ -379,8 +412,19 @@ def test_windows_check_command_round_trip(project, monkeypatch, shell):
     path = project.write("two words & 100%.md", "content")
     goal = 'Ask "why" & echo %PATH% !bang! $HOME | <input> _41 café'
     args = [
-        "check", "check_example", "--material", str(path), "--goal", goal,
-        "--params", '{"days": 5}', "--origin", "first_run", "--launch-key", "a" * 32, "--json",
+        "check",
+        "check_example",
+        "--material",
+        str(path),
+        "--goal",
+        goal,
+        "--params",
+        '{"days": 5}',
+        "--origin",
+        "first_run",
+        "--launch-key",
+        "a" * 32,
+        "--json",
     ]
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
@@ -388,11 +432,14 @@ def test_windows_check_command_round_trip(project, monkeypatch, shell):
     assert result.exit_code == 0, result.output
     checked = json.loads(result.stdout)
     cmd = checked["run_command"]
-    assert re.fullmatch(r"comitia run [a-zA-Z0-9_.+ -]+", cmd) and "days" in cmd
+    assert re.fullmatch(r"comitia run [\w.+ -]+", cmd) and "days" in cmd
     if shell != "split":
         launch = ["cmd", "/d", "/c"] if shell == "cmd" else ["pwsh", "-NoProfile", "-Command"]
         result = subprocess.run(
-            [*launch, cmd + " --json"], capture_output=True, text=True, encoding="utf-8",
+            [*launch, cmd + " --json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
         assert result.returncode == 0, result.stderr + result.stdout
@@ -424,4 +471,8 @@ def test_windows_command_limits_apply_after_escaping(project, monkeypatch):
     data = json.loads(result.stdout)
     assert len(data["run_command"]) > 8191 and "PowerShell" in data["command_warning"]
     result = CliRunner().invoke(commands.app, [*args, "é" * 6000])
-    assert result.exit_code == 2 and "too long" in json.loads(result.stdout)["error"]
+    assert result.exit_code == 0 and len(json.loads(result.stdout)["run_command"]) < 8191
+    result = CliRunner().invoke(commands.app, [*args, "!" * 11000])
+    assert result.exit_code == 2
+    data = json.loads(result.stdout)
+    assert data["plan_id"] and "too long" in data["refusals"][0] and "run_command" not in data

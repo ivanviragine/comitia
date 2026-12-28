@@ -22,8 +22,8 @@ approving posts. A plan preview starts no participants. A post preview sends
 nothing. A noninteractive process outside a coding agent needs an approval
 path to execute a checked plan under `host` or `strict`.
 
-On native Windows, open Command Prompt or PowerShell from Explorer or Windows
-Terminal. Comitia checks the process chain and requires interactive input and
+On native Windows, open Command Prompt or PowerShell from Explorer or the packaged
+Windows Terminal (including Preview). Comitia checks the process chain and requires interactive input and
 output before offering a terminal prompt. A coding agent marker, an unknown
 launcher or a break in the chain prevents that prompt. The same check applies
 when starting the local browser for approval.
