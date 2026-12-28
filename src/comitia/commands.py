@@ -20,6 +20,7 @@ from comitia import (
     control,
     findings,
     host,
+    integration,
     locking,
     plan,
     records,
@@ -80,6 +81,8 @@ def resolve(
     source: int | None,
     params: str,
     as_json: bool,
+    origin: str | None = None,
+    launch_key: str | None = None,
 ) -> tuple[plan.Plan, plan.Inputs]:
     root = cli._root()
     paths = cli._material(root, material, diff, pr, as_json=as_json)
@@ -90,6 +93,8 @@ def resolve(
             service.load(root, ref),
             paths,
             goal=goal,
+            origin=origin,
+            launch_key=launch_key,
             params=json.loads(params),
             prior=prior,
             source=source,
@@ -109,9 +114,13 @@ def check(
     source: int | None = None,
     params: str = "{}",
     as_json: bool = cli.JSON,
+    origin: str | None = None,
+    launch_key: str | None = None,
 ) -> None:
     """Resolve and show the exact work and access requested."""
-    p, i = resolve(recipe, material, diff, pr, goal, prior, source, params, as_json)
+    p, i = resolve(
+        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key
+    )
     text = plan.render(p, i.instructions)
     if p.refusals:
         cli._out(as_json, p.preview(), text)
@@ -128,6 +137,8 @@ def check(
         cmd += ["--source", str(source)]
     if goal:
         cmd += ["--goal", goal]
+    if p.launch_key and p.origin:
+        cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
     command = shlex.join(cmd)
     warning = host.check_warning(cli._root()) if p.approval == "strict" else None
     if p.approval == "host":
@@ -136,7 +147,12 @@ def check(
     def show(description: str) -> None:
         cli._out(
             as_json,
-            {**p.preview(), "run_command": command, "host_warning": warning},
+            {
+                **p.preview(),
+                **(integration.binding(p) if p.launch_key else {}),
+                "run_command": command,
+                "host_warning": warning,
+            },
             description
             + ("\n! " + warning if warning else "")
             + "\nTo run exactly this plan\n"
@@ -198,9 +214,13 @@ def run(
     params: str = "{}",
     background: bool = False,
     as_json: bool = cli.JSON,
+    origin: str | None = None,
+    launch_key: str | None = None,
 ) -> None:
     """Execute the plan shown by check."""
-    p, i = resolve(recipe, material, diff, pr, goal, prior, source, params, as_json)
+    p, i = resolve(
+        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key
+    )
     if p.refusals:
         cli._fail(plan.render(p, i.instructions), code=cli.EXIT_REFUSED, as_json=as_json)
     if plan_id != p.plan_id or not store.was_shown(cli._root(), plan_id):
@@ -209,7 +229,12 @@ def run(
             code=cli.EXIT_NOT_APPROVED,
             as_json=as_json,
         )
-    launch(service.start(p, i, plan_id, approve("run", as_json)), background, as_json)
+    try:
+        folder = service.start(p, i, plan_id, approve("run", as_json))
+    except integration.ExistingLaunchError as previous:
+        _show_report(previous.run, as_json)
+        return
+    launch(folder, background, as_json)
 
 
 @app.command(hidden=True)
@@ -339,13 +364,25 @@ def resume(
     launch(folder, background, as_json)
 
 
-def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = False) -> None:
+def _show_report(
+    folder: store.RunFolder,
+    as_json: bool,
+    *,
+    progress: bool = False,
+    linked: bool = False,
+    summary: bool = False,
+    members: bool = False,
+) -> None:
     stamp = control.ledger_stamp(folder)
     audience = control.turn_state(folder)
     try:
         data = runner.report(folder)
         if audience[0] != "owner" and (data["goal"] is not None or data["outputs"]):
             cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+        if linked or summary or members:
+            if audience[0] != "owner":
+                cli._fail("Run unavailable during handoff", as_json=as_json)
+            data.update(integration.projection(folder, data, linked=linked, members=members))
         if progress:
             data["seats"] = control.progress(folder) if audience[0] == "owner" else []
         text = json.dumps(data, indent=2, ensure_ascii=False) if as_json else runner.render(data)
@@ -364,8 +401,30 @@ def _show_report(folder: store.RunFolder, as_json: bool, *, progress: bool = Fal
 
 
 @app.command()
-def report(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
-    _show_report(store.find_run(cli._root(), reference), as_json)
+def report(
+    reference: str = cli.RUN,
+    as_json: bool = cli.JSON,
+    usage_summary: bool = False,
+    usage_members: bool = False,
+) -> None:
+    if (usage_summary or usage_members) and not as_json:
+        raise typer.BadParameter("Usage projections require --json.")
+    _show_report(
+        store.find_run(cli._root(), reference),
+        as_json,
+        summary=usage_summary,
+        members=usage_members,
+    )
+
+
+@app.command("integration")
+def integration_info(launch_key: str | None = None, as_json: bool = cli.JSON) -> None:
+    """Inspect the integration version or recover an approved launch without dispatch."""
+    if not launch_key:
+        cli._out(as_json, {"integration_version": 1}, "Integration version 1")
+        return
+    folder = integration.lookup(cli._root(), launch_key)
+    _show_report(folder, as_json, linked=True)
 
 
 @app.command()

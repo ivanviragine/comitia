@@ -93,6 +93,8 @@ def test_every_approved_plan_field_is_bound(project):
     )
     shown = service.present(p, inputs, lambda text: None)
     edits = {
+        "origin": "new",
+        "launch_key": "d" * 32,
         "version": 3,
         "plan_id": "different",
         "recipe": "other",

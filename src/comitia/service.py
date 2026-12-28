@@ -35,6 +35,8 @@ def check(
     materials: list[Path],
     *,
     goal: str | None = None,
+    origin: str | None = None,
+    launch_key: str | None = None,
     prior: str | int | None = None,
     source: int | None = None,
     params: dict[str, Any] | None = None,
@@ -48,6 +50,8 @@ def check(
         spec,
         materials,
         goal=goal,
+        origin=origin,
+        launch_key=launch_key,
         prior=prior,
         source=source,
         params=params,
@@ -87,6 +91,10 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
         raise plan.PlanError("Approval required")
     if plan._hash(p) != shown or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha:
         raise plan.PlanError("Approval inputs changed")
+    if p.launch_key:
+        from comitia.integration import reserve
+
+        return reserve(p, inputs, required, via)
     folder = engine.prepare(root, p, inputs)
     folder.update_state(approval=required, approved_via=via)
     return folder

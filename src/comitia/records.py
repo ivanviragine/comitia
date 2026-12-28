@@ -138,7 +138,9 @@ class Ledger:
             if call["state"] == "started" and plan.seat(call["role"]).tool != "human"
         ]
 
-    def begin(self, key: str, role: str, phase: str, limit: int) -> None:
+    def begin(
+        self, key: str, role: str, phase: str, limit: int, *, attempt_id: str | None = None
+    ) -> None:
         call = self.data["calls"].get(key, {})
         attempts = call.get("attempts", 0)
         if call.get("state") == "started":
@@ -151,6 +153,8 @@ class Ledger:
             "phase": phase,
             "attempts": attempts + 1,
             "sessions": call.get("sessions", []),
+            "attempt_ids": list(call.get("attempt_ids", [])) + ([attempt_id] if attempt_id else []),
+            "refused_ids": list(call.get("refused_ids", [])),
             "undispatched": call.get("undispatched", 0),
             "state": "started",
             "started": store.now(),
