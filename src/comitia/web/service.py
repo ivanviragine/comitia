@@ -575,6 +575,8 @@ class Service:
                 if uncertain is not None and uncertain not in work["uncertain"]:
                     raise ApiError(409, "Recovery choices changed. Refresh the run.")
                 data["resume_work"] = work
+        except service.FreshPlanRequired as exc:
+            raise ApiError(409, str(exc)) from None
         except (
             planning.PlanError,
             store.StoreError,
@@ -632,6 +634,8 @@ class Service:
                 show_work=confirm_work,
                 hide_roles=private,
             )
+        except service.FreshPlanRequired as exc:
+            raise ApiError(409, str(exc)) from None
         except (
             planning.PlanError,
             store.StoreError,

@@ -744,6 +744,7 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
 
 class Recheck(BaseModel):
     refusals: list[str]
+    requires_new_plan: bool = False
     versions: dict[str, str | None] = Field(default_factory=dict)
 
 
@@ -790,9 +791,13 @@ def recheck(
             if new.version != old.version:
                 versions[old.id] = new.version
                 new.version = old.version
-    if _hash(fresh) != plan.plan_id:
+    changed = _hash(fresh) != plan.plan_id
+    # A failed probe can itself change the hash. Only diagnose input drift
+    # when the new preflight otherwise succeeded.
+    requires_new_plan = changed and not errors
+    if changed:
         errors.append("Approved inputs or routes changed")
-    return Recheck(refusals=errors, versions=versions)
+    return Recheck(refusals=errors, versions=versions, requires_new_plan=requires_new_plan)
 
 
 def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:

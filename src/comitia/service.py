@@ -96,6 +96,13 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
     return folder
 
 
+class FreshPlanRequired(plan.PlanError):
+    """Fixed recovery guidance safe for a private handoff."""
+
+    def __init__(self) -> None:
+        super().__init__("Approved inputs or routes changed. Check a new plan.")
+
+
 def _checked_versions(
     p: plan.Plan,
     inputs: plan.Inputs,
@@ -117,8 +124,8 @@ def _checked_versions(
         raise
     if checked.refusals:
         if private:
-            if checked.refusals == ["Approved inputs or routes changed"]:
-                raise plan.PlanError("Approved inputs or routes changed. Check a new plan.")
+            if checked.requires_new_plan:
+                raise FreshPlanRequired()
             raise plan.PlanError(_PRIVATE_REFUSAL)
         raise plan.PlanError(" ".join(checked.refusals))
     return checked.versions
@@ -268,8 +275,10 @@ def preview_resume(
             _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
         else:
             _, changes = resume_versions(run, preflight or api.preflight)
+    except FreshPlanRequired as exc:
+        refusals.append(str(exc))
     except plan.PlanError as exc:
-        refusals.append("Preflight refused for private run." if hidden else str(exc))
+        refusals.append(_PRIVATE_REFUSAL if hidden else str(exc))
     request = ledger.pending_request
     awaiting_reply = request is not None and request["expires"] > time.time()
     return dict(
