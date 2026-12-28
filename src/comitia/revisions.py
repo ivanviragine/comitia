@@ -147,21 +147,30 @@ def load_prior_evidence(
     )
     origins = dict((inputs.prior_evidence or {}).get("origins", {}))
     for f in outcome.findings:
-        # A linked fresh claim brings its own wording and evidence forward.
-        # A judgment alone (or a dismissal objection) does not replace it.
-        refreshed = f.status != "dismissed" and any(
-            ref.run == prior and ref.turn == f"claims-{ref.participant}" for ref in f.turns
-        )
-        if f.first_run == prior or refreshed:
+        if (f.refreshed_in or f.first_run) == prior:
             origins[f.id] = (
                 _cited_draft(f, sealed["records"], material, prior)
                 if old.format == "critique"
                 else material
             )
         elif f.id not in origins:
-            origins[f.id] = records.verify(store.find_run(root, f.first_run))[1].material
+            origins[f.id] = records.verify(store.find_run(root, f.refreshed_in or f.first_run))[
+                1
+            ].material
     return old, {
         "origins": origins,
+        # Preserve prompts already approved before integration names were bound.
+        **(
+            {
+                "original_names": {
+                    fid: next(iter(evidence)).removeprefix("1-")
+                    for fid, evidence in origins.items()
+                    if "draft" not in evidence
+                }
+            }
+            if origin and (captured is None or "original_names" in captured)
+            else {}
+        ),
         "material": inputs.material,
         "digest": records.digest(sealed),
         # Older verdicts made an omitted match list indistinguishable from [].
@@ -198,10 +207,20 @@ def _cited_draft(
     ]
     if not drafts:
         return fallback
-    for draft in drafts:
-        if any(fd.normalise(quote) in fd.normalise(draft) for quote in finding.quotes):
-            return {"draft": draft}
-    return {"draft": drafts[0]}
+    # Distinct matched claims can cite different versions of the same draft.
+    # Keep the newest cited source of each quote for the next deletion check.
+    cited_drafts = {}
+    for quote in finding.quotes:
+        for index, draft in enumerate(drafts):
+            if fd.normalise(quote) in fd.normalise(draft):
+                cited_drafts[index] = draft
+                break
+    if not cited_drafts:
+        return {"draft": drafts[0]}
+    return {
+        ("draft" if i == 0 else f"draft-{i + 1}"): cited_drafts[key]
+        for i, key in enumerate(sorted(cited_drafts))
+    }
 
 
 class Vote(BaseModel):
@@ -296,12 +315,9 @@ def recheck(
                 keys[digest] = label
                 if "draft" in origin:
                     originals[label] = origin
-                elif work.plan.origin:
-                    # Integrations track one document across renames. Its
-                    # captured key is 1-<original basename>, even generations later.
+                elif fid in before.get("original_names", {}):
                     originals[label] = [
-                        {"name": key.removeprefix("1-"), "text": text}
-                        for key, text in origin.items()
+                        {"name": before["original_names"][fid], "text": next(iter(origin.values()))}
                     ]
                 else:
                     originals[label] = work.plan.material_evidence(origin)

@@ -70,9 +70,17 @@ def saved_approval(run: store.RunFolder, plan: Plan | None = None) -> Approval:
 
 
 @contextmanager
-def lease(run: store.RunFolder) -> Iterator[None]:
-    verify(run)
+def execution_lock(run: store.RunFolder) -> Iterator[None]:
+    """Only a valid v2 folder may be locked. Startup verifies the capture under this lock."""
+    verify_plan(run)
     with locking.exclusive(run.path / ".execution", wait=False):
+        yield
+
+
+@contextmanager
+def lease(run: store.RunFolder) -> Iterator[None]:
+    with execution_lock(run):
+        verify(run)
         yield
 
 
@@ -123,6 +131,11 @@ class Ledger:
                 # Correct only the earlier generated citation list. The queued
                 # answer must still pass validation against genuine turn IDs.
                 own = visibility.own_turns(rows, "owner")
+                if not own:
+                    request.update(
+                        expires=0, prompt="No contribution to cite. Resume without a reply."
+                    )
+                    return
                 old = ", ".join(sorted(own | {"v0"}))
                 current = ", ".join(sorted(own))
                 header = header.replace(f"Allowed IDs: {old}.", f"Allowed IDs: {current}.", 1)

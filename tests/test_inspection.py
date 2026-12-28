@@ -3,7 +3,7 @@ import json
 import pytest
 from test_claims import REVIEW
 from test_routing import PANEL
-from test_runner import Responses, prepare
+from test_runner import ByRole, Responses, prepare
 
 from comitia import inspection, runner, web
 
@@ -178,7 +178,9 @@ def test_published_artifact_omits_unpublished_revision_reason(project, visibilit
     first = json.dumps({**CHANGE, "reason": "PRIVATE REASON", "stop": False})
     last = json.dumps({**CHANGE, "base": "v1", "text": "Final", "reason": "PRIVATE REASON"})
     claims = '[{"title":"Risk","severity":"advice","turns":["v1","v2"]}]'
-    script = Responses("comment", first, "again", last, claims, "[]")
+    script = ByRole(
+        reader=Responses("comment", "again", "[]"), editor=Responses(first, last, claims)
+    )
     assert runner.execute(run, ask=script)["status"] == "done"
     page = web.Service(project.root, can_approve=False)
     text = run.report_html.read_text()

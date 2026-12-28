@@ -1077,7 +1077,7 @@ def execute(
     before_start: Callable[[store.RunFolder], None] | None = None,
 ) -> Row:
     cancel = cancel or threading.Event()
-    with records.lease(run), control.cancellation(run, cancel) as token:
+    with records.execution_lock(run), control.cancellation(run, cancel) as token:
         if run.read_state()["status"] != "starting":
             raise store.StoreError("Run is not ready")
         # Only the lease owner may publish a startup failure or begin work.

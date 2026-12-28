@@ -3,7 +3,7 @@
 import json
 
 from test_drafts import DRAFT
-from test_runner import Responses, prepare
+from test_runner import ByRole, Responses, prepare
 
 from comitia import findings, runner
 
@@ -28,13 +28,9 @@ def test_critique_deletions_use_each_cited_draft(project):
         }
         for i in (0, 1)
     ]
-    replies = Responses(
-        "Keep old clients.",
-        edit("v0", versions[1], False),
-        "Keep offline edits.",
-        edit("v1", versions[2], True),
-        "[]",
-        json.dumps(claims),
+    replies = ByRole(
+        reader=Responses("Keep old clients.", "Keep offline edits.", json.dumps(claims)),
+        editor=Responses(edit("v0", versions[1], False), edit("v1", versions[2], True), "[]"),
     )
     assert runner.execute(first, ask=replies)["status"] == "done"
     path.write_text(versions[2])
@@ -43,7 +39,10 @@ def test_critique_deletions_use_each_cited_draft(project):
         f"F{i + 1}": dict(verdict="fixed", reason="removed", kind="deletion", text=versions[i])
         for i in (0, 1)
     }
-    recheck = Responses("Keep both.", edit("v0", versions[2], True), json.dumps(votes), "[]", "[]")
+    recheck = ByRole(
+        reader=Responses("Keep both.", json.dumps(votes), "[]"),
+        editor=Responses(edit("v0", versions[2], True), "[]"),
+    )
     assert runner.execute(second, ask=recheck)["status"] == "done"
     result = findings.load(second)
     assert [f.status for f in result.findings] == ["resolved", "resolved"]
@@ -75,3 +74,66 @@ def test_old_owner_citation_prompt_keeps_queued_valid_human_claims(project):
     ledger.save()
     assert runner.execute(run, ask=script)["status"] == "done"
     assert findings.load(run).get("F1").title == "Risk"
+
+
+def test_a_matched_finding_can_cite_more_than_one_reviewed_draft():
+    from comitia import revisions, visibility
+
+    finding = findings.Finding(
+        id="F1",
+        title="Risk",
+        first_run=1,
+        quotes=["first quote", "second quote"],
+        turns=[
+            findings.TurnRef(run=2, participant="owner", turn=k)
+            for k in ["critique-0-owner", "critique-1-owner"]
+        ],
+    )
+    rows = [
+        visibility.row("v0", "owner", "artifact", "first quote"),
+        visibility.row(
+            "critique-0-owner", "owner", "shared_turns", {"critique": "a", "version": "v0"}
+        ),
+        visibility.row("v1", "editor", "artifact", "second quote"),
+        visibility.row(
+            "critique-1-owner", "owner", "shared_turns", {"critique": "b", "version": "v1"}
+        ),
+    ]
+    assert visibility.own_turns([*rows, {"id": "prior-findings", "findings": []}], "owner") == {
+        "critique-0-owner",
+        "critique-1-owner",
+    }
+    sources = revisions._cited_draft(finding, rows, {}, 2)
+    assert sources["draft"] == "second quote" and "first quote" in sources.values()
+
+
+def test_obsolete_claim_request_with_only_the_callers_draft_is_retired(project, monkeypatch):
+    from comitia import records, service, visibility
+
+    text = """attempts: 1
+participants:
+  editor: {tool: claude}
+  critic: {tool: claude}
+  owner: {human: true}
+lead: {participant: owner, authority: decide}
+exchange: {type: critique, reviser: editor, max_rounds: 1}
+outputs:
+  findings: {type: findings, source: participants}
+"""
+    run = prepare(project, text, material=[project.root / "PRD.md"])
+    original = visibility.own_turns
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            visibility,
+            "own_turns",
+            lambda rows, who: {"v0"} if who == "owner" else original(rows, who),
+        )
+        assert (
+            runner.execute(run, ask=Responses("feedback", "bad revision", "[]"))["status"]
+            == "waiting"
+        )
+    pending = runner.report(run)["pending"]
+    assert pending["expires"] == 0
+    service.resume(run, lambda _: "user")
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert records.Ledger(run).data["pending"] is None

@@ -289,3 +289,17 @@ def test_rejected_answer_is_durable_before_accounting(project, monkeypatch):
     assert not ledger.uncertain(records.verify_plan(run))
     call = next(iter(ledger.data["calls"].values()))
     assert call["failure_code"] == "invalid_output" and len(call["sessions"]) == 1
+
+
+def test_unreadable_capture_becomes_a_resumable_startup_failure(project):
+    path = project.root / "PRD.md"
+    run = prepare(project, material=[path])
+    run.update_state(approved_via="user")
+    captured = next(run.material.iterdir())
+    captured.unlink()
+    with pytest.raises(plan.PlanError, match="read captured material"):
+        service.execute(run, ask=Responses())
+    assert run.read_state()["status"] == "failed"
+    assert captured.name not in run.read_state()["reason"]
+    captured.write_bytes(path.read_bytes())
+    assert not service.preview_resume(run)["refusals"]

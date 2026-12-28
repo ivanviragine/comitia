@@ -36,6 +36,11 @@ def collect(work: Runner) -> None:
         own = visibility.own_turns(visible, who)
         interactive = work.plan.format != "independent"
         if interactive and not own:
+            # A pre-upgrade owner seat may have been asked for claims based
+            # only on the caller's v0. It cannot contribute those claims.
+            if (work.data.get("pending") or {}).get("key") == key:
+                work.data["pending"] = None
+                work.ledger.save()
             continue
 
         closing = work.spec.closing_turn(who)
@@ -186,8 +191,6 @@ def collect(work: Runner) -> None:
                     earlier.status = "open"
                     earlier.evidence = None
                     refreshed.setdefault(earlier.id, []).append(finding)
-                if finding.severity == "blocker":
-                    earlier.severity = "blocker"
                 earlier.history.append(
                     fd.HistoryEntry(run=work.run.id, status=earlier.status, note="raised again")
                 )
@@ -217,9 +220,11 @@ def collect(work: Runner) -> None:
             # An already sealed review must still match authenticated posting
             # and the exact wording already shown to its synthesizer.
             sealed = fd.Finding.model_validate(saved[fid])
+            earlier.refreshed_in = sealed.refreshed_in
             earlier.title, earlier.detail = sealed.title, sealed.detail
             earlier.quotes, earlier.severity = sealed.quotes, sealed.severity
             continue
+        earlier.refreshed_in = work.run.id
         earlier.title = fresh[0].title
         earlier.severity = "blocker" if any(f.severity == "blocker" for f in fresh) else "advice"
         details = [
