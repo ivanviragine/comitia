@@ -81,15 +81,20 @@ def test_stance_only_belongs_to_a_speaker():
     with pytest.raises(ValueError, match="stance must contain"):
         contract.parse(DEBATE.replace("stance: adopt", 'stance: " "'))
     assert contract.parse(DEBATE.replace("type: debate", "type: discussion"))
+    with pytest.raises(ValueError, match="stance must contain"):
+        contract.Synthesizer.model_validate({"tool": "claude", "stance": ""})
+    changed = contract.parse(DEBATE.replace("stance: adopt", "stance: wait"))
+    assert contract.parse(DEBATE).effective_roles != changed.effective_roles
 
 
 def test_earlier_plan_with_unused_stance_remains_readable(project):
     from conftest import fake_preflight
-    from test_binding import DIRECT
+    from test_claims import CLAIM, REVIEW
 
     from comitia import plan, records, store
 
-    run = prepare(project, DIRECT)
+    material = project.write("design.md", "Test material")
+    run = prepare(project, REVIEW, material=[material])
     old = records.verify_plan(run)
     old.spec.participants["reader"] = old.spec.participants["reader"].model_copy(
         update={"stance": "unused"}
@@ -100,5 +105,9 @@ def test_earlier_plan_with_unused_stance_remains_readable(project):
     verified, inputs = records.verify(run)
     assert verified.plan_id == old.plan_id
     assert not plan.recheck(verified, inputs, preflight=fake_preflight, resuming=True).refusals
-    assert runner.execute(run, ask=Responses("answer"))["status"] == "done"
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
     assert runner.report(run)["outputs"]["views"]["status"] == "available"
+    for prior in ("last", run.id):
+        next_run = prepare(project, REVIEW, prior=prior, material=[material])
+        assert records.verify_plan(next_run).prior == run.id
+    assert records.verify_plan(run).dump() == old.dump()

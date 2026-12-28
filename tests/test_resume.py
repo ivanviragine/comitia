@@ -202,7 +202,7 @@ def test_resume_reapproves_version_only_change(project):
         request_id=request["id"],
         reply='{"choice":"a","steps":"b","minutes":"c"}',
     )
-    with pytest.raises(plan.PlanError, match="Preflight refused for private run"):
+    with pytest.raises(plan.PlanError, match="routes changed"):
         service.resume(
             run, lambda _: pytest.fail("changed access"), preflight=changed_access, **answer
         )

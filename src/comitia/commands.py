@@ -243,7 +243,7 @@ def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
     # to host prompts without whitespace, shell syntax or variable expansion.
     def encode(change: str) -> str:
         return "".join(
-            chr(b) if (chr(b).isalnum() and b < 128) or b in b".-" else f"_{b:02x}"
+            chr(b) if (chr(b).isalnum() and b < 128) or b in b".-+" else f"_{b:02x}"
             for b in change.encode()
         )
 

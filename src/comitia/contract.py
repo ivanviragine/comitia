@@ -10,7 +10,7 @@ from typing import Any, Literal, Self
 
 import yaml
 from crossby.api import AIToolID, EffortLevel, RestrictionChannel
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from comitia.settings import Approval
 
@@ -82,6 +82,13 @@ class Participant(Contract):
     skills: tuple[str, ...] = ()
     mcp: tuple[str, ...] = ()
     stance: str | None = None
+
+    @field_validator("stance")
+    @classmethod
+    def nonblank_stance(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and not value.strip() and info.context != "saved_plan":
+            raise ValueError("stance must contain a position to defend")
+        return value
 
     @model_validator(mode="after")
     def occupant(self) -> Self:
@@ -255,14 +262,23 @@ class Recipe(Contract):
         if context == "saved_plan":
             return
         for name, participant in self.participants.items():
-            if participant.stance is None:
-                continue
-            if self.exchange.type not in {"discussion", "debate"} or (
-                self.lead and self.lead.participant == name
-            ):
+            if participant.stance is not None and not self._uses_stance(name):
                 raise ValueError(f"{name}: stance is only for discussion and debate speakers")
-            if not participant.stance.strip():
-                raise ValueError("stance must contain a position to defend")
+
+    def _uses_stance(self, name: str) -> bool:
+        return self.exchange.type in {"discussion", "debate"} and (
+            self.lead is None or self.lead.participant != name
+        )
+
+    @property
+    def effective_roles(self) -> dict[str, Participant]:
+        """Compare earlier v2 roles without stances that never reached a speaker."""
+        return {
+            name: role
+            if role.stance is None or self._uses_stance(name)
+            else role.model_copy(update={"stance": None})
+            for name, role in self.roles.items()
+        }
 
     @property
     def needs_responses(self) -> bool:

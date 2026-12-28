@@ -977,7 +977,7 @@ def bind(
         ):
             raise PlanError("Restricted Delphi projection")
         if extract and (
-            spec.roles != parent.spec.roles
+            spec.effective_roles != parent.spec.effective_roles
             or spec.lead != parent.spec.lead
             or spec.exchange != parent.spec.exchange
             or parent.format == "independent"

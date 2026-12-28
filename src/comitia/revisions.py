@@ -41,7 +41,7 @@ def _compatible(
         and old.spec
         and "findings" in old.spec.kinds
         and "findings" in spec.kinds
-        and old.spec.roles == spec.roles
+        and old.spec.effective_roles == spec.effective_roles
         and old.spec.exchange == spec.exchange
         and (wanted is None or _origins(folder.root, old.material) == wanted)
         and folder.read_state().get("status") in {"partial", "done"}

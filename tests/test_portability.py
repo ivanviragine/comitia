@@ -286,7 +286,8 @@ def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):
     with monkeypatch.context() as m:
         m.setattr(commands.sys, "platform", "win32")
         value = commands._version_confirmation(2, "a10", changes)
-    assert re.fullmatch("[a-zA-Z0-9_.-]+", value)
+    assert re.fullmatch("[a-zA-Z0-9_.+-]+", value)
+    assert "1.2+" in value
     assert all(word in value for word in ("reader", "claude", "1.0.0", "1.0.2"))
     assert shlex.quote(value) == value
     if sys.platform == "win32":

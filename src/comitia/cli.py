@@ -87,7 +87,7 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
             agent = host.agent_name()
             if agent is None:
                 _fail(
-                    "Cannot verify host approval because the parent process is unavailable. "
+                    "Cannot verify host approval. "
                     "Use a terminal with readable process information or a recognized host.",
                     code=EXIT_NOT_APPROVED,
                     as_json=as_json,
