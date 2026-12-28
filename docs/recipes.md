@@ -99,7 +99,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | Participant field | Meaning |
 | --- | --- |
 | `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
-| `tool` | Crossby tool ID. The 0.90 catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
+| `tool` | Crossby tool ID. The 0.91 catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
 | `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
 | `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. See [shared quota](../README.md#shared-quota-and-usage). |
 | `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
