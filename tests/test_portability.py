@@ -302,3 +302,90 @@ def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):
             check=True,
         )
         assert result.stdout.strip() == repr(["--confirm-versions", value])
+
+
+@pytest.mark.parametrize("policy", ["host", "strict"])
+def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, policy):
+    from comitia import cli, host, web
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    parents = ["python.exe", "comitia.exe", "pwsh.exe", "windowsterminal.exe"]
+    monkeypatch.setattr(host, "_windows_parents", lambda: iter(parents))
+    questions = []
+    monkeypatch.setattr(cli, "_confirm", lambda question: questions.append(question) or True)
+    assert cli._approve(project.root, "run", "Proceed?", as_json=False, approval=policy) == (
+        "the terminal"
+    )
+    assert questions == ["Proceed?"]
+    terminal = cli._interactive()
+    page = web.Service(project.root, can_approve=terminal, from_terminal=terminal)
+    assert page._can_approve(policy)
+    parents[:] = ["uv.exe", "cmd.exe", "explorer.exe"]
+    assert cli._interactive()
+    for marker in ["AI_AGENT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CLAUDECODE"]:
+        with monkeypatch.context() as patch:
+            patch.setenv(marker, "1")
+            assert not cli._interactive()
+    for unknown in [[], ["pwsh.exe"], ["cmd.exe", "agent.exe", "explorer.exe"], ["explorer.exe"]]:
+        parents[:] = unknown
+        assert not cli._interactive()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires native Windows shell")
+def test_read_native_windows_shell_parent(tmp_path):
+    # Exercise the real process reader even on a headless CI worker.
+    (tmp_path / "parents.py").write_text(
+        "from comitia.host import _windows_parents\n"
+        "print(list(_windows_parents()))\n"
+    )
+    result = subprocess.run(
+        f'"{sys.executable}" parents.py',
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        shell=True,
+        check=True,
+    )
+    assert "cmd.exe" in result.stdout
+
+
+def test_windows_check_command_round_trip(project, monkeypatch):
+    import json
+    import re
+
+    from typer.testing import CliRunner
+
+    from comitia import commands, records
+
+    project.write(".comitia.yml", "approval: none\n")
+    project.write(
+        "recipes/check_example.yml",
+        DIRECT.replace("tool: claude", "human: true") + "parameters: {days: integer}\n",
+    )
+    path = project.write("two words & 100%.md", "content")
+    goal = 'Ask "why" & echo %PATH% !bang! $HOME | <input> _41 café'
+    args = [
+        "check", "check_example", "--material", str(path), "--goal", goal,
+        "--params", '{"days": 5}', "--origin", "first_run", "--launch-key", "a" * 32, "--json",
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        result = CliRunner().invoke(commands.app, args)
+    assert result.exit_code == 0, result.output
+    checked = json.loads(result.stdout)
+    cmd = checked["run_command"]
+    assert re.fullmatch(r"comitia run [a-zA-Z0-9_.+ -]+", cmd) and "days" in cmd
+    if sys.platform == "win32":
+        result = subprocess.run(cmd + " --json", shell=True, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert json.loads(result.stdout)["status"] == "waiting"
+    else:
+        runs = []
+        monkeypatch.setattr(commands, "launch", lambda run, *_: runs.append(run))
+        replayed = CliRunner().invoke(commands.app, cmd.split()[1:])
+        assert replayed.exit_code == 0, replayed.output
+        actual = records.verify_plan(runs[0])
+        assert actual.plan_id == checked["plan_id"] and actual.goal == goal

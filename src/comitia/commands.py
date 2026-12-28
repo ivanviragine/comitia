@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import signal
 import sys
@@ -103,6 +104,29 @@ def resolve(
         cli._fail(str(exc), as_json=as_json)
 
 
+def _windows_word(value: str) -> str:
+    # cmd and PowerShell disagree on quotes and variable expansion. Keep
+    # ordinary text visible and escape other UTF-8 bytes as _HH, including _.
+    return "".join(
+        chr(b) if (chr(b).isalnum() and b < 128) or b in b".-+" else f"_{b:02x}"
+        for b in value.encode()
+    )
+
+
+def _unescape_word(value: str) -> str:
+    return re.sub(
+        rb"_([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()
+    ).decode()
+
+
+def _run_command(cmd: list[str]) -> str:
+    if sys.platform != "win32":
+        return shlex.join(cmd)
+    if all(re.fullmatch(r"[a-zA-Z0-9_.+-]+", word) for word in cmd):
+        return " ".join(cmd)
+    return " ".join([*map(_windows_word, cmd), "--windows-args"])
+
+
 @app.command()
 def check(
     recipe: str,
@@ -139,7 +163,7 @@ def check(
         cmd += ["--goal", goal]
     if p.launch_key and p.origin:
         cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
-    command = shlex.join(cmd)
+    command = _run_command(cmd)
     warning = host.check_warning(cli._root()) if p.approval == "strict" else None
     if p.approval == "host":
         warning = host.grok_approval_refusal("run")
@@ -216,8 +240,21 @@ def run(
     as_json: bool = cli.JSON,
     origin: str | None = None,
     launch_key: str | None = None,
+    windows_args: bool = typer.Option(False, "--windows-args", hidden=True),
 ) -> None:
     """Execute the plan shown by check."""
+    if windows_args:
+        # Decode values only, never options. Rebind and verify the same
+        # displayed plan before asking for approval, as for literal inputs.
+        try:
+            recipe = _unescape_word(recipe)
+            material = [Path(_unescape_word(str(item))) for item in material or []]
+            params = _unescape_word(params)
+            goal = _unescape_word(goal) if goal else goal
+            origin = _unescape_word(origin) if origin else origin
+            launch_key = _unescape_word(launch_key) if launch_key else launch_key
+        except UnicodeError:
+            cli._fail("Invalid Windows arguments. Repeat comitia check.", as_json=as_json)
     p, i = resolve(
         recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key
     )
@@ -266,13 +303,7 @@ def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
 
     # cmd.exe has no POSIX single quotes. Keep the actual versions visible
     # to host prompts without whitespace, shell syntax or variable expansion.
-    def encode(change: str) -> str:
-        return "".join(
-            chr(b) if (chr(b).isalnum() and b < 128) or b in b".-+" else f"_{b:02x}"
-            for b in change.encode()
-        )
-
-    return "-".join([f"run-{run}", token, *map(encode, changes)])
+    return "-".join([f"run-{run}", token, *map(_windows_word, changes)])
 
 
 @app.command()
@@ -368,16 +399,19 @@ def resume(
             typer.echo("\n".join(lines), err=True)
         return via if via is not None else ask(policy)
 
-    service.resume(
-        folder,
-        approve_resume,
-        role=role,
-        request_id=request_id,
-        reply=reply,
-        uncertain=uncertain,
-        show_changes=changes.extend,
-        show_work=work.update if cli._interactive() else None,
-    )
+    try:
+        service.resume(
+            folder,
+            approve_resume,
+            role=role,
+            request_id=request_id,
+            reply=reply,
+            uncertain=uncertain,
+            show_changes=changes.extend,
+            show_work=work.update if cli._interactive() else None,
+        )
+    except service.PreflightRefusedError as exc:
+        cli._fail(str(exc), code=cli.EXIT_REFUSED, as_json=as_json)
     launch(folder, background, as_json)
 
 

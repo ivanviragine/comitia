@@ -10,13 +10,16 @@ Comitia runs human and AI discussions from YAML recipes. Use a second opinion, a
 
 ## First run
 
-This branch targets **2.0.0**. The published package (`uv tool install comitia`) follows the stable release channel. Use Python 3.11 or later. If you already have a 0.x tool installation, use the checkout instructions below to keep it available and [migrate your settings](#upgrading-from-0x) before setup. For a fresh tool installation of v2, run
+Use Python 3.11 or later. To install the latest published release, run
 
 ```sh
-uv tool install git+https://github.com/ivanviragine/comitia.git@comitia-v2
+uv tool install comitia
+comitia --version
 ```
 
-From a checkout of `comitia-v2`, use `uv sync --locked --extra dev` and activate the environment with `source .venv/bin/activate`. Then change to your project root.
+This guide requires **Comitia 2.x**. If the published release is still 0.x, or you want to test an unpublished build, run `uv tool install .` from the root of a reviewed v2 checkout.
+
+To keep an existing 0.x tool installation available, run `uv sync --locked --extra dev` in the checkout and activate its environment with `source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`). Check `comitia --version` again, then change to your project root and [migrate your settings](#upgrading-from-0x) before setup.
 
 Choose the project's approval policy in `.comitia.yml` first. The default is `host`. To install the `discuss` skill in the project without changing permissions, hooks or existing skills, run `comitia setup --skill-only`. Add `--host claude`, `codex`, `antigravity`, `cursor` or `grok` to target one host. Use `--skill-only --force` only when you intend to replace a differing copy.
 

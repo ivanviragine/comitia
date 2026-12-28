@@ -194,3 +194,16 @@ def test_runtime_install_help_targets_the_build_version(monkeypatch):
     assert "comitia.git@COMMIT" in host.path_warning()
     assert "comitia-v2" not in host.path_warning()
     assert host.INSTALL in host.path_warning() and "uv tool install ." in host.path_warning()
+
+
+def test_first_run_uses_the_published_channel_or_a_checkout():
+    guide = (ROOT / "README.md").read_text().split("## First run")[1].split("\n## ")[0]
+    assert "\nuv tool install comitia\n" in guide and "uv tool install ." in guide
+    assert "comitia-v2" not in guide
+
+
+@pytest.mark.parametrize("name", ["pr-review", "pr-review-light"])
+def test_review_guidance_uses_the_two_claim_severities(name):
+    prompt = api.load(ROOT, name).synthesizer.instructions
+    assert "blockers first" in prompt and "advice" in prompt
+    assert "fixed soon" not in prompt and "Out of scope" not in prompt

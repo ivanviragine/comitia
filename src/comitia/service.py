@@ -104,7 +104,11 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
     return folder
 
 
-class FreshPlanRequired(plan.PlanError):
+class PreflightRefusedError(plan.PlanError):
+    """An otherwise valid request failed the approved plan's recheck."""
+
+
+class FreshPlanRequiredError(PreflightRefusedError):
     """Fixed recovery guidance safe for a private handoff."""
 
     def __init__(self) -> None:
@@ -126,16 +130,18 @@ def _checked_versions(
         checked = plan.recheck(
             p, inputs, preflight=preflight, approved=approved, resuming=resuming, calls=calls
         )
-    except (plan.PlanError, OSError):
+    except (plan.PlanError, OSError) as exc:
         if private:
-            raise plan.PlanError(_PRIVATE_REFUSAL) from None
+            raise PreflightRefusedError(_PRIVATE_REFUSAL) from None
+        if isinstance(exc, plan.PlanError):
+            raise PreflightRefusedError(str(exc)) from exc
         raise
     if checked.refusals:
         if private:
             if checked.requires_new_plan:
-                raise FreshPlanRequired()
-            raise plan.PlanError(_PRIVATE_REFUSAL)
-        raise plan.PlanError(" ".join(checked.refusals))
+                raise FreshPlanRequiredError()
+            raise PreflightRefusedError(_PRIVATE_REFUSAL)
+        raise PreflightRefusedError(" ".join(checked.refusals))
     return checked.versions
 
 
@@ -283,7 +289,7 @@ def preview_resume(
             _, changes = resume_versions(run, preflight or api.preflight, hide_roles=True)
         else:
             _, changes = resume_versions(run, preflight or api.preflight)
-    except FreshPlanRequired as exc:
+    except FreshPlanRequiredError as exc:
         refusals.append(str(exc))
     except plan.PlanError as exc:
         refusals.append(_PRIVATE_REFUSAL if hidden else str(exc))

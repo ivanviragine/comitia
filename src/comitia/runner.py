@@ -360,9 +360,16 @@ class Runner:
         if own and not seat.project:
             required.add(RestrictionChannel.READS_OUTSIDE_WORKSPACE)
         path = self.run.participants / who / str(self.data["calls"][key]["attempts"]) / key
-        workspace = planning.workspace_for(
-            who, tool, root=self.run.root, own_folder=path if own else None, inputs=self.inputs
-        )
+        try:
+            workspace = planning.workspace_for(
+                who, tool, root=self.run.root, own_folder=path if own else None, inputs=self.inputs
+            )
+        except OSError as exc:
+            # Only setup is known to precede dispatch. An I/O error in ask()
+            # must still leave the durable attempt for explicit recovery.
+            raise capacity.LaunchRefusedError(
+                "Cannot prepare workspace. Check storage and permissions, then resume."
+            ) from exc
         try:
             request = AskRequest(
                 backend=CliBackend(
@@ -579,7 +586,7 @@ class Runner:
                     raise ValueError("Response cannot be saved as UTF-8 JSON")
             except capacity.LaunchRefusedError as exc:
                 # No ask was sent. Restore the previous ledger entry so a
-                # quota change cannot consume a retry or imply uncertain delivery.
+                # local refusal cannot consume a retry or imply uncertain delivery.
                 with self._call_lock:
                     if previous_call:
                         self.data["calls"][key] = previous_call

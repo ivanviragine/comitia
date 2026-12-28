@@ -46,7 +46,7 @@ def _fail(message: str, *, code: int = EXIT_ERROR, as_json: bool = False) -> NoR
 
 def _interactive() -> bool:
     """Whether the user is at this terminal. One a coding agent may have made does not count."""
-    return sys.stdin.isatty() and sys.stdout.isatty() and not host.under_agent()
+    return sys.stdin.isatty() and sys.stdout.isatty() and host.personal_terminal()
 
 
 def _confirm(question: str) -> bool:

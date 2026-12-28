@@ -45,6 +45,11 @@ def test_early_close_and_changed_input(project):
     path.write_text("changed")
     checked = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
     assert checked.exit_code == 2 and json.loads(checked.output)["refusals"]
+    for options in ([], ["--json"]):
+        actual = CliRunner().invoke(commands.app, ["resume", str(run.id), *options])
+        assert actual.exit_code == 2
+        message = json.loads(actual.stdout)["error"] if options else actual.stderr.strip()
+        assert message == " ".join(json.loads(checked.output)["refusals"])
     assert run.read_state()["status"] == "stopped"
 
 

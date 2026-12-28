@@ -22,10 +22,16 @@ approving posts. A plan preview starts no participants. A post preview sends
 nothing. A noninteractive process outside a coding agent needs an approval
 path to execute a checked plan under `host` or `strict`.
 
+On native Windows, open Command Prompt or PowerShell from Explorer or Windows
+Terminal. Comitia checks the process chain and requires interactive input and
+output before offering a terminal prompt. A coding agent marker, an unknown
+launcher or a break in the chain prevents that prompt. The same check applies
+when starting the local browser for approval.
+
 If Comitia cannot read the parent process and finds no recognized agent or
 Claude Code or Codex session marker, it cannot establish who approved a command.
-A generic `AI_AGENT` flag alone cannot identify a permission flow. This can happen on
-Windows. Under `host`, the command stops before launch and a browser started
+A generic `AI_AGENT` flag alone cannot identify a permission flow.
+Under `host`, the command stops before launch and a browser started
 in that environment cannot approve a run. Use a terminal with readable
 process information or a recognized coding host.
 

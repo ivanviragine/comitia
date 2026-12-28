@@ -291,6 +291,46 @@ def _codex_marked(env: Mapping[str, str]) -> bool:
     return bool(env.get(_CODEX_THREAD) or env.get(_CODEX_SANDBOX))
 
 
+def _windows_parents() -> Iterator[str]:
+    """Walk live parents, checking for PID reuse and stopping on lost access."""
+    import psutil
+
+    try:
+        process = psutil.Process()
+        for _ in range(64):
+            parent = process.parent()
+            if parent is None:
+                break
+            yield parent.name().casefold()
+            process = parent
+    except (psutil.Error, OSError):
+        return
+
+
+def personal_terminal() -> bool:
+    """Whether a TTY can ask the user. This never grants host approval."""
+    if sys.platform != "win32":
+        return not under_agent()
+    # Crossby's POSIX readers cannot distinguish a Windows console from an
+    # unreadable tree. Require a shell attached to a known desktop launcher.
+    if (
+        os.environ.get("CLAUDECODE") == "1"
+        or os.environ.get("AI_AGENT")
+        or _codex_marked(os.environ)
+        or nearest_agent() is not None
+    ):
+        return False
+    shell = False
+    for name in _windows_parents():
+        if name in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
+            shell = True
+        elif name in {"windowsterminal.exe", "explorer.exe"}:
+            return shell
+        elif shell or name not in {"python.exe", "py.exe", "uv.exe", "uvx.exe", "comitia.exe"}:
+            return False
+    return False
+
+
 def _parents_unreadable() -> bool:
     """Whether not even this process's parent can be read, so no agent above it shows.
 
