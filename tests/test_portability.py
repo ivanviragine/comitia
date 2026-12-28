@@ -265,14 +265,15 @@ def test_unreadable_parent_is_not_host_approval(project, monkeypatch, waiting):
         assert runner.report(folder)["pending"] == pending
 
 
-@pytest.mark.parametrize("marker", ["AI_AGENT", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"])
+@pytest.mark.parametrize("marker", ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"])
 def test_marked_host_when_process_tree_is_unavailable(project, monkeypatch, marker):
     from comitia import host
 
     monkeypatch.setattr(host, "under_agent", lambda env=None: True)
+    monkeypatch.setenv("AI_AGENT", "unknown")
     assert host.agent_name() is None
     monkeypatch.setenv(marker, "1")
-    assert host.agent_name() == "an agent"
+    assert host.agent_name() == ("Claude Code" if marker == "CLAUDECODE" else "Codex")
 
 
 def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):

@@ -449,8 +449,11 @@ def agent_name() -> str | None:
     nearest = nearest_agent()
     if nearest is not None:
         return tool_display_name(nearest.tool)
-    if host_name() or _codex_marked(os.environ) or os.environ.get("AI_AGENT"):
-        return "an agent"
+    # A generic AI_AGENT flag alone identifies no permission flow.
+    if host_name():
+        return "Claude Code"
+    if _codex_marked(os.environ):
+        return "Codex"
     return None
 
 

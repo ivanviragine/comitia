@@ -96,8 +96,6 @@ class Participant(Contract):
             or self.capacity_candidates
         ):
             raise ValueError("a human needs no agent configuration")
-        if self.stance is not None and not self.stance.strip():
-            raise ValueError("stance must contain a position to defend")
         if self.persona and self.instructions:
             raise ValueError("choose persona or instructions")
         return self
@@ -251,6 +249,21 @@ class Recipe(Contract):
     turn_timeout: int = Field(default=900, ge=1, le=21600)
     attempts: int = Field(default=2, ge=1, le=4)
 
+    def model_post_init(self, context: Any) -> None:
+        # Earlier v2 plans could contain an unused stance. Keep their exact
+        # approved inputs readable without accepting it in a new recipe.
+        if context == "saved_plan":
+            return
+        for name, participant in self.participants.items():
+            if participant.stance is None:
+                continue
+            if self.exchange.type not in {"discussion", "debate"} or (
+                self.lead and self.lead.participant == name
+            ):
+                raise ValueError(f"{name}: stance is only for discussion and debate speakers")
+            if not participant.stance.strip():
+                raise ValueError("stance must contain a position to defend")
+
     @property
     def needs_responses(self) -> bool:
         return (
@@ -309,11 +322,6 @@ class Recipe(Contract):
             and self.exchange.max_rounds != 3
         ):
             raise ValueError("debate has exactly three rounds")
-        for name, participant in self.participants.items():
-            if participant.stance is not None and (
-                mode not in {"discussion", "debate"} or name == self.lead_id
-            ):
-                raise ValueError(f"{name}: stance is only for discussion and debate speakers")
         if mode == "debate" and (
             count < 2 or any(not r.stance for k, r in self.roles.items() if k != self.lead_id)
         ):

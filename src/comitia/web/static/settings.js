@@ -41,7 +41,7 @@ export function exchangeControls(spec,paint) {
       if (role.stance!=null && (!["discussion","debate"].includes(x.type) || !seats.includes(id)))
         warnings.push("Clear the stance for "+id+". Only discussion and debate speakers use it.");
     }
-    if (x.type==="debate" && (seats.length<2 || seats.some(id=>!spec.participants[id].stance)))
+    if (x.type==="debate" && (seats.length<2 || seats.some(id=>!spec.participants[id].stance?.trim())))
       warnings.push("Give at least two speakers a stance. The lead closes separately.");
     if (["independent","delphi"].includes(x.type) && spec.lead) warnings.push("Remove the lead for this exchange.");
     if (x.type==="critique" && !x.reviser) warnings.push("Choose the participant who will revise the draft.");

@@ -87,7 +87,7 @@ def resolve_prior(
             )
             if previous != (name, recipe_file):
                 continue
-            old = plan.Plan.model_validate(data)
+            old = plan.Plan.model_validate(data, context="saved_plan")
         except (store.StoreError, ValueError):
             # Candidate discovery only. Verify selected evidence and policy in full.
             continue

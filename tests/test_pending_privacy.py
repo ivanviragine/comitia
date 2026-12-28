@@ -442,7 +442,7 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     from test_scenarios import _installed_version
     from typer.testing import CliRunner
 
-    from comitia import cli, commands, host
+    from comitia import cli, commands, host, plan
 
     text = DIRECT.replace("reader:", "hidden_role:").replace(
         "exchange:", "  other: {human: true}\nexchange:"
@@ -455,7 +455,7 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
     monkeypatch.setattr(host, "under_agent", lambda env=None: hosted)
     if hosted:
-        monkeypatch.setenv("AI_AGENT", "test")
+        monkeypatch.setenv("CODEX_THREAD_ID", "test")
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
     assert result.exit_code == cli.EXIT_NOT_APPROVED
     combined = result.stdout + result.stderr
@@ -466,6 +466,56 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     def unavailable(request):
         raise OSError("hidden_role unavailable")
 
-    with pytest.raises(service.plan.PlanError, match="Preflight refused for private run") as exc:
+    with pytest.raises(plan.PlanError, match="Preflight refused for private run") as exc:
         service.resume(run, lambda _: pytest.fail("no approval"), preflight=unavailable)
     assert "hidden_role" not in str(exc.value)
+
+
+def test_worker_preflight_does_not_expose_roles_after_private_approval(project, monkeypatch):
+    from comitia import plan
+
+    text = DIRECT.replace("reader:", "hidden_role:").replace(
+        "exchange:", "  other: {human: true}\nexchange:"
+    )
+    run = prepare(project, text)
+    assert runner.execute(run, ask=Responses("private"))["status"] == "waiting"
+    request = runner.report(run)["pending"]
+    service.resume(
+        run, lambda _: "terminal", role=request["role"], request_id=request["id"], reply="answer"
+    )
+
+    def unavailable(_):
+        raise OSError("disk full")
+
+    # The second check is performed by the worker after resume commits.
+    revalidate = service.revalidate
+    monkeypatch.setattr(service, "revalidate", lambda run: revalidate(run, unavailable))
+    with pytest.raises(plan.PlanError, match="Preflight refused for private run") as exc:
+        service.execute(run)
+    assert "hidden_role" not in str(exc.value)
+    assert run.read_state()["reason"] == str(exc.value)
+
+
+def test_private_version_confirmation_binds_the_exact_seats(project):
+    text = PANEL.replace("tool: claude, authority: moderate", "human: true, authority: moderate")
+    run = prepare(project, text)
+    assert runner.execute(run)["status"] == "waiting"
+    versions = iter(["1.0.2", "1.0.0", "1.0.0", "1.0.2"])
+
+    def updated(request):
+        report = fake_preflight(request)
+        return report.model_copy(
+            update={
+                "provenance": report.provenance.model_copy(
+                    update={"installed_version": next(versions)}
+                )
+            }
+        )
+
+    page = web.Service(project.root, can_approve=True, preflight=updated, spawn=lambda _: None)
+    ref = str(run.id)
+    changes = page.resumption(ref)["version_changes"]
+    assert changes[0] == "claude changed from 1.0.0 to 1.0.2"
+    with pytest.raises(ApiError, match="versions changed"):
+        page.resume(ref, {"version_changes": changes})
+    assert run.read_state()["status"] == "waiting"

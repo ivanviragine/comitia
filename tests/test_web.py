@@ -342,7 +342,7 @@ class _Server:
 def _ui_started_by_an_agent(monkeypatch: pytest.MonkeyPatch) -> list[web.Service]:
     """`comitia ui` with no terminal of the user's; returns the service it would serve."""
     served: list[web.Service] = []
-    monkeypatch.setenv("AI_AGENT", "test")
+    monkeypatch.setenv("CODEX_THREAD_ID", "test")
     monkeypatch.setattr(cli, "_interactive", lambda: False)
     monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
     result = CliRunner().invoke(commands.app, ["ui", "--no-open"])

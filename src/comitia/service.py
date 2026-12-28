@@ -17,6 +17,10 @@ from comitia.settings import Approval, effective_approval, load_settings
 Approve = Callable[[Approval], str]
 
 _PREVIEW_KEY = secrets.token_bytes(32)
+_PRIVATE_REFUSAL = (
+    "Preflight refused for private run. Ask the owner to check the approved "
+    "inputs, provider routes, access and installed tools."
+)
 
 
 def load(root: Path, ref: str) -> contract.Recipe:
@@ -99,15 +103,20 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != run.read_state().get("approval"):
         raise plan.PlanError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
+    ledger = records.Ledger(run)
     checked = plan.recheck(
         p,
         inputs,
         preflight=preflight,
         approved=latest,
         resuming=bool(state.get("resuming")),
-        calls=records.Ledger(run).data["calls"] if p.capacity_seats else None,
+        calls=ledger.data["calls"] if p.capacity_seats else None,
     )
     if checked.refusals:
+        # The worker repeats preflight after approval, while the request or
+        # queued answer may still belong to a different reader.
+        if ledger.data["pending"] is not None or p.format == "delphi":
+            raise plan.PlanError(_PRIVATE_REFUSAL)
         raise plan.PlanError(" ".join(checked.refusals))
     if checked.versions != state.get("approved_versions", {}):
         raise plan.PlanError("Tool versions changed after approval. Resume to reapprove.")
@@ -142,10 +151,16 @@ def resume_versions(
     if checked.refusals:
         raise plan.PlanError(" ".join(checked.refusals))
     changes = []
+    private = hide_roles or p.format == "delphi"
     for who, version in checked.versions.items():
         seat = p.seat(who)
-        label = seat.tool if hide_roles or p.format == "delphi" else f"{who} ({seat.tool})"
+        label = seat.tool if private else f"{who} ({seat.tool})"
         changes.append(f"{label} changed from {seat.version} to {version}")
+    if private and changes:
+        # Different seats can share the same tool and versions. Bind the
+        # redacted CLI and browser confirmations to the exact preflight.
+        revision = records.digest([str(run.path), p.plan_id, checked.versions])[:16]
+        changes.append(f"Version confirmation ID {revision}")
     return checked.versions, changes
 
 
@@ -306,7 +321,7 @@ def resume(
             )
         except plan.PlanError:
             if hidden:
-                raise plan.PlanError("Preflight refused for private run.") from None
+                raise plan.PlanError(_PRIVATE_REFUSAL) from None
             raise
         if show_changes is not None:
             show_changes(changes)

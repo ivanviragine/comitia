@@ -217,7 +217,8 @@ def test_resume_reapproves_version_only_change(project):
         show_changes=shown.extend,
         **answer,
     )
-    assert shown == ["claude changed from 1.0.0 to 1.0.1"]
+    assert shown[0] == "claude changed from 1.0.0 to 1.0.1"
+    assert shown[1].startswith("Version confirmation ID ") and "analyst" not in str(shown)
     with pytest.raises(plan.PlanError, match="after approval"):
         service.revalidate(run, fake_preflight)
     service.revalidate(run, updated)

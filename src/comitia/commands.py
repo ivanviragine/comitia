@@ -244,7 +244,7 @@ def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
     def encode(change: str) -> str:
         return "".join(
             chr(b) if (chr(b).isalnum() and b < 128) or b in b".-" else f"_{b:02x}"
-            for b in change.replace(" ", "-").encode()
+            for b in change.encode()
         )
 
     return "-".join([f"run-{run}", token, *map(encode, changes)])
@@ -315,15 +315,16 @@ def resume(
             # The prompt the host shows is the command itself. Include the readable
             # changes there and require the complete argument to match exactly.
             expected = _version_confirmation(folder.id, token, changes)
+            summary = "\n".join(json.dumps(change)[1:-1] for change in changes)
             if (via is not None or confirm_versions is not None) and confirm_versions != expected:
                 cli._fail(
-                    "Review the tool version changes.\n" + "\n".join(changes) + "\n"
+                    f"Review the tool version changes.\n{summary}\n"
                     "To approve, repeat the resume command "
                     f"with this exact argument\n--confirm-versions {shlex.quote(expected)}",
                     code=cli.EXIT_NOT_APPROVED,
                     as_json=as_json,
                 )
-            typer.echo("\n".join(changes), err=True)
+            typer.echo(summary, err=True)
         elif confirm_versions is not None:
             cli._fail(
                 "Tool versions no longer differ. Review again without --confirm-versions.",

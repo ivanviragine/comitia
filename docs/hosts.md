@@ -23,7 +23,8 @@ nothing. A noninteractive process outside a coding agent needs an approval
 path to execute a checked plan under `host` or `strict`.
 
 If Comitia cannot read the parent process and finds no recognized agent or
-host marker, it cannot establish who approved a command. This can happen on
+Claude Code or Codex session marker, it cannot establish who approved a command.
+A generic `AI_AGENT` flag alone cannot identify a permission flow. This can happen on
 Windows. Under `host`, the command stops before launch and a browser started
 in that environment cannot approve a run. Use a terminal with readable
 process information or a recognized coding host.
