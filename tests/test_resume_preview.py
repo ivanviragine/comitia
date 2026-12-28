@@ -230,11 +230,12 @@ def test_terminal_displays_locked_work_before_approval(project, monkeypatch):
         return False
 
     monkeypatch.setattr(cli, "_confirm", decline)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: False)
     for choice, remaining in [("retry", 1), ("skip", 0)]:
         result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--uncertain", choice])
         assert result.exit_code == cli.EXIT_NOT_APPROVED
         assert "Approve resume?" in result.output
-        shown = result.output.split("Approve resume?")[0]
+        shown = result.stdout.split("Approve resume?")[0]
         assert "Keeps     response-reader" in shown
         assert f"at most {remaining} more" in shown and "PRIVATE" not in shown
         if choice == "skip":
@@ -253,6 +254,7 @@ def test_interactive_resume_does_not_reveal_private_schedule(project, monkeypatc
     run = prepare(project, BUNDLE)
     assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
     monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
     assert result.exit_code == cli.EXIT_NOT_APPROVED

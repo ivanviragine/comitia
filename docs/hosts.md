@@ -18,15 +18,22 @@ preserves any stricter approval already applied.
 | `none` | Comitia skips its confirmation prompt. | Comitia allows unattended execution. The host can still block a command. |
 
 These policies apply to starting and resuming runs, dismissing findings and
-approving posts. A plan preview starts no participants. A post preview sends
+approving posts. A terminal run shows the checked plan again before asking for approval. The
+prompt and preview use stderr when it is a terminal. If stderr is redirected,
+text commands use the interactive stdout instead. Keep stderr on the terminal
+for interactive `--json` approval. You can redirect stdout to a file and still
+review and approve the command on stderr.
+
+A plan preview starts no participants. A post preview sends
 nothing. A noninteractive process outside a coding agent needs an approval
 path to execute a checked plan under `host` or `strict`.
 
 On native Windows, open Command Prompt or PowerShell from Explorer or the packaged
 Windows Terminal (including Preview). Comitia checks the process chain and requires interactive input and
 output before offering a terminal prompt. A coding agent marker, an unknown
-launcher or a break in the chain prevents that prompt. The same check applies
-when starting the local browser for approval.
+launcher or a break in the chain prevents that prompt. Comitia applies this test when forecasting a strict run during `check`.
+The local browser requires a terminal on stdout to grant interactive approval,
+since that stream carries the private URL.
 
 For agent-launched commands on native Windows, Comitia checks the process
 tree for Antigravity CLI (`agy.exe`) or Cursor CLI (`cursor-agent.exe`) on

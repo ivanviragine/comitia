@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import signal
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -63,10 +65,17 @@ def root(
     """Run approved human and AI recipes."""
 
 
-def approve(command: str, as_json: bool) -> service.Approve:
+def approve(
+    command: str, as_json: bool, *, preview: Callable[[], str] | None = None
+) -> service.Approve:
     def ask(policy: Approval) -> str:
         return cli._approve(
-            cli._root(), command, f"Approve {command}?", as_json=as_json, approval=policy
+            cli._root(),
+            command,
+            f"Approve {command}?",
+            as_json=as_json,
+            approval=policy,
+            preview=preview,
         )
 
     return ask
@@ -119,12 +128,22 @@ def _unescape_word(value: str) -> str:
     return re.sub(rb"_([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()).decode()
 
 
-def _run_command(cmd: list[str]) -> str:
+def _run_argv(cmd: list[str]) -> list[str]:
+    # Shell quoting preserves terminal controls. Reuse the reversible encoding
+    # when printing them literally would change the approval screen.
     if sys.platform != "win32":
-        return shlex.join(cmd)
+        if all(word.isprintable() for word in cmd):
+            return cmd
+        # POSIX shells quote spaces and punctuation directly. Escape only
+        # control characters and the decoder's own escape marker.
+        encoded = [
+            "".join(c if c != "_" and c.isprintable() else _windows_word(c) for c in word)
+            for word in cmd
+        ]
+        return [*encoded, "--windows-args"]
     if all(re.fullmatch(r"[a-zA-Z0-9_.+-]+", word) for word in cmd):
-        return " ".join(cmd)
-    return " ".join([*map(_windows_word, cmd), "--windows-args"])
+        return cmd
+    return [*map(_windows_word, cmd), "--windows-args"]
 
 
 @app.command()
@@ -163,8 +182,16 @@ def check(
         cmd += ["--goal", p.goal]
     if p.launch_key and p.origin:
         cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
-    command = _run_command(cmd)
+    argv = _run_argv(cmd)
+    command = " ".join(argv) if sys.platform == "win32" else shlex.join(argv)
     command_warning = None
+    if sys.platform == "linux":
+        # Linux limits each exec argument (including the NUL) to 32 pages.
+        limit = 32 * os.sysconf("SC_PAGESIZE")
+        if any(len(os.fsencode(word)) >= limit for word in argv):
+            reason = "Run argument too long for Linux. Shorten the inputs or use comitia ui."
+            cli._out(as_json, {**p.preview(), "refusals": [reason]}, f"{text}\n! {reason}")
+            raise typer.Exit(cli.EXIT_REFUSED)
     if sys.platform == "win32":
         length = len(command.encode("utf-16-le")) // 2
         if length > 32766:
@@ -173,7 +200,7 @@ def check(
             raise typer.Exit(cli.EXIT_REFUSED)
         if length > 8191:
             command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
-    warning = host.check_warning(cli._root()) if p.approval == "strict" else None
+    warning = host.check_warning(cli._root(), as_json=as_json) if p.approval == "strict" else None
     if p.approval == "host":
         warning = host.grok_approval_refusal("run")
 
@@ -278,7 +305,8 @@ def run(
             as_json=as_json,
         )
     try:
-        folder = service.start(p, i, plan_id, approve("run", as_json))
+        ask = approve("run", as_json, preview=lambda: plan.render(p, i.instructions))
+        folder = service.start(p, i, plan_id, ask)
     except integration.ExistingLaunchError as previous:
         _show_report(previous.run, as_json)
         return
@@ -371,7 +399,22 @@ def resume(
     work: dict[str, Any] = {}
 
     def approve_resume(policy: Approval) -> str:
-        ask = approve("resume", as_json)
+        summary = ""
+
+        def preview() -> str:
+            # Under the lease, after preflight, on the same stream as the prompt.
+            lines = _work_lines(work)
+            if summary:
+                lines.insert(0, summary)
+            if uncertain:
+                lines.append(
+                    "Uncertain calls will be skipped."
+                    if uncertain == "skip"
+                    else "Retrying uncertain calls could duplicate work."
+                )
+            return "\n".join(lines)
+
+        ask = approve("resume", as_json, preview=preview)
         via = None
         if changes:
             # Check the host's existing approval path before suggesting a retry.
@@ -392,23 +435,14 @@ def resume(
                     code=cli.EXIT_NOT_APPROVED,
                     as_json=as_json,
                 )
-            typer.echo(summary, err=True)
+            if via is not None or policy == "none":
+                typer.echo(summary, err=True)
         elif confirm_versions is not None:
             cli._fail(
                 "Tool versions no longer differ. Review again without --confirm-versions.",
                 code=cli.EXIT_NOT_APPROVED,
                 as_json=as_json,
             )
-        if policy != "none" and cli._interactive():
-            # Called under the execution lease, after preflight, before approval.
-            lines = _work_lines(work)
-            if uncertain:
-                lines.append(
-                    "Uncertain calls will be skipped."
-                    if uncertain == "skip"
-                    else "Retrying uncertain calls could duplicate work."
-                )
-            typer.echo("\n".join(lines), err=True)
         return via if via is not None else ask(policy)
 
     try:

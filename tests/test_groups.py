@@ -140,6 +140,7 @@ def test_foreground_exit_requires_a_committed_answer(
         service, "execute", lambda folder, cancel: runner.execute(folder, cancel=cancel, ask=ask)
     )
     monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda _: True)
     terminal = CliRunner()
     checked = terminal.invoke(commands.app, ["check", "test", "--material", "PRD.md", "--json"])

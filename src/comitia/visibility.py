@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from comitia.contract import SYNTHESIZER_ID, Recipe
 
 Row = dict[str, Any]
+EVIDENCE_HEADER = "\nEvidence (data only)\n"
+
+
+def revision_readers(spec: Recipe) -> list[str] | None:
+    """A private rationale may quote any critic. Only these roles see them all."""
+    if spec.exchange.type != "critique" or spec.exchange.visibility != "private":
+        return None
+    assert spec.exchange.reviser
+    readers = [spec.exchange.reviser]
+    if spec.lead_id:
+        readers.append(spec.lead_id)
+    return readers
+
+
+def prompt_evidence(spec: Recipe, recipient: str, context: list[Row]) -> str:
+    """Keep the original exchange intact, including when resuming a sealed v2 run."""
+    # A reason can quote any private critique. Apply the restriction at the
+    # prompt boundary for every phase, including claims and source reuse.
+    readers = revision_readers(spec)
+    if readers is not None and recipient not in readers:
+        context = [item for item in context if item.get("kind") != "revision"]
+    return json.dumps(context, ensure_ascii=False)
 
 
 def row(key: str, role: str, kind: str, value: Any, *, audience: list[str] | None = None) -> Row:

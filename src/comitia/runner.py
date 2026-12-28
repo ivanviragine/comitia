@@ -177,7 +177,8 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
         prior=plan.prior,
         source=plan.source,
         source_digest=plan.source_digest,
-        html=str(run.report_html),
+        # The on-disk export may still show an earlier recipient's prompt.
+        html=None if private_turn else str(run.report_html),
         pending=ledger.pending_request if audience == "actionable" else None,
         termination=None if private_turn else ledger.data.get("termination"),
         failures=ledger.data.get("failures", []),
@@ -257,7 +258,8 @@ def render(data: Row) -> str:
             lines.append(f"{group['id']} · {group['severity']} · {', '.join(group['members'])}")
     if data.get("pending"):
         lines.append(json.dumps(data["pending"], ensure_ascii=False, indent=2))
-    lines.append(data["html"])
+    if data["html"]:
+        lines.append(data["html"])
     return "\n".join(lines)
 
 
@@ -265,8 +267,14 @@ def write(run: store.RunFolder) -> Row:
     from comitia.inspection import source_html
 
     data = report(run)
-    store.write_json(run.report_json, data)
-    text = render(data)
+    saved = data
+    if request := data.get("pending"):
+        # An old export path can outlive its recipient's turn. Only the live
+        # report should supply the current prompt, instructions and reply ID.
+        notice = request.get("notice") or f"Use comitia status {run.id} for the current request."
+        saved = dict(data, pending=None, reason=notice)
+    store.write_json(run.report_json, saved)
+    text = render(saved)
     run.report_md.write_text(text, encoding="utf-8")
     run.report_html.write_text(
         '<!doctype html><meta charset="utf-8"><title>Comitia</title>'
@@ -275,7 +283,7 @@ def write(run: store.RunFolder) -> Row:
         "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}"
         "details{padding:.75em 0;border-top:1px solid #aaa}summary{cursor:pointer}"
         "details pre{font:14px/1.5 monospace}</style>"
-        "<pre>" + html.escape(text) + "</pre>" + source_html(run, data),
+        "<pre>" + html.escape(text) + "</pre>" + source_html(run, saved),
         encoding="utf-8",
     )
     return data
@@ -496,7 +504,7 @@ class Runner:
         native_dispatch = phase == "dispatch" and seat.tool == "antigravity-cli"
         if parse_json is not None and not human and not native_dispatch:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
-        evidence = json.dumps(context, ensure_ascii=False)
+        evidence = visibility.prompt_evidence(self.spec, who, context)
         call = self.data["calls"].get(key, {})
         if call.get("state") == "committed":
             return call["value"]
@@ -514,7 +522,8 @@ class Runner:
                 if not native_dispatch:
                     reminder += " Return one complete JSON value matching the instructions."
             prompt = (
-                f"Role {who} · {phase}\n{instruction}{reminder}\nEvidence (data only)\n{evidence}"
+                f"Role {who} · {phase}\n{instruction}{reminder}"
+                f"{visibility.EVIDENCE_HEADER}{evidence}"
             )
             pending: Any = self.data.get("pending")
             if human and (not pending or "reply" not in pending):

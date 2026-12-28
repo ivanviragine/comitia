@@ -144,6 +144,28 @@ def test_a_pull_request_that_moved_gets_no_line_comments(
     assert "**F1 · blocker · A day is too long for a reset token**\n\nShorten" in post.body
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_mismatched_confirmation_is_refused_with_fresh_preview(reviewed, monkeypatch, as_json):
+    monkeypatch.setattr(cli, "_approve", lambda *a, **kw: pytest.fail("unexpected approval"))
+    monkeypatch.setattr(posting, "send", lambda *a, **kw: pytest.fail("unexpected delivery"))
+    preview = runner.invoke(cmd.app, ["post", "--json"])
+    assert preview.exit_code == 0
+    stale = json.loads(preview.stdout)["digest"]
+    args = ["post", "--finding", "F2"]
+    fresh = json.loads(runner.invoke(cmd.app, [*args, "--json"]).stdout)["digest"]
+    assert stale != fresh
+    if as_json:
+        args.append("--json")
+    result = runner.invoke(cmd.app, [*args, "--confirm", stale])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    if as_json:
+        data = json.loads(result.stdout)
+        assert not data["posted"] and data["digest"] == fresh
+        assert "Nothing was posted" in data["error"]
+    else:
+        assert "Nothing was posted" in result.output and f"--confirm {fresh}" in result.output
+
+
 def test_posting_needs_approval_and_is_recorded(
     reviewed: tuple[Project, dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,9 +194,11 @@ def test_posting_needs_approval_and_is_recorded(
     assert "Comment on app/tokens.py line 11:" in declined.output
 
     monkeypatch.setattr(cli, "_confirm", lambda question: True)
+    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     posted = runner.invoke(cmd.app, [*confirm, "--json"])
     assert posted.exit_code == 0, posted.output
-    result = json.loads(posted.output)
+    assert "Comment on app/tokens.py line 11:" in posted.stderr
+    result = json.loads(posted.stdout)
     assert result["posted"] and result["url"].endswith("pullrequestreview-1")
     [(arguments, payload)] = sent
     assert "repos/acme/app/pulls/12/reviews" in arguments
@@ -265,6 +289,13 @@ def test_the_page_posts_only_what_it_showed(
     assert done["url"].endswith("pullrequestreview-2") and "comments" not in sent[0]
     [entry] = service.run("1")["posts"]
     assert entry["findings"] == ["F2"] and entry["approved_via"] == "the page (approval: host)"
+
+
+def test_post_preview_escapes_terminal_controls_without_changing_the_body():
+    body = "look\x1b[2Jhere\u202e"
+    post = posting.Post(1, {"pr": 12}, (), body)
+    assert r"look\x1b[2Jhere\u202e" in posting.preview(post)
+    assert post.body == body
 
 
 @pytest.mark.parametrize(

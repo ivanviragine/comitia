@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -46,11 +47,23 @@ def _fail(message: str, *, code: int = EXIT_ERROR, as_json: bool = False) -> NoR
 
 def _interactive() -> bool:
     """Whether the user is at this terminal. One a coding agent may have made does not count."""
-    return sys.stdin.isatty() and sys.stdout.isatty() and host.personal_terminal()
+    return host.interactive_terminal()
+
+
+def _prompt_stderr() -> bool:
+    """Leave stdout free for JSON when stderr reaches the terminal."""
+    return sys.stderr is not None and sys.stderr.isatty()
 
 
 def _confirm(question: str) -> bool:
-    return typer.confirm(question, default=False)
+    # input(prompt) can write to the C stderr when stdin and stdout are TTYs.
+    # Print explicitly so a redirected stream cannot swallow the question.
+    while True:
+        typer.echo(f"{question} [y/N]: ", nl=False, err=_prompt_stderr())
+        answer = sys.stdin.readline().strip().lower()
+        if answer in {"", "n", "no", "y", "yes"}:
+            return answer in {"y", "yes"}
+        typer.echo("Please enter y or n.", err=_prompt_stderr())
 
 
 def _root() -> Path:
@@ -65,7 +78,15 @@ def _approval_policy(root: Path, *, as_json: bool) -> Approval:
         _fail(str(exc), as_json=as_json)
 
 
-def _approve(root: Path, command: str, question: str, *, as_json: bool, approval: Approval) -> str:
+def _approve(
+    root: Path,
+    command: str,
+    question: str,
+    *,
+    as_json: bool,
+    approval: Approval,
+    preview: Callable[[], str] | None = None,
+) -> str:
     """Get approval as the policy says, or refuse; returns how it was given.
 
     ``none``: nobody is asked. ``host``: the user's terminal asks; under a coding agent,
@@ -77,11 +98,19 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
         return "approval: none (.comitia.yml)"
     if reason := host.grok_approval_refusal(command):
         _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
+    if _interactive():
+        if as_json and not _prompt_stderr():
+            _fail(
+                "Approval requires a visible prompt. Remove --json or keep stderr on the terminal.",
+                code=EXIT_NOT_APPROVED,
+                as_json=True,
+            )
+        if preview is not None:
+            typer.echo(preview(), err=_prompt_stderr())
+        if not _confirm(question):
+            _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
+        return "the terminal"
     if approval == "host":
-        if _interactive():
-            if not _confirm(question):
-                _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
-            return "the terminal"
         if host.under_agent():
             # An unreadable parent also makes under_agent() return True.
             agent = host.agent_name()
@@ -99,10 +128,6 @@ def _approve(root: Path, command: str, question: str, *, as_json: bool, approval
             code=EXIT_NOT_APPROVED,
             as_json=as_json,
         )
-    if _interactive():
-        if not _confirm(question):
-            _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
-        return "the terminal"
     # The command as given, so a host's rules judge exactly what is about to run.
     reason = host.refusal(root, command, invocation=[host.COMMAND, *sys.argv[1:]])
     if reason is None:
@@ -390,23 +415,31 @@ def post(
         )
         _out(as_json, {**described, "posted": False}, note_ + posting.markdown(composed))
         return
-    if store.read_json(folder.plan).get("version") == 2 and confirm != composed.digest:
+    if confirm != composed.digest:
+        stale = confirm is not None
+        error = "Confirmation does not match the current preview. Nothing was posted."
         _out(
             as_json,
-            {**described, "posted": False},
-            posting.preview(composed) + f"\nUse --confirm {composed.digest} to post.",
+            {**described, "posted": False, **({"error": error} if stale else {})},
+            (error + "\n" if stale else "")
+            + posting.preview(composed)
+            + f"\nUse --confirm {composed.digest} to post.",
         )
+        if stale:
+            raise typer.Exit(EXIT_NOT_APPROVED)
         return
-    if not as_json:
+    policy = effective_approval(
+        _approval_policy(root, as_json=as_json), records.saved_approval(folder)
+    )
+    if not as_json and (policy == "none" or not _interactive()):
         typer.echo(posting.preview(composed) + "\n")
     via = _approve(
         root,
         "post",
         f"Post this review of {len(composed.findings)} findings to {composed.where}?",
         as_json=as_json,
-        approval=effective_approval(
-            _approval_policy(root, as_json=as_json), records.saved_approval(folder)
-        ),
+        approval=policy,
+        preview=lambda: posting.preview(composed),
     )
     try:
         url = posting.send(root, folder, composed, approved_via=via)
@@ -551,7 +584,9 @@ def ui(
     """Open the page: start reviews, watch them, read reports, edit recipes."""
     from comitia import web
 
-    interactive = _interactive()
+    # The UI prints its approval-capable URL to stdout. Keep requiring that
+    # stream to be a terminal even when CLI prompts can go to stderr.
+    interactive = sys.stdout is not None and sys.stdout.isatty() and _interactive()
     root = _root()
     # Under `host` and `none` the host let `comitia ui` start, as it lets any command.
     policy = _approval_policy(root, as_json=False)

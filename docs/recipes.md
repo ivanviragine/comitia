@@ -128,7 +128,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `critique` | 2–16 | Supply one initial file. Set `reviser` to a participant other than the lead. At least one critic must remain. The reviser supplies a full replacement and reason, even when stopping early. |
 | `delphi` | 2–16 | Private numeric estimates only. A round below `minimum` ends the exchange without publishing that round’s aggregate. |
 
-- `visibility` defaults to `private`. Choose `shared` to let peers read earlier turns when scheduled. Private questions reach the selected recipients. Replies reach the lead. Private critiques also reach the reviser. A published transcript can expose directed turns to the owner. Delphi always requires private visibility.
+- `visibility` defaults to `private`. Choose `shared` to let peers read earlier turns when scheduled. Private questions reach the selected recipients. Replies reach the lead. In a private critique, the reviser and any closing lead see all critiques and revision reasons. Critics see their own feedback and the next draft. Keep confidential details out of the draft itself. A published transcript can expose directed turns to the owner. Delphi always requires private visibility.
 - `max_rounds` defaults to 4 and accepts 1–20. It limits questions in a consultation or panel, with a separate closing turn. Independent always uses one round. Debate defaults to 3 and requires exactly 3.
 - Delphi’s `minimum` defaults to 3 and must be between 2 and the respondent count. Set it to 2 for two respondents. `statistic` defaults to `median` and also accepts `mean`. `precision` sets decimal places from 0–8 and defaults to 2. A small group can reveal individual estimates.
 

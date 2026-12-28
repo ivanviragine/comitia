@@ -32,6 +32,20 @@ def test_worker_liveness_does_not_signal_the_process():
     assert not control.alive(-1)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires native console signals")
+def test_background_worker_survives_console_interrupt(tmp_path):
+    from pathlib import Path
+
+    # The probe allocates its own console, separate from the test runner.
+    subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("windows_console_probe.py"))],
+        cwd=tmp_path,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        check=True,
+        timeout=45,
+    )
+
+
 def test_browser_create_edit_and_delete(project):
     target = drafts.edit(project.root, "saved", {"new": True}, DIRECT)
     assert target == drafts.project_files(project.root)["saved"]
@@ -380,6 +394,20 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
         return ((1 if p == terminal_app else 0, p) for p in parents)
 
     monkeypatch.setattr(host, "_windows_parents", chain)
+    # Crossby cannot read native Windows processes even for a personal shell.
+    monkeypatch.setattr(host, "_parents_unreadable", lambda: True)
+    assert host.check_warning(project.root) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.stderr, "isatty", lambda: False)
+        assert "stderr" in host.check_warning(project.root, as_json=True)
+        patch.setattr(sys.stdout, "isatty", lambda: False)
+        assert not cli._interactive()
+        patch.setattr(sys.stderr, "isatty", lambda: True)
+        assert cli._interactive()
+        assert host.check_warning(project.root, as_json=True) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.stdin, "isatty", lambda: False)
+        assert host.check_warning(project.root) is not None
     questions = []
     monkeypatch.setattr(cli, "_confirm", lambda question: questions.append(question) or True)
     assert cli._approve(project.root, "run", "Proceed?", as_json=False, approval=policy) == (
@@ -392,10 +420,12 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
     explorer = "C:/Windows/Explorer.exe"
     parents[:] = ["uv.exe", "cmd.exe", explorer]
     assert cli._interactive()
+    assert host.check_warning(project.root) is None
     for marker in ["AI_AGENT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CLAUDECODE"]:
         with monkeypatch.context() as patch:
             patch.setenv(marker, "1")
             assert not cli._interactive()
+            assert host.check_warning(project.root) is not None
     for unknown in [
         [],
         ["pwsh.exe"],

@@ -446,6 +446,16 @@ def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def interactive_terminal() -> bool:
+    """Use the same terminal test for the approval forecast and the prompt."""
+    return (
+        sys.stdin is not None
+        and sys.stdin.isatty()
+        and any(stream is not None and stream.isatty() for stream in (sys.stderr, sys.stdout))
+        and personal_terminal()
+    )
+
+
 def personal_terminal() -> bool:
     """Whether a TTY can ask the user. This never grants host approval."""
     if sys.platform != "win32":
@@ -769,12 +779,16 @@ def refusal(
 
 
 def check_warning(
-    root: Path, env: Mapping[str, str] | None = None, *, command: str = "run"
+    root: Path, env: Mapping[str, str] | None = None, *, command: str = "run", as_json: bool = False
 ) -> str | None:
     """Said by ``check`` under an agent host when the command it prints would be refused.
 
     Also where comitia may run under one it cannot see, such as inside Codex's sandbox.
     """
+    if sys.platform == "win32" and env is None and interactive_terminal():
+        if as_json and (sys.stderr is None or not sys.stderr.isatty()):
+            return "For interactive --json approval, keep stderr on the terminal."
+        return None
     environment = os.environ if env is None else env
     if (
         host_name(environment) != "Claude Code"

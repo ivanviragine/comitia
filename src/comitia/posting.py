@@ -22,7 +22,7 @@ from crossby.api import company_name
 
 from comitia import control, diffs, records, store
 from comitia import findings as fd
-from comitia.plan import Plan
+from comitia.plan import Plan, terminal_lines
 from comitia.recipe import public_name
 
 _TIMEOUT = 60
@@ -294,7 +294,7 @@ def preview(post: Post) -> str:
         side = "" if comment.side == "RIGHT" else " (removed line)"
         lines += ["", f"Comment on {comment.path} line {comment.line}{side}:", ""]
         lines += [f"  {line}" if line else "" for line in comment.body.splitlines()]
-    return "\n".join(lines)
+    return terminal_lines(lines)
 
 
 # -- sending ---------------------------------------------------------------------
