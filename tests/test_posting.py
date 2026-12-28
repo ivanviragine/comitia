@@ -144,6 +144,28 @@ def test_a_pull_request_that_moved_gets_no_line_comments(
     assert "**F1 · blocker · A day is too long for a reset token**\n\nShorten" in post.body
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_mismatched_confirmation_is_refused_with_fresh_preview(reviewed, monkeypatch, as_json):
+    monkeypatch.setattr(cli, "_approve", lambda *a, **kw: pytest.fail("unexpected approval"))
+    monkeypatch.setattr(posting, "send", lambda *a, **kw: pytest.fail("unexpected delivery"))
+    preview = runner.invoke(cmd.app, ["post", "--json"])
+    assert preview.exit_code == 0
+    stale = json.loads(preview.stdout)["digest"]
+    args = ["post", "--finding", "F2"]
+    fresh = json.loads(runner.invoke(cmd.app, [*args, "--json"]).stdout)["digest"]
+    assert stale != fresh
+    if as_json:
+        args.append("--json")
+    result = runner.invoke(cmd.app, [*args, "--confirm", stale])
+    assert result.exit_code == cli.EXIT_NOT_APPROVED
+    if as_json:
+        data = json.loads(result.stdout)
+        assert not data["posted"] and data["digest"] == fresh
+        assert "Nothing was posted" in data["error"]
+    else:
+        assert "Nothing was posted" in result.output and f"--confirm {fresh}" in result.output
+
+
 def test_posting_needs_approval_and_is_recorded(
     reviewed: tuple[Project, dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -446,6 +446,11 @@ def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
+def interactive_terminal() -> bool:
+    """Use the same terminal test for the approval forecast and the prompt."""
+    return sys.stdin.isatty() and sys.stdout.isatty() and personal_terminal()
+
+
 def personal_terminal() -> bool:
     """Whether a TTY can ask the user. This never grants host approval."""
     if sys.platform != "win32":
@@ -775,6 +780,8 @@ def check_warning(
 
     Also where comitia may run under one it cannot see, such as inside Codex's sandbox.
     """
+    if sys.platform == "win32" and env is None and interactive_terminal():
+        return None
     environment = os.environ if env is None else env
     if (
         host_name(environment) != "Claude Code"

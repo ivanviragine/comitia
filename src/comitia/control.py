@@ -30,15 +30,21 @@ class ControlError(Exception):
 
 def spawn_background(run: store.RunFolder) -> None:
     """Execute a prepared, approved run in a process of its own."""
-    log = (run.path / "run.log").open("ab")
-    subprocess.Popen(
-        [sys.executable, "-m", "comitia", "execute", str(run.id)],
-        cwd=run.root,
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=log,
-        start_new_session=True,
-    )
+    # Ctrl+C in the UI or launching terminal must not cancel approved work.
+    # start_new_session only isolates the worker on POSIX.
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+    with (run.path / "run.log").open("ab") as log:
+        subprocess.Popen(
+            [sys.executable, "-m", "comitia", "execute", str(run.id)],
+            cwd=run.root,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=sys.platform != "win32",
+            creationflags=flags,
+        )
 
 
 def alive(pid: Any) -> bool:

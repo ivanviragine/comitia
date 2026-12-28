@@ -470,6 +470,23 @@ def test_the_same_without_an_agent(commands: Project, monkeypatch: pytest.Monkey
     assert result.exit_code == 0 and "Gate 1 has no owner" in result.output
 
 
+@pytest.mark.parametrize("policy", ["host", "strict"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_terminal_run_shows_bound_plan_before_asking(commands, monkeypatch, policy, as_json):
+    commands.write(".comitia.yml", f"approval: {policy}\n")
+    checked = _check()
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    args = ["run", "review", "--material", "PRD.md", "--plan", checked["plan_id"]]
+    result = runner.invoke(cmd.app, [*args, *(["--json"] if as_json else [])], input="n\n")
+    assert result.exit_code == cli.EXIT_NOT_APPROVED, result.output
+    before, prompt, _ = result.stderr.partition("Approve run?")
+    assert prompt and checked["plan_id"] in before
+    assert "PRD.md" in before and f"Sessions: at most {checked['max_sessions']}" in before
+    if as_json:
+        assert "Not approved" in json.loads(result.stdout)["error"]
+    assert not store.run_ids(commands.root)
+
+
 def test_a_run_records_its_approval(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda question: True)

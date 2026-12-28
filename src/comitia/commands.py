@@ -8,6 +8,7 @@ import shlex
 import signal
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -63,10 +64,17 @@ def root(
     """Run approved human and AI recipes."""
 
 
-def approve(command: str, as_json: bool) -> service.Approve:
+def approve(
+    command: str, as_json: bool, *, preview: Callable[[], str] | None = None
+) -> service.Approve:
     def ask(policy: Approval) -> str:
         return cli._approve(
-            cli._root(), command, f"Approve {command}?", as_json=as_json, approval=policy
+            cli._root(),
+            command,
+            f"Approve {command}?",
+            as_json=as_json,
+            approval=policy,
+            preview=preview,
         )
 
     return ask
@@ -278,7 +286,8 @@ def run(
             as_json=as_json,
         )
     try:
-        folder = service.start(p, i, plan_id, approve("run", as_json))
+        ask = approve("run", as_json, preview=lambda: plan.render(p, i.instructions))
+        folder = service.start(p, i, plan_id, ask)
     except integration.ExistingLaunchError as previous:
         _show_report(previous.run, as_json)
         return

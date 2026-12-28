@@ -25,8 +25,8 @@ path to execute a checked plan under `host` or `strict`.
 On native Windows, open Command Prompt or PowerShell from Explorer or the packaged
 Windows Terminal (including Preview). Comitia checks the process chain and requires interactive input and
 output before offering a terminal prompt. A coding agent marker, an unknown
-launcher or a break in the chain prevents that prompt. The same check applies
-when starting the local browser for approval.
+launcher or a break in the chain prevents that prompt. Comitia uses this same test when
+forecasting a strict run during `check` and when starting the local browser for approval.
 
 For agent-launched commands on native Windows, Comitia checks the process
 tree for Antigravity CLI (`agy.exe`) or Cursor CLI (`cursor-agent.exe`) on

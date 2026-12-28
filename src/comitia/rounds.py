@@ -46,6 +46,12 @@ class Revision(BaseModel):
 def critique(work: Runner) -> None:
     reviser = work.spec.exchange.reviser
     assert reviser
+    # A rationale can quote any private critique. Only the reviser and the
+    # closing lead are entitled to all of them. The new draft stays shared.
+    private = work.plan.visibility == "private"
+    readers = [reviser]
+    if work.spec.lead_id:
+        readers.append(work.spec.lead_id)
     initial = next(iter(work.inputs.material.values()))
     work.rows.append(visibility.row("v0", "owner", "artifact", initial))
     for n in range(work.spec.exchange.max_rounds):
@@ -64,16 +70,13 @@ def critique(work: Runner) -> None:
                 turn_action=dict(kind="text", round=n + 1, base=version),
             )
             if comment is not None:
-                audience = None if work.plan.visibility == "shared" else [who, reviser]
-                if audience is not None and work.spec.lead_id:
-                    audience.append(work.spec.lead_id)
                 work.rows.append(
                     visibility.row(
                         key,
                         who,
                         "shared_turns",
                         {"version": version, "critique": comment},
-                        audience=audience,
+                        audience=[who, *readers] if private else None,
                     )
                 )
 
@@ -109,6 +112,7 @@ def critique(work: Runner) -> None:
                 reviser,
                 "revision",
                 {"base": version, "version": key, "reason": result["reason"]},
+                audience=readers if private else None,
             )
         )
         if result["stop"]:
