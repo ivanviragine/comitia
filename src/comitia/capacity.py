@@ -367,8 +367,10 @@ def allocate(
                 ):
                     refusals.append(
                         f"{who}: no candidate combines workspace isolation with verified quota. "
-                        "Remove capacity_candidates for this role and choose a fixed tool "
-                        "that enforces isolation, such as Claude Code. Check the new plan."
+                        "For Claude Code, check the Claude.ai login and use explicit "
+                        "Sonnet or Opus model IDs. "
+                        "Remove capacity_candidates to use a fixed tool that enforces "
+                        "isolation. Check the new plan."
                     )
                     viable_groups.append(group[:1])
                     continue

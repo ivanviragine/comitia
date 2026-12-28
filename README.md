@@ -183,7 +183,7 @@ For a document, use a template containing `$body`. A custom output takes a flat 
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort. For approvals under Grok Build, run Comitia in your own terminal or start the browser there.
 
-To compare quota across accounts, give an eligible AI participant or lead up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
+To compare models by available quota, give an eligible AI participant, lead or synthesizer up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
 
 ```yaml
 tool: grok
@@ -194,9 +194,11 @@ capacity_candidates:
 
 `comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
 
-Automatic selection requires a verified model-to-pool mapping. Crossby 0.91 supports this for specific Grok Build and Antigravity models. A visible account balance alone does not establish that mapping. For example, the provider may label a pool “Gemini Neon” while the CLI accepts `gemini-4-neon`. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
+Automatic selection requires a verified model-to-pool mapping. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
-**Isolated roles.** Crossby 0.91 has no tool that both enforces workspace isolation and reports a verified model quota pool. For AI synthesizers, Delphi respondents and other roles requiring isolated reads, omit `capacity_candidates` and use a fixed tool that passes isolation checks, such as `tool: claude`. You can still compare quota for other eligible roles in the same recipe. Check the plan before approving it.
+**Isolated roles.** AI synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes and Crossby can verify the signed-in Claude.ai subscription. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
+
+If quota verification fails, check your login and the model IDs. You can omit `capacity_candidates` to propose a fixed tool that passes isolation checks. Review the new plan before running it.
 
 A private recheck budgets judgments only for eligible authors. In a shared review, all reviewers may be asked about open findings. The session limit remains a conservative ceiling.
 
