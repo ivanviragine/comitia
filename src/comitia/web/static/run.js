@@ -356,6 +356,7 @@ function postSection(data, reload, current) {
     // h() flattens lists of nodes; replaceChildren alone would print them as text.
     box.replaceChildren(...h("div", {},
       pick(),
+      shown.pr ? h("p", { class: "notice" }, "Posting to ", h("strong", {}, shown.to)) : null,
       shown.warnings.map((warning) => h("div", { class: "notice" }, warning)),
       h("div", { class: "card stack" },
         h("p", { class: "label" }, shown.pr ? `Review body, as it will appear on PR #${shown.pr}` : "As Markdown"),

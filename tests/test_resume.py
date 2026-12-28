@@ -232,3 +232,44 @@ def test_resume_reapproves_version_only_change(project):
         service.revalidate(run, fake_preflight)
     service.revalidate(run, updated)
     assert runner.execute(run, ask=Responses())["status"] == "done"
+
+
+def test_expiry_during_approval_does_not_queue_a_reply(project, monkeypatch):
+    from types import SimpleNamespace
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    pending = runner.report(run)["pending"]
+
+    def approve(_):
+        monkeypatch.setattr(service, "time", SimpleNamespace(time=lambda: pending["expires"]))
+        return "user"
+
+    with pytest.raises(plan.PlanError, match="Stale"):
+        service.resume(run, approve, role="reader", request_id=pending["id"], reply="too late")
+    assert run.read_state()["status"] == "waiting"
+    assert "reply" not in records.Ledger(run).data["pending"]
+
+
+def test_competing_worker_cannot_record_a_startup_failure(project, monkeypatch):
+    run = prepare(project)
+    run.update_state(approved_via="user")
+    monkeypatch.setattr(service, "revalidate", lambda _: pytest.fail("preflight without lease"))
+    with records.lease(run), pytest.raises(store.StoreError, match="owned"):
+        service.execute(run)
+    assert run.read_state()["status"] == "starting"
+
+
+def test_committed_response_survives_interruption_during_usage_lookup(project, monkeypatch):
+    run = prepare(project)
+
+    def interrupt(**kwargs):
+        raise OSError("stopped during accounting")
+
+    monkeypatch.setattr(runner.usage, "record", interrupt)
+    assert runner.execute(run, ask=Responses("paid answer"))["status"] == "failed"
+    ledger = records.Ledger(run)
+    assert not ledger.uncertain(records.verify_plan(run))
+    assert next(iter(ledger.data["calls"].values()))["value"] == "paid answer"
+    service.resume(run, lambda _: "user")
+    assert runner.execute(run, ask=Responses())["status"] == "done"

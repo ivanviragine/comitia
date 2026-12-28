@@ -289,9 +289,17 @@ def recheck(
             if digest not in keys:
                 label = f"original-{len(keys) + 1}"
                 keys[digest] = label
-                originals[label] = (
-                    origin if "draft" in origin else work.plan.material_evidence(origin)
-                )
+                if "draft" in origin:
+                    originals[label] = origin
+                elif work.plan.origin:
+                    # Integrations track one document across renames. Its
+                    # captured key is 1-<original basename>, even generations later.
+                    originals[label] = [
+                        {"name": key.removeprefix("1-"), "text": text}
+                        for key, text in origin.items()
+                    ]
+                else:
+                    originals[label] = work.plan.material_evidence(origin)
             references[fid] = keys[digest]
         context = [
             *visibility.project(work.rows, who),

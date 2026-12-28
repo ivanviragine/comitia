@@ -13,6 +13,10 @@ from pathlib import Path
 from comitia import store
 
 
+class BusyError(store.StoreError):
+    """A different process holds a non-blocking lock."""
+
+
 class WaitCancelledError(Exception):
     """The worker stopped before it could publish under the handoff lock."""
 
@@ -43,7 +47,7 @@ def exclusive(
                 if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                     raise
                 if not wait:
-                    raise store.StoreError("Execution already owned") from exc
+                    raise BusyError("Execution already owned") from exc
                 if cancel is None:
                     time.sleep(0.05)
                 elif cancel.wait(0.05):

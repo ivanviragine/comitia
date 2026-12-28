@@ -30,6 +30,7 @@ from comitia import (
     diffs,
     host,
     inspection,
+    locking,
     posting,
     recipe,
     records,
@@ -192,11 +193,11 @@ class Service:
         raise ApiError(404, f"No recipe `{name}`.")
 
     def recipe(self, name: str) -> dict[str, Any]:
-        source, text, _ = self._recipe_text(name)
+        source, text, filename = self._recipe_text(name)
         return {
             "name": name,
             "source": source,
-            "revision": drafts.revision(text),
+            "revision": drafts.revision(text, filename),
             **self.validate({"text": text}),
         }
 
@@ -255,7 +256,11 @@ class Service:
         if checked["error"] or checked["text"] is None:
             raise ApiError(400, checked["error"] or "The recipe is empty.")
         path = self._edit_recipe(name, payload, checked["text"])
-        return {"name": name, "path": str(path), "revision": drafts.revision(checked["text"])}
+        return {
+            "name": name,
+            "path": str(path),
+            "revision": drafts.revision(checked["text"], path.name),
+        }
 
     def delete_recipe(self, name: str, payload: dict[str, Any]) -> dict[str, Any]:
         self._edit_recipe(name, payload, None)
@@ -352,7 +357,7 @@ class Service:
             if "expected_revision" in payload and origin != "project":
                 raise ApiError(409, "Saved project recipe was removed. Reload the catalog.")
             if "expected_revision" in payload and payload["expected_revision"] != drafts.revision(
-                text
+                text, filename
             ):
                 raise ApiError(409, "Saved recipe changed. Reload or save a copy before checking.")
             if payload.get("origin", origin) != origin:
@@ -561,6 +566,9 @@ class Service:
                         "second": where(after.get(finding_id)),
                     }
                 )
+        # Loading the other side or its lineage may span a human handoff.
+        self._require_no_pending(older)
+        self._require_no_pending(newer)
         return {"runs": sides, "related": related, "rows": rows}
 
     def resumption(self, reference: str, uncertain: str | None = None) -> dict[str, Any]:
@@ -729,11 +737,11 @@ class Service:
             if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
             p, _ = records.verify(folder)
-            data = runner.report(folder)
+            data = runner.report(folder, verified=p)
             data["can_approve"] = self._can_approve(
                 effective_approval(self._project_approval(), records.saved_approval(folder, p))
             )
-            seats = control.progress(folder) if before[0] == "owner" else []
+            seats = control.progress(folder, verified=p) if before[0] == "owner" else []
         except records.HistoricalRunError as exc:
             raise ApiError(410, str(exc)) from exc
         except (
@@ -908,6 +916,12 @@ class Service:
 
     # -- sending findings out ----------------------------------------------------------
 
+    def _saved_policy(self, folder: store.RunFolder) -> Approval:
+        try:
+            return effective_approval(self._project_approval(), records.saved_approval(folder))
+        except (planning.PlanError, store.StoreError) as exc:
+            raise ApiError(409, str(exc)) from None
+
     def _composed(
         self, reference: str, payload: dict[str, Any], *, preview: bool = False
     ) -> tuple[store.RunFolder, posting.Post]:
@@ -932,6 +946,8 @@ class Service:
                     f"{exc}. Only local Markdown is available. Review the new PR revision to post."
                 )
                 return folder, replace(local, warnings=(warning, *local.warnings))
+        except (planning.PlanError, store.StoreError) as exc:
+            raise ApiError(409, str(exc)) from None
         except posting.PostError as exc:
             raise ApiError(400, str(exc)) from None
 
@@ -949,9 +965,7 @@ class Service:
             "warnings": list(post.warnings),
             "markdown": posting.markdown(post),
             "can_approve": post.destination is not None
-            and self._can_approve(
-                effective_approval(self._project_approval(), records.saved_approval(folder))
-            ),
+            and self._can_approve(self._saved_policy(folder)),
         }
 
     def post(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -960,11 +974,13 @@ class Service:
         folder, post = self._composed(reference, payload)
         if post.digest != payload.get("digest"):
             raise ApiError(409, "The post changed since it was shown. Look at it again.")
-        via = self._approved_via(
-            effective_approval(self._project_approval(), records.saved_approval(folder))
-        )
+        via = self._approved_via(self._saved_policy(folder))
         try:
             url = posting.send(self.root, folder, post, approved_via=via)
+        except locking.BusyError:
+            raise ApiError(409, "Run is busy. Refresh the review before trying again.") from None
+        except planning.PlanError as exc:
+            raise ApiError(409, str(exc)) from None
         except posting.RefusedError as exc:
             raise ApiError(422, str(exc)) from None
         except posting.PostError as exc:
@@ -984,9 +1000,7 @@ class Service:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
         folder = self._finished(reference)
-        self._approved_via(
-            effective_approval(self._project_approval(), records.saved_approval(folder))
-        )
+        self._approved_via(self._saved_policy(folder))
         try:
             updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
         except store.StoreError as exc:

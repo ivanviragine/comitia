@@ -72,11 +72,12 @@ class PauseError(Exception):
     """No further call should be dispatched."""
 
 
-def report(run: store.RunFolder) -> dict[str, Any]:
+def report(run: store.RunFolder, *, verified: planning.Plan | None = None) -> dict[str, Any]:
     # A worker may hand control to a different reader while a report is built.
     # Discard the whole projection if its audience changes before publication.
     audience = control.turn_state(run)
-    data = _report(run, audience[0])
+    plan = verified if verified is not None else records.verify(run)[0]
+    data = _report(run, audience[0], plan)
     pending = data["pending"]
     if (
         control.turn_state(run) != audience
@@ -87,11 +88,12 @@ def report(run: store.RunFolder) -> dict[str, Any]:
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
         if data["status"] != "waiting":
             data["reason"] = None
+    if not run.report_html.is_file():
+        data["html"] = None
     return data
 
 
-def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
-    plan, _ = records.verify(run)
+def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[str, Any]:
     ledger = records.Ledger(run)
     assert plan.spec
     state = run.read_state()
@@ -369,7 +371,9 @@ class Runner:
         self._call_lock = threading.Lock()
         self.file_list = ""
 
-    def invoke(self, who: str, key: str, prompt: str, schema: Row | None = None) -> str:
+    def invoke(
+        self, who: str, key: str, prompt: str, schema: Row | None, commit: Callable[[str], Any]
+    ) -> Any:
         seat = self.plan.seat(who)
         required = {RestrictionChannel(c) for c in self.plan.require_blocked}
         tool = AIToolID(seat.tool)
@@ -434,27 +438,32 @@ class Runner:
                         "denials": list(result.denials),
                     }
                 )
-                # Make the native result durable even if parsing or cleanup fails.
-                self.ledger.save()
-            if self.plan.format != "delphi":
-                usage.record(
-                    attempt_id=attempt_id,
-                    project=self.run.root,
-                    working_dir=workspace.path,
-                    tool=result.provenance.tool,
-                    model=result.provenance.observed_model
-                    or result.provenance.requested_model
-                    or seat.model,
-                    effort=seat.effort,
-                    workflow=workflow,
-                    started_at=started,
-                    finished_at=finished,
-                    outcome=result.status.value,
-                    metrics=metrics,
-                    source="crossby.ask",
-                    before=before,
-                    private_workspace=own,
-                )
+            # Commit a validated answer before quota observation or workspace
+            # cleanup can delay or interrupt recovery. Rejected text stays out
+            # of the ledger. The failure path records its session separately.
+            try:
+                answer = self._answer(result, call["phase"], request.response_schema is not None)
+                return commit(answer)
+            finally:
+                if self.plan.format != "delphi":
+                    usage.record(
+                        attempt_id=attempt_id,
+                        project=self.run.root,
+                        working_dir=workspace.path,
+                        tool=result.provenance.tool,
+                        model=result.provenance.observed_model
+                        or result.provenance.requested_model
+                        or seat.model,
+                        effort=seat.effort,
+                        workflow=workflow,
+                        started_at=started,
+                        finished_at=finished,
+                        outcome=result.status.value,
+                        metrics=metrics,
+                        source="crossby.ask",
+                        before=before,
+                        private_workspace=own,
+                    )
         finally:
             if own:
                 # A completed provider call must survive an OS error while
@@ -464,13 +473,16 @@ class Runner:
                 except (api.WorkspaceError, OSError):
                     with self._call_lock:
                         self.data["cleanup_incomplete"] = True
+
+    @staticmethod
+    def _answer(result: api.AskResult, phase: str, structured: bool) -> str:
         if not result.succeeded:
             raise SessionError(result)
         if isinstance(result.output, api.JsonOutput):
             value = result.output.value
-            if request.response_schema and call["phase"] == "dispatch":
+            if structured and phase == "dispatch":
                 value = _antigravity_dispatch(value)
-            elif request.response_schema and call["phase"] == "claims":
+            elif structured and phase == "claims":
                 # Antigravity requires an object at the root of every schema.
                 if not isinstance(value, dict) or set(value) != {"claims"}:
                     raise ValueError("Missing structured claims")
@@ -597,8 +609,8 @@ class Runner:
                 # Persist removal and the validation outcome in the same write.
                 self.data["pending"] = None
             call = self.data["calls"][key]
-            try:
-                answer = pending["reply"] if human else self.invoke(who, key, prompt, schema)
+
+            def commit(answer: str, prompt: str = prompt) -> Any:
                 if parse_json is None:
                     value = text_answer(answer)
                 else:
@@ -607,6 +619,19 @@ class Runner:
                 # Reject them while this attempt can still be retried safely.
                 if not store.exportable(value):
                     raise ValueError("Response cannot be saved as UTF-8 JSON")
+                with self._call_lock:
+                    self.ledger.finish(
+                        key,
+                        value=value,
+                        inputs=[r["id"] for r in context],
+                        prompt_sha=records.digest(prompt),
+                    )
+                return value
+
+            try:
+                if human:
+                    return commit(pending["reply"])
+                return self.invoke(who, key, prompt, schema, commit)
             except capacity.LaunchRefusedError as exc:
                 # No ask was sent. Restore the previous ledger entry so a
                 # local refusal cannot consume a retry or imply uncertain delivery.
@@ -618,6 +643,8 @@ class Runner:
                     self.ledger.save()
                 raise planning.PlanError(str(exc)) from exc
             except (ValueError, RecursionError, api.AskError, api.WorkspaceError) as exc:
+                if call["state"] == "committed":
+                    raise
                 if isinstance(exc, SessionError):
                     code = exc.code
                 elif isinstance(exc, api.WorkspaceError):
@@ -653,14 +680,6 @@ class Runner:
                 if transient and call["attempts"] < self.spec.attempts and self.cancel.wait(1):
                     raise PauseError("Stopped") from exc
                 continue
-            with self._call_lock:
-                self.ledger.finish(
-                    key,
-                    value=value,
-                    inputs=[r["id"] for r in context],
-                    prompt_sha=records.digest(prompt),
-                )
-            return value
         self.failures.append(key)
         return None
 
@@ -1054,12 +1073,19 @@ def _stop_at_handoff(run: store.RunFolder) -> Row:
 
 
 def execute(
-    run: store.RunFolder, *, ask: Ask = api.ask, cancel: threading.Event | None = None
+    run: store.RunFolder,
+    *,
+    ask: Ask = api.ask,
+    cancel: threading.Event | None = None,
+    before_start: Callable[[store.RunFolder], None] | None = None,
 ) -> Row:
     cancel = cancel or threading.Event()
     with records.lease(run), control.cancellation(run, cancel) as token:
         if run.read_state()["status"] != "starting":
             raise store.StoreError("Run is not ready")
+        # Only the lease owner may publish a startup failure or begin work.
+        if before_start is not None:
+            before_start(run)
         runner = Runner(run, ask, cancel)
         run.update_state(status="running", pid=os.getpid(), stop_token=token)
         reason = None

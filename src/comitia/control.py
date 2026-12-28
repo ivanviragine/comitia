@@ -92,9 +92,11 @@ def _age(started: Any) -> float:
         return 0.0
 
 
-def progress(folder: store.RunFolder) -> list[dict[str, Any]]:
+def progress(
+    folder: store.RunFolder, *, verified: planning.Plan | None = None
+) -> list[dict[str, Any]]:
     """Each seat: waiting, writing, answered, stopped or failed, and for how long."""
-    plan, _ = records.verify(folder)
+    plan = verified if verified is not None else records.verify(folder)[0]
     if plan.format == "delphi":
         return []
     ledger = records.Ledger(folder)

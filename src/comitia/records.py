@@ -47,7 +47,14 @@ def verify(run: store.RunFolder) -> tuple[Plan, Inputs]:
     if store.sha256(inputs.model_dump_json(exclude_unset=True).encode()) != plan.inputs_sha:
         raise PlanError("Plan or captured inputs changed")
     for item in plan.material:
-        if store.sha256((run.material / item.copy_name).read_bytes()) != item.sha256:
+        try:
+            captured = (run.material / item.copy_name).read_bytes()
+        except OSError:
+            # A human handoff may not disclose even the original filename.
+            raise PlanError(
+                "Cannot read captured material. Check its availability and permissions."
+            ) from None
+        if store.sha256(captured) != item.sha256:
             raise PlanError("Captured material changed")
     return plan, inputs
 

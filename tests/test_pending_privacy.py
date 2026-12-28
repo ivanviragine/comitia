@@ -184,7 +184,7 @@ def test_changed_audience_during_progress(project, monkeypatch):
     records.Ledger(run).save()
     run.update_state(status="stopped")
 
-    def change(folder):
+    def change(folder, *, verified):
         ledger = records.Ledger(folder)
         ledger.data["pending"] = dict(
             id="q", role="lead", prompt="hello", key="key", phase="reply", expires=1, reply="SECRET"
@@ -520,3 +520,51 @@ def test_private_version_confirmation_binds_the_exact_seats(project):
     with pytest.raises(ApiError, match="versions changed"):
         page.resume(ref, {"version_changes": changes})
     assert run.read_state()["status"] == "waiting"
+
+
+def test_compare_discards_both_sides_if_first_run_enters_handoff(project, monkeypatch):
+    first = prepare(project, DIRECT.replace("tool: claude", "human: true"), goal="not for peers")
+    second = prepare(project)
+    page = web.Service(project.root, can_approve=True)
+
+    def handoff(_):
+        assert runner.execute(first, ask=Responses())["status"] == "waiting"
+        return []
+
+    monkeypatch.setattr(page, "_lineage", handoff)
+    with pytest.raises(ApiError, match="pending request"):
+        page.compare(str(first.id), str(second.id))
+
+
+def test_status_reads_capture_once_and_missing_capture_hides_name(project, monkeypatch):
+    from pathlib import Path
+
+    from comitia import plan
+
+    run = prepare(
+        project,
+        DIRECT.replace("tool: claude", "human: true"),
+        material=[project.write("private-name.md", "text")],
+    )
+    copy = next(run.material.iterdir())
+    read = Path.read_bytes
+    reads = []
+
+    def count(path):
+        if path == copy:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", count)
+    page = web.Service(project.root, can_approve=True)
+    assert page.run(str(run.id))["html"] is None
+    assert reads == [copy]
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    copy.unlink()
+    for action in (
+        lambda: service.preview_resume(run),
+        lambda: service.resume(run, lambda _: "approved"),
+    ):
+        with pytest.raises(plan.PlanError, match="read captured material") as exc:
+            action()
+        assert "private-name" not in str(exc.value)

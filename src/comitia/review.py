@@ -135,6 +135,7 @@ def collect(work: Runner) -> None:
     if blind:
         outcome, matches = revisions.recheck(work, collected)
         prior = {f.id: f for f in outcome.findings}
+    refreshed: dict[str, list[fd.Finding]] = {}
     sequence = max((f.number for f in outcome.findings), default=0)
     for who, items in collected.items():
         permitted = {fid: f for fid, f in prior.items() if who in f.raised_by}
@@ -184,6 +185,7 @@ def collect(work: Runner) -> None:
                 else:
                     earlier.status = "open"
                     earlier.evidence = None
+                    refreshed.setdefault(earlier.id, []).append(finding)
                 if finding.severity == "blocker":
                     earlier.severity = "blocker"
                 earlier.history.append(
@@ -198,6 +200,16 @@ def collect(work: Runner) -> None:
                     )
                 sequence += 1
                 outcome.findings.append(finding)
+    # Match against the unchanged prior claims first. Keep IDs and audit
+    # history, but report and post the evidence from this revision.
+    for fid, fresh in refreshed.items():
+        earlier = prior[fid]
+        earlier.title = fresh[0].title
+        details = [
+            f.detail if f.title == earlier.title else f"{f.title} {f.detail}".strip() for f in fresh
+        ]
+        earlier.detail = "\n\n".join(dict.fromkeys(filter(None, details)))
+        earlier.quotes = list(dict.fromkeys(q for f in fresh for q in f.quotes))
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     saved: dict[str, Any] = {}
     if work.data.get("sealed"):

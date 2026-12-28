@@ -87,7 +87,7 @@ class Finding(_Model):
     objections: list[Objection] = Field(default_factory=list)
     dismissal: Dismissal | None = None
     notes: list[Note] = Field(default_factory=list)
-    # The words of the material its reviewers quoted when they first raised it.
+    # The words of the material its reviewers quoted the last time they raised it.
     quotes: list[str] = Field(default_factory=list)
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)

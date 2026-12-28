@@ -90,7 +90,7 @@ def catalog_identity(root: Path, ref: str) -> tuple[str, str | None]:
             for extension in (".yml", ".yaml"):
                 if (folder / (ref + extension)).is_file():
                     return ref, ref + extension
-        if path.suffix in {".yml", ".yaml"} and path.parent.resolve() == folder.resolve():
+        if path.suffix.lower() in {".yml", ".yaml"} and path.parent.resolve() == folder.resolve():
             return path.stem, path.name
     except (OSError, RuntimeError, ValueError):
         pass
@@ -100,7 +100,7 @@ def catalog_identity(root: Path, ref: str) -> tuple[str, str | None]:
 def public_name(ref: str) -> str:
     """Keep local paths out of review bodies, including older saved plans."""
     path = PureWindowsPath(ref)
-    return path.stem if path.suffix in {".yml", ".yaml"} else path.name
+    return path.stem if path.suffix.lower() in {".yml", ".yaml"} else path.name
 
 
 def builtins() -> dict[str, str]:
