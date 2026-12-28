@@ -81,11 +81,7 @@ def projection(
 ) -> Row:
     p, _ = records.verify(folder)
     ledger = records.Ledger(folder)
-    if (
-        p.format == "delphi"
-        or ledger.data.get("pending") is not None
-        or report["status"] == "waiting"
-    ):
+    if ledger.data.get("pending") is not None or report["status"] == "waiting":
         return {"usage_summary_v1": {"withheld": True}}
     calls = ledger.data["calls"]
     result: Row = {}
@@ -93,6 +89,9 @@ def projection(
         if not p.launch_key or lookup(folder.root, p.launch_key).id != folder.id:
             raise plan.PlanError("Cannot verify launch")
         result.update(binding(p))
+    if p.format == "delphi":
+        return {**result, "usage_summary_v1": {"withheld": True}}
+    if linked:
         result["completed"] = [
             s.id
             for s in p.seats

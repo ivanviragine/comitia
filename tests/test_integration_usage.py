@@ -79,3 +79,32 @@ def test_incomplete_and_changed_approval(project):
     with pytest.raises(plan.PlanError, match="incomplete"):
         service.start(*checked(project, key), lambda _: "terminal")
     assert not store.run_ids(project.root)
+
+
+def test_anonymous_launch_recovers_only_nonprivate_binding(project):
+    from test_delphi import DELPHI, enforced
+
+    from comitia import contract
+
+    key = uuid4().hex
+    p, i = service.check(
+        project.root,
+        "sample",
+        contract.parse(DELPHI),
+        [project.root / "PRD.md"],
+        goal="estimate",
+        preflight=enforced,
+        origin="one",
+        launch_key=key,
+    )
+    folder = service.start(p, i, service.present(p, i, lambda _: None), lambda _: "terminal")
+    assert runner.execute(folder, ask=Responses("1", "2", "3", "1", "2", "3"))["status"] == "done"
+    out = CliRunner().invoke(commands.app, ["integration", "--launch-key", key, "--json"])
+    assert out.exit_code == 0, out.output
+    data = json.loads(out.stdout)
+    assert data["plan_id"] == p.plan_id and data["launch_key"] == key
+    assert data["origin"] == "one" and data["integration_version"] == 1
+    assert data["declared"]["estimate"] == "aggregate"
+    assert data["usage_summary_v1"] == {"withheld": True}
+    assert "completed" not in data and "usage_by_role" not in data
+    assert "secret" not in out.stdout
