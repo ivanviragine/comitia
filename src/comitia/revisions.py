@@ -179,10 +179,14 @@ def load_prior_evidence(
     if not _compatible(folder, old, spec, wanted, revisions, origin):
         raise plan.PlanError("Incompatible prior run for these findings")
     sealed = records.Ledger(folder).snapshot()
+    if sealed.get("run") != folder.id or sealed.get("plan") != old.plan_id:
+        raise plan.PlanError("Prior exchange does not match its review")
     # Recheck sealed evidence and origins, freezing only the approved author overlay.
     outcome = (
         fd.Outcome.model_validate(captured["outcome"]) if captured is not None else fd.load(folder)
     )
+    if not outcome.matches_exchange(prior, sealed["records"]):
+        raise plan.PlanError("Prior findings do not match the sealed participant claims")
     material = next(
         ({"draft": r["value"]} for r in reversed(sealed["records"]) if r["kind"] == "artifact"),
         inputs.material,

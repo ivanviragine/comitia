@@ -377,6 +377,8 @@ def resume(
                 "Use --check alone or with --uncertain retry|skip and optional --json.",
                 as_json=as_json,
             )
+        audience = control.turn_state(folder)
+        stamp = control.ledger_stamp(folder)
         try:
             data = service.preview_resume(folder, uncertain=uncertain)
         except plan.PlanError as exc:
@@ -395,7 +397,10 @@ def resume(
             lines.append("Use comitia status. Answer with --role, --request-id and --reply.")
         if data["resume_command"]:
             lines.append(data["resume_command"])
-        cli._out(as_json, data, "\n".join(lines))
+        with locking.publication(folder.path / ".handoff"):
+            if control.turn_state(folder) != audience or control.ledger_stamp(folder) != stamp:
+                cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+            cli._out(as_json, data, "\n".join(lines))
         if data["refusals"]:
             raise typer.Exit(cli.EXIT_REFUSED)
         return
@@ -509,11 +514,20 @@ def report(
     as_json: bool = cli.JSON,
     usage_summary: bool = False,
     usage_members: bool = False,
+    rebuild: bool = typer.Option(
+        False, "--rebuild", help="Restore a finished run's report files from its saved records."
+    ),
 ) -> None:
     if (usage_summary or usage_members) and not as_json:
         raise typer.BadParameter("Usage projections require --json.")
+    folder = store.find_run(cli._root(), reference)
+    if rebuild:
+        with records.lease(folder):
+            if not control.finished(folder):
+                cli._fail("Only finished runs can rebuild reports.", as_json=as_json)
+            runner.write(folder)
     _show_report(
-        store.find_run(cli._root(), reference),
+        folder,
         as_json,
         summary=usage_summary,
         members=usage_members,

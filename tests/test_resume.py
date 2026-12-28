@@ -386,3 +386,53 @@ def test_cleanup_does_not_mask_startup_failure(project, monkeypatch):
     monkeypatch.setattr(runner, "Runner", fail)
     with pytest.raises(OSError, match="original startup error"):
         runner.execute(run, before_start=lambda _: None)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_stop_during_version_probe_does_not_use_an_attempt(project, monkeypatch, failed):
+    import threading
+
+    from conftest import fake_preflight
+
+    run = prepare(project)
+    cancel = threading.Event()
+
+    def probe(request):
+        cancel.set()
+        if failed:
+            raise OSError("probe stopped")
+        return fake_preflight(request)
+
+    monkeypatch.setattr(service.api, "preflight", probe)
+    ask = Responses("must not dispatch")
+    assert runner.execute(run, ask=ask, cancel=cancel)["status"] == "stopped"
+    assert not ask.prompts and not records.Ledger(run).data["calls"]
+
+
+def test_stop_during_final_route_check_keeps_unused_attempt(project, monkeypatch):
+    import threading
+
+    from comitia import capacity
+
+    run = prepare(project)
+    cancel = threading.Event()
+    monkeypatch.setattr(capacity, "verify_launch", lambda *_: cancel.set())
+    ask = Responses("must not dispatch")
+    assert runner.execute(run, ask=ask, cancel=cancel)["status"] == "stopped"
+    assert not ask.prompts and not records.Ledger(run).data["calls"]
+
+
+def test_stop_during_failed_preflight_is_stopped(project, monkeypatch):
+    from comitia import control
+
+    run = prepare(project)
+    run.update_state(approved_via="test")
+
+    def stop_then_refuse(folder):
+        control.stop(folder)
+        raise plan.PlanError("version changed")
+
+    monkeypatch.setattr(service, "revalidate", stop_then_refuse)
+    state = service.execute(run, ask=Responses())
+    assert state["status"] == "stopped" and not state["pid"]
+    assert not records.Ledger(run).data["calls"]

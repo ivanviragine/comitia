@@ -94,6 +94,13 @@ class Finding(_Model):
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
 
+    def matches_claim(self, original: dict[str, Any] | None) -> bool:
+        """Authenticate participant content independently of the author's annotations."""
+        return original is not None and all(
+            original.get(key) == getattr(self, key)
+            for key in ("title", "detail", "severity", "quotes", "raised_by")
+        )
+
     @property
     def number(self) -> int:
         return int(self.id[1:])
@@ -126,6 +133,43 @@ class Outcome(_Model):
     failures: list[Failure] = Field(default_factory=list)
     # What else the run says at the top of its report, such as a session started again.
     notes: list[str] = Field(default_factory=list)
+
+    def matches_exchange(self, run: int, rows: list[dict[str, Any]]) -> bool:
+        """Each sealed claim has exactly one entry in the annotated review."""
+        claims = [row for row in rows if row["kind"] == "claims"]
+        originals = {row["id"]: row["value"] for row in claims}
+        if (
+            self.run != run
+            or len(claims) != len(originals)
+            or len(claims) != len(self.findings)
+            or originals.keys() != {f.id for f in self.findings}
+        ):
+            return False
+        for finding in self.findings:
+            raw = originals[finding.id]
+            if not finding.matches_claim(raw):
+                return False
+            original = Finding.model_validate(raw)
+            if (
+                original.id != finding.id
+                or original.first_run != finding.first_run
+                or original.refreshed_in != finding.refreshed_in
+                or original.turns != finding.turns
+            ):
+                return False
+        return True
+
+    def bind_annotations(self, rows: list[dict[str, Any]]) -> None:
+        """Freeze sealed content and author annotations before showing the plan."""
+        claims = {row["id"]: row["value"] for row in rows if row["kind"] == "claims"}
+        for index, finding in enumerate(self.findings):
+            original = Finding.model_validate(claims[finding.id])
+            original.notes = finding.notes
+            if finding.status == "dismissed" and finding.dismissal:
+                original.status, original.dismissal = finding.status, finding.dismissal
+                if not any(e.status == "dismissed" for e in original.history):
+                    original.history.extend(e for e in finding.history if e.status == "dismissed")
+            self.findings[index] = original
 
     def get(self, finding_id: str) -> Finding:
         wanted = finding_id.strip().upper()

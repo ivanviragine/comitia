@@ -282,9 +282,12 @@ def restore(work: Runner) -> None:
         for r in work.rows
         if r["kind"] == "claims" and SYNTHESIZER_ID in (r["audience"] or [])
     }
-    if set(visible) != {f.id for f in outcome.findings}:
+    if len(visible) != len(outcome.findings) or set(visible) != {f.id for f in outcome.findings}:
         raise ValueError("Incomplete claims projection")
     for f in outcome.findings:
+        if not f.matches_claim(visible[f.id]["value"]):
+            raise ValueError("Findings do not match the sealed participant claims")
+        # Replay the exact approved projection, including a queued human prompt.
         visible[f.id]["value"] = f.model_dump(mode="json")
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     publish(work)

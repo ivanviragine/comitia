@@ -286,3 +286,52 @@ outputs:
     service.resume(run, lambda _: "terminal", preflight=enforced)
     assert runner.execute(run, ask=Responses())["status"] == "partial"
     assert runner.report(run)["outputs"]["summary"]["status"] == "missing"
+
+
+def test_capacity_excludes_a_writer_with_no_selected_material(project, quota):
+    quota.update({"grok": 0, "antigravity-cli": 0})
+    spec = """participants:
+  analyst: {tool: codex, model: gpt-6}
+exchange: {type: independent}
+synthesizer:
+  tool: grok
+  model: grok-4.7
+  capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]
+  inputs: [material]
+outputs:
+  record: {source: participants, type: responses}
+  summary: {source: synthesizer, type: summary, primary: true}
+"""
+    missing, _ = check(project, spec)
+    assert not missing.refusals
+    supplied, _ = plan.bind(
+        project.root,
+        "panel",
+        contract.parse(spec),
+        [project.root / "PRD.md"],
+        goal="go?",
+        preflight=enforced,
+    )
+    assert supplied.refusals
+
+
+def test_capacity_excludes_judging_a_review_with_no_claims(project, quota):
+    spec = contract.parse("""participants:
+  reader:
+    tool: grok
+    model: grok-4.7
+    capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]
+exchange: {type: independent}
+attempts: 1
+outputs:
+  issues: {source: participants, type: findings}
+""")
+    material = [project.root / "PRD.md"]
+    current, inputs = plan.bind(project.root, "panel", spec, material, preflight=enforced)
+    first = engine.prepare(project.root, current, inputs)
+    assert runner.execute(first, ask=Responses("[]"))["status"] == "done"
+    next_plan, _ = plan.bind(
+        project.root, "panel", spec, material, prior=first.id, preflight=enforced
+    )
+    assert not next_plan.refusals
+    assert sum(pool.sessions for pool in next_plan.capacity.pools) == 1

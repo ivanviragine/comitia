@@ -224,7 +224,7 @@ async function viewNew(mine) {
   if (given.recipe && !recipes.some(r => r.name === given.recipe)) {
     recipes.push({name:given.recipe, error:"Recipe unavailable. Choose another recipe."});
   }
-  const earlier = runs.filter((run) => run.counts);
+  const earlier = runs.filter((run) => run.counts && run.can_recheck);
 
   let epoch = 0, starting = false, shortcut = "";
   const discussion = recipes.find(r => r.name === "discussion" && r.discussion);

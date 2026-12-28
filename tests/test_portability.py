@@ -760,3 +760,38 @@ def test_explicit_uppercase_recipe_extension_keeps_catalog_identity(project):
     assert recipe.catalog_identity(project.root, str(path)) == ("Sample", "Sample.YML")
     if sys.platform == "win32":
         assert Path(recipe.catalog_identity(project.root, "Sample")[1]) == Path("Sample.YML")
+
+
+def test_blocked_reader_times_out_without_losing_a_completed_turn(project, monkeypatch):
+    from test_runner import Responses, prepare
+    from test_synthesis import BUNDLE
+
+    from comitia import locking, records, runner, service
+
+    run = prepare(project, BUNDLE)
+    monkeypatch.setattr(locking, "HANDOFF_TIMEOUT_SECONDS", 0.1)
+    with locking.publication(run.path / ".handoff"):
+        state = runner.execute(run, ask=Responses("paid answer"))
+        assert state["status"] == "stopped" and "reader" in state["reason"]
+        assert records.Ledger(run).data["pending"] is None
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"
+    assert "paid answer" in runner.report(run)["pending"]["prompt"]
+
+
+def test_reader_timeout_explains_why_a_queued_reply_is_stopped(project, monkeypatch):
+    from test_runner import Responses, prepare
+    from test_synthesis import BUNDLE, reply
+
+    from comitia import locking, runner
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("private answer"))["status"] == "waiting"
+    reply(run, {"choice": "private decision", "minutes": "new", "steps": "done"})
+    monkeypatch.setattr(locking, "HANDOFF_TIMEOUT_SECONDS", 0.1)
+    with locking.publication(run.path / ".handoff"):
+        assert runner.execute(run, ask=Responses())["status"] == "stopped"
+    data = runner.report(run)
+    assert data["reason"] == locking.HANDOFF_BLOCKED
+    assert "private decision" not in str(data)
+    assert "private answer" not in str(data)

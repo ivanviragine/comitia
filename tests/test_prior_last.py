@@ -352,3 +352,39 @@ def test_last_suggests_verified_older_review_without_switching_silently(project,
         prepare(project, REVIEW, material=material, prior=damaged.id)
     chosen = prepare(project, REVIEW, material=material, prior=first.id)
     assert records.verify(chosen)[0].prior == first.id
+
+
+def test_recheck_refuses_a_seal_copied_from_a_different_run(project):
+    material = [project.root / "PRD.md"]
+    first, second = [prepare(project, REVIEW, material=material) for _ in range(2)]
+    for run in first, second:
+        assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    ledger = records.Ledger(second)
+    ledger.data["sealed"] = records.Ledger(first).data["sealed"]
+    ledger.save()
+    with pytest.raises(plan.PlanError, match="Prior exchange"):
+        prepare(project, REVIEW, material=material, prior=second.id)
+
+
+def test_recheck_rejects_erased_claims_before_sizing_quota(project):
+    material = [project.root / "PRD.md"]
+    first = prepare(project, REVIEW, material=material)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    outcome = json.loads(first.findings.read_text())
+    outcome["findings"] = []
+    first.findings.write_text(json.dumps(outcome))
+    with pytest.raises(plan.PlanError, match="sealed participant claims"):
+        prepare(project, REVIEW, material=material, prior=first.id)
+
+
+@pytest.mark.parametrize("field,value", [("first_run", 42), ("refreshed_in", 1), ("turns", [])])
+def test_prior_rejects_changed_citation_origins(project, field, value):
+    material = [project.root / "PRD.md"]
+    first = prepare(project, REVIEW, material=material)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    data = json.loads(first.findings.read_text())
+    assert data["findings"][0].get(field) != value
+    data["findings"][0][field] = value
+    first.findings.write_text(json.dumps(data))
+    with pytest.raises(plan.PlanError, match="sealed participant claims"):
+        prepare(project, REVIEW, material=material, prior=first.id)
