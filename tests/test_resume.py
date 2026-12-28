@@ -303,3 +303,86 @@ def test_unreadable_capture_becomes_a_resumable_startup_failure(project):
     assert captured.name not in run.read_state()["reason"]
     captured.write_bytes(path.read_bytes())
     assert not service.preview_resume(run)["refusals"]
+
+
+def test_later_turn_refuses_changed_build_before_spending_an_attempt(project, monkeypatch):
+    from test_delphi import build, enforced
+    from test_synthesis import BUNDLE
+
+    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    replies = Responses("advice")
+
+    def changed(request):
+        report = enforced(request)
+        if replies.prompts:
+            return report.model_copy(
+                update={
+                    "provenance": report.provenance.model_copy(
+                        update={"installed_version": "1.1.0"}
+                    )
+                }
+            )
+        return report
+
+    monkeypatch.setattr(service.api, "preflight", changed)
+    state = runner.execute(run, ask=replies)
+    assert state["status"] == "failed" and "reapprove" in state["reason"]
+    assert len(replies.prompts) == 1
+    assert "synthesis" not in records.Ledger(run).data["calls"]
+    service.resume(run, lambda _: "terminal", preflight=changed, show_changes=lambda _: None)
+    final = Responses('{"choice":"yes","steps":"try","minutes":"done"}')
+    assert runner.execute(run, ask=final)["status"] == "done"
+    assert len(final.prompts) == 1
+
+
+def test_worker_preflight_keeps_its_lease_visible_past_the_grace_period(project):
+    import os
+
+    from comitia import control
+
+    run = prepare(project)
+    run.update_state(started="2020-01-01T00:00:00+00:00")
+
+    def during_start(folder):
+        state = folder.read_state()
+        assert state["pid"] == os.getpid()
+        assert control.current_status(state) == "starting"
+        assert state["stop_token"]
+
+    assert runner.execute(run, ask=Responses("ok"), before_start=during_start)["status"] == "done"
+
+
+def test_stop_during_startup_never_opens_human_turn(project):
+    from comitia import control
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run, before_start=control.stop)["status"] == "stopped"
+    assert records.Ledger(run).data["pending"] is None
+
+
+def test_initialization_failure_clears_embedded_worker_identity(project, monkeypatch):
+    run = prepare(project)
+
+    def fail(*args):
+        raise OSError("transient read failure")
+
+    monkeypatch.setattr(runner, "Runner", fail)
+    with pytest.raises(OSError):
+        runner.execute(run, before_start=lambda _: None)
+    state = run.read_state()
+    assert state["status"] == "failed" and state["pid"] is state["stop_token"] is None
+
+
+def test_cleanup_does_not_mask_startup_failure(project, monkeypatch):
+    run = prepare(project)
+
+    def fail(*args):
+        def unavailable(*args, **kwargs):
+            raise store.StoreError("state unavailable")
+
+        monkeypatch.setattr(store.RunFolder, "update_state", unavailable)
+        raise OSError("original startup error")
+
+    monkeypatch.setattr(runner, "Runner", fail)
+    with pytest.raises(OSError, match="original startup error"):
+        runner.execute(run, before_start=lambda _: None)

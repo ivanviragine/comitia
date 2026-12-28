@@ -551,3 +551,34 @@ def test_unreadable_parent_cannot_approve_through_browser(project, monkeypatch):
     assert not served[0].check(REQUEST)["can_approve"]
     # A recipe can require host approval even on an otherwise unattended page.
     assert not make(project, can_approve=True, from_terminal=False)._can_approve("host")
+
+
+@pytest.mark.parametrize("path", ["/api/runs/{id}", "/api/runs/{id}/material", "/api/runs"])
+def test_http_response_rechecks_audience_after_serialization(server, project, monkeypatch, path):
+    from test_binding import DIRECT
+
+    from comitia import control
+    from comitia.web import server as http
+
+    run = prepare(project, DIRECT, goal="OWNER_PRIVATE")
+    original = http.json.dumps
+    current = control.turn_state
+    changed = False
+
+    def serialize(value, *args, **kwargs):
+        nonlocal changed
+        text = original(value, *args, **kwargs)
+        if isinstance(value, dict) and ("run" in value or "runs" in value or "files" in value):
+            changed = True
+        return text
+
+    def audience(folder):
+        if changed:
+            return "actionable", "next"
+        return current(folder)
+
+    monkeypatch.setattr(http.json, "dumps", serialize)
+    monkeypatch.setattr(control, "turn_state", audience)
+    status, data = call(server, path.format(id=run.id))
+    assert changed and status == 409
+    assert "OWNER_PRIVATE" not in str(data)

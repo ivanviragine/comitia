@@ -169,6 +169,9 @@ export async function editor(rawName,project,active,openRun,planCard) {
           if (!field.checkValidity() || (["integer","number"].includes(type) && !Number.isFinite(field.valueAsNumber))) {
             return fail("Enter a valid "+type+" for "+key+".");
           }
+          if (["integer","number"].includes(type) && Number.isInteger(field.valueAsNumber) && !Number.isSafeInteger(field.valueAsNumber)) {
+            return fail("The browser cannot represent "+key+" safely. Use the CLI for large integers.");
+          }
           params[key]=type==="boolean" ? field.checked : type==="string" ? field.value : field.valueAsNumber;
         }
         const input={recipe:target,origin:"project",expected_revision:receipt.revision,

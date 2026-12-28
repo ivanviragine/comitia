@@ -503,3 +503,47 @@ def test_browser_reports_run_contention_before_delivery(reviewed, monkeypatch):
     with pytest.raises(web.ApiError, match="captured material") as exc:
         page.post_preview("1", {})
     assert exc.value.status == 409
+
+
+def test_partial_post_distinguishes_assignments_from_completed_reviews(project):
+    from test_claims import CLAIM
+    from test_runner import ByRole, Responses
+
+    from comitia import engine
+    from comitia import runner as execution
+
+    folder = engine.prepare(project.root, *project.plan())
+    script = ByRole(claude=Responses(CLAIM), gemini=Responses("bad", "bad", "bad"))
+    assert execution.execute(folder, ask=script)["status"] == "partial"
+    post = posting.compose(project.root, folder, local=True)
+    assert "Partial review" in post.body
+    assert "Assigned reviewers:" in post.body
+    assert "Each reviewed" not in post.body
+    assert post.findings == ("F1",)
+
+
+def test_annotation_exports_hold_one_lock_from_snapshot_through_html(reviewed, monkeypatch):
+    from comitia import inspection, locking
+    from comitia import runner as execution
+
+    project, _ = reviewed
+    folder = store.find_run(project.root, "1")
+    checked = []
+
+    def guard(function):
+        def guarded(*args, **kwargs):
+            with (
+                pytest.raises(locking.BusyError),
+                locking.exclusive(folder.path / ".export", wait=False),
+            ):
+                pytest.fail("concurrent export allowed")
+            checked.append(function.__name__)
+            return function(*args, **kwargs)
+
+        return guarded
+
+    monkeypatch.setattr(execution, "report_with_plan", guard(execution.report_with_plan))
+    monkeypatch.setattr(inspection, "source_html", guard(inspection.source_html))
+    page = web.Service(project.root, can_approve=True)
+    page.note("1", "F1", {"text": "Rechecked"})
+    assert checked == ["report_with_plan", "source_html"]

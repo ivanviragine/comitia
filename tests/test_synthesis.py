@@ -151,3 +151,47 @@ def test_escaped_unpaired_surrogate_is_rejected_before_commit(project, recover):
     assert call["state"] == ("committed" if recover else "failed")
     assert run.report_json.exists() and run.report_html.exists()
     assert runner.report(run)["outputs"]["minutes"]["value"] == ("Ready" if recover else None)
+
+
+def test_empty_selected_context_skips_writer_but_keeps_answers(project):
+    run = prepare(project, BUNDLE.replace("[responses]", "[material]"), goal="Choose one")
+    ask = Responses("Answer")
+    assert runner.execute(run, ask=ask)["status"] == "partial"
+    data = runner.report(run)
+    assert data["pending"] is None
+    assert data["outputs"]["record"]["status"] == "available"
+    for name in ("choice", "steps", "minutes"):
+        output = data["outputs"][name]
+        assert output["status"] == "missing"
+        assert "no selected inputs" in output["diagnostic"]
+
+
+def test_legacy_empty_writer_can_resume_without_reply(project, monkeypatch):
+    run = prepare(project, BUNDLE.replace("[responses]", "[material]"))
+    with monkeypatch.context() as patch:
+        from comitia import visibility
+
+        patch.setattr(visibility, "synthesizer_view", lambda spec, rows: rows)
+        assert runner.execute(run, ask=Responses("Answer"))["status"] == "waiting"
+    assert not service.preview_resume(run)["awaiting_reply"]
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert runner.report(run)["pending"] is None
+
+
+def test_damaged_writer_seal_keeps_status_without_requesting_a_reply(project):
+    from comitia import store, web
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("private response"))["status"] == "waiting"
+    ledger = records.Ledger(run)
+    del ledger.data["sealed"]["digest"]
+    ledger.save()
+    page = web.Service(project.root, can_approve=True)
+    data = page.run(str(run.id))
+    assert data["status"] == "waiting"
+    assert "Restore" in data["pending"]["prompt"]
+    assert "private response" not in json.dumps(data)
+    assert service.preview_resume(run)["refusals"]
+    with pytest.raises(store.StoreError, match="exchange"):
+        service.resume(run, lambda _: "terminal")

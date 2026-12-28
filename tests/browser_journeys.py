@@ -980,3 +980,12 @@ def test_linked_recipes_directory_keeps_new_run_usable(browser_page, project):
     expect(page.get_by_text("Only built-in recipes", exact=False)).to_be_visible()
     page.get_by_role("link", name="second-opinion", exact=True).click()
     expect(page.get_by_role("tab", name="YAML")).to_be_visible(timeout=30_000)
+
+
+def test_new_run_refuses_to_round_large_integers(browser_page):
+    page, _, _ = browser_page
+    page.get_by_placeholder("What should we decide or produce?").fill("Review this item")
+    page.get_by_text("Prior runs and parameters", exact=True).click()
+    page.get_by_label("Parameters · JSON").fill('{"issue":9007199254740993}')
+    page.get_by_text("Show the plan", exact=True).click()
+    expect(page.locator("#stage")).to_contain_text("Use the CLI for large integers")

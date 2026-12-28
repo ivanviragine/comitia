@@ -21,12 +21,14 @@ import re
 import secrets
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from comitia import control, locking, store
 from comitia.web.service import ApiError, Service
 
 STATIC_ROOT = Path(__file__).parent / "static"
@@ -183,7 +185,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 continue
             arguments = tuple(unquote(group) for group in match.groups())
             try:
-                self._json(HTTPStatus.OK, handler(self.ui.service, arguments, payload))
+                result = handler(self.ui.service, arguments, payload)
+                if method == "GET" and route.startswith(("/api/runs", "/api/compare/")):
+                    self._run_response(route, arguments, result)
+                else:
+                    self._json(HTTPStatus.OK, result)
+            except _CLIENT_DISCONNECTS:
+                self.close_connection = True
+                return
             except ApiError as exc:
                 self._json(HTTPStatus(exc.status), {"error": str(exc)})
             except Exception as exc:
@@ -195,6 +204,47 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 )
             return
         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _run_response(self, route: str, arguments: tuple[str, ...], data: dict[str, Any]) -> None:
+        """Serialize first, then keep the verified audience through the socket write."""
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        owner = ("owner", None)
+        expected: dict[int, tuple[str, str | None]] = {}
+        if route == "/api/runs":
+            # Private rows already omit all owner detail. Completed rows cannot
+            # acquire another pending request and may be on read-only storage.
+            for row in data["runs"]:
+                if row["status"] in ("done", "partial", "unavailable"):
+                    continue
+                if (
+                    row["label"] != f"Run {row['run']}"
+                    or any(row[key] is not None for key in ("goal", "counts", "prior"))
+                    or row["material"]
+                    or row["reusable"]
+                ):
+                    expected[row["run"]] = owner
+        elif route.startswith("/api/compare/"):
+            expected = dict.fromkeys(map(int, arguments), owner)
+        else:
+            expected[int(arguments[0])] = (
+                data.get("turn_state", "owner"),
+                (data.get("pending") or {}).get("id"),
+            )
+
+        with ExitStack() as gates:
+            for run_id in sorted(expected):
+                folder = store.RunFolder(self.ui.service.root, run_id)
+                if folder.read_state()["status"] not in ("done", "partial"):
+                    gates.enter_context(locking.publication(folder.path / ".handoff"))
+                if control.turn_state(folder) != expected[run_id]:
+                    raise ApiError(409, "The active request changed. Refresh the run.")
+            # A reader that stops draining the socket must not stall a handoff.
+            previous = self.connection.gettimeout()
+            self.connection.settimeout(5)
+            try:
+                self._bytes(HTTPStatus.OK, body, "application/json; charset=utf-8")
+            finally:
+                self.connection.settimeout(previous)
 
     def _same_origin(self) -> bool:
         host = self.headers.get("Host", "")

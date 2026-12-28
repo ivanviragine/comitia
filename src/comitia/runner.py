@@ -271,6 +271,13 @@ def render(data: Row) -> str:
 
 
 def write(run: store.RunFolder) -> Row:
+    # Refresh from the current journal inside the same lock used by annotations.
+    # An older render must not overwrite the exports of a newer one.
+    with locking.exclusive(run.path / ".export"):
+        return _write(run)
+
+
+def _write(run: store.RunFolder) -> Row:
     from comitia.inspection import source_html
 
     data, _ = report_with_plan(run, exporting=True)
@@ -369,6 +376,7 @@ class Runner:
         self.spec = self.plan.spec
         self.ledger = records.Ledger(run, cancel=cancel)
         self.data = self.ledger.data
+        self.approved_versions = run.read_state().get("approved_versions", {})
         self.ask = ask
         self.cancel = cancel
         self.rows: list[Row] = []
@@ -430,6 +438,16 @@ class Runner:
         before = None
         if who in self.plan.capacity_seats:
             before = capacity.before_launch(seat, workspace.path, workflow)
+        # Each turn starts a fresh process. A native tool can update while a
+        # different participant is working. Check the approved build again.
+        try:
+            version = api.preflight(request).provenance.installed_version
+        except (api.AskError, api.WorkspaceError, ValueError, OSError) as exc:
+            raise capacity.LaunchRefusedError(
+                "Cannot verify tool version. Check and resume."
+            ) from exc
+        if version != self.approved_versions.get(who, seat.version):
+            raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
         capacity.verify_launch(seat, workspace.path)
         if "usage_details" in AskRequest.model_fields:
@@ -895,7 +913,9 @@ class Runner:
         context = visibility.synthesizer_view(self.spec, self.rows)
         # A committed empty review is valid evidence. A failed exchange
         # cannot support a conclusion, even if the goal or prior claims remain.
-        if self.plan.source is None and not self.ledger.contributed(self.plan):
+        contributed = self.ledger.contributed(self.plan)
+        has_inputs = bool(context) or (empty_claims and "claims" in synthesizer.inputs)
+        if self.plan.source is None and (not contributed or not has_inputs):
             # Older runs may already be waiting for a writer. Do not leave an
             # obsolete request (or its queued reply) attached to a final run.
             if (self.data.get("pending") or {}).get("key") == "synthesis":
@@ -905,6 +925,9 @@ class Runner:
                 if self.plan.format == "delphi"
                 else "Synthesis skipped because no participant completed a turn."
             )
+            if contributed:
+                reason = "Synthesis skipped because no selected inputs were available."
+                self.failures.append("synthesis")
             if self.data["calls"].get("synthesis", {}).get("state") == "committed":
                 reason += " An unsupported reply was retained in the ledger."
             if grouped:
@@ -1084,10 +1107,22 @@ def execute(
         if run.read_state()["status"] != "starting":
             raise store.StoreError("Run is not ready")
         # Only the lease owner may publish a startup failure or begin work.
-        if before_start is not None:
-            before_start(run)
-        runner = Runner(run, ask, cancel)
-        run.update_state(status="running", pid=os.getpid(), stop_token=token)
+        try:
+            if before_start is not None:
+                run.update_state(pid=os.getpid(), stop_token=token)
+                before_start(run)
+            runner = Runner(run, ask, cancel)
+            run.update_state(status="running", pid=os.getpid(), stop_token=token)
+        except BaseException:
+            # An embedded caller can outlive a failed startup. Release its PID.
+            with contextlib.suppress(store.StoreError, OSError):
+                if run.read_state().get("status") == "starting":
+                    run.update_state(
+                        status="failed", pid=None, stop_token=None, reason="Worker startup failed"
+                    )
+            raise
+        if cancel.is_set() or (run.path / f".stop-{token}").exists():
+            return _stop_at_handoff(run)
         reason = None
         try:
             runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)

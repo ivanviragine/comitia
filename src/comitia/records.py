@@ -84,6 +84,9 @@ def lease(run: store.RunFolder) -> Iterator[None]:
         yield
 
 
+WRITER_DAMAGED = "Cannot verify the saved exchange. Restore its records before resuming."
+
+
 class Ledger:
     """Read under a lease when updating. Reports are disposable views of this file."""
 
@@ -150,7 +153,15 @@ class Ledger:
         request: dict[str, Any] | None = self.data["pending"]
         if not request or "reply" in request:
             return None
-        if request.get("key") == "synthesis" and self.obsolete_writer(verify_plan(self.run)):
+        if request.get("key") == "synthesis":
+            try:
+                if not self.obsolete_writer(verify_plan(self.run)):
+                    return request
+            except store.StoreError:
+                # Show the waiting state without displaying an unverifiable prompt.
+                return dict(
+                    request, expires=0, instructions=None, prompt=WRITER_DAMAGED, blocked=True
+                )
             return dict(
                 request,
                 expires=0,
@@ -160,11 +171,19 @@ class Ledger:
         return request
 
     def obsolete_writer(self, plan: Plan) -> bool:
-        return (
-            plan.source is None
-            and (self.data.get("pending") or {}).get("key") == "synthesis"
-            and not self.contributed(plan)
+        if plan.source is not None or (self.data.get("pending") or {}).get("key") != "synthesis":
+            return False
+        if not self.contributed(plan):
+            return True
+        assert plan.spec and plan.spec.synthesizer
+        rows = self.snapshot()["records"]
+        # A completed zero-finding review can still be selected as claims.
+        claims = (
+            self.reviewed
+            and (plan.format == "independent" or plan.visibility != "private")
+            and "claims" in plan.spec.synthesizer.inputs
         )
+        return not claims and not visibility.synthesizer_view(plan.spec, rows)
 
     def save(self) -> None:
         # Serialize publication of human requests against the terminal's
@@ -314,10 +333,11 @@ class Ledger:
         return sealed
 
     def snapshot(self, expected: str | None = None) -> dict[str, Any]:
-        sealed = self.data["sealed"]
+        sealed = self.data.get("sealed")
         if (
-            not sealed
-            or digest(sealed["body"]) != sealed["digest"]
+            not isinstance(sealed, dict)
+            or not isinstance(sealed.get("body"), dict)
+            or digest(sealed["body"]) != sealed.get("digest")
             or (expected is not None and expected != sealed["digest"])
         ):
             raise store.StoreError("Missing or changed exchange")

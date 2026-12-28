@@ -1122,3 +1122,20 @@ def test_cli_requires_approval_outside_grok_build(
     assert result.exit_code == cli.EXIT_NOT_APPROVED
     assert "cannot verify Grok Build's approval" in result.output
     assert store.run_ids(commands.root) == []
+
+
+def test_text_report_escapes_controls_only_on_the_terminal(project, monkeypatch, capsys):
+    from test_runner import prepare
+    from test_synthesis import BUNDLE, reply
+
+    run = prepare(project, BUNDLE)
+    answer = "first\nsecond\x1b[2Jend"
+    assert execute.execute(run, ask=Responses("response"))["status"] == "waiting"
+    reply(run, {"choice": answer, "steps": "later", "minutes": "reviewed"})
+    assert execute.execute(run, ask=Responses())["status"] == "done"
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    cmd._show_report(run, False)
+    shown = capsys.readouterr().out
+    assert "first\nsecond\\x1b[2Jend" in shown and "\x1b" not in shown
+    cmd._show_report(run, True)
+    assert json.loads(capsys.readouterr().out)["outputs"]["choice"]["value"] == answer

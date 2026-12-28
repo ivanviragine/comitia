@@ -1119,23 +1119,23 @@ def bind(
         raise PlanError("Critique requires one initial artifact")
     inputs = Inputs(material=texts, source_findings=regroup)
     if prior is not None:
-        from comitia.revisions import load_prior_evidence, resolve_prior
+        from comitia.revisions import resolve_prior
 
         if source is not None:
             raise PlanError("Choose source or prior")
-        folder = resolve_prior(
-            root, prior, name, spec, items, revisions, recipe_file=recipe_file, origin=origin
-        )
-        prior = folder.id
-        parent, inputs.prior_evidence = load_prior_evidence(
-            folder,
+        folder, parent, inputs.prior_evidence = resolve_prior(
+            root,
+            prior,
+            name,
             spec,
             items,
             revisions,
+            recipe_file=recipe_file,
             origin=origin,
             captured=approved_inputs.prior_evidence if approved_inputs else None,
             captured_only=captured_only,
         )
+        prior = folder.id
     required = READ_ONLY.union(spec.require_blocked)
     if parent is not None:
         from comitia.records import saved_approval

@@ -568,3 +568,24 @@ def test_status_reads_capture_once_and_missing_capture_hides_name(project, monke
         with pytest.raises(plan.PlanError, match="read captured material") as exc:
             action()
         assert "private-name" not in str(exc.value)
+
+
+def test_background_worker_does_not_print_the_pending_prompt(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from comitia import commands
+
+    run = prepare(
+        project,
+        DIRECT.replace("exchange:", "  other: {human: true}\nexchange:"),
+        goal="PRIVATE_TASK",
+    )
+    monkeypatch.setattr(
+        service,
+        "execute",
+        lambda folder, cancel: runner.execute(folder, cancel=cancel, ask=Responses("answer")),
+    )
+    result = CliRunner().invoke(commands.app, ["execute", str(run.id)])
+    assert result.exit_code == 0, result.output
+    assert "PRIVATE_TASK" in runner.report(run)["pending"]["prompt"]
+    assert result.output == ""

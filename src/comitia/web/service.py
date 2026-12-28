@@ -687,6 +687,9 @@ class Service:
 
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
+        # Only the calling integration can supply its origin and a new launch key.
+        if plan.origin is not None:
+            return None
         try:
             own, _ = self._catalog()
         except ApiError:

@@ -237,7 +237,9 @@ def consult(
     check(recipe, material, None, None, goal, None, None, "{}", as_json)
 
 
-def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
+def launch(
+    folder: store.RunFolder, background: bool, as_json: bool, *, worker: bool = False
+) -> None:
     if background:
         control.spawn_background(folder)
         cli._out(as_json, {"run": folder.id}, f"Started run {folder.id}")
@@ -253,7 +255,9 @@ def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    _show_report(folder, as_json)
+    # A worker's streams are appended to run.log across human handoffs.
+    if not worker:
+        _show_report(folder, as_json)
     # Keep partial diagnostics and session accounting. A valid empty review
     # commits a claims call, unlike an exchange where every attempt failed.
     empty = state["status"] == "partial" and not records.Ledger(folder).contributed(
@@ -315,7 +319,7 @@ def run(
 
 @app.command(hidden=True)
 def execute(reference: str) -> None:
-    launch(store.find_run(cli._root(), reference), False, False)
+    launch(store.find_run(cli._root(), reference), False, False, worker=True)
 
 
 def _work_lines(data: dict[str, Any]) -> list[str]:
@@ -494,6 +498,8 @@ def _show_report(
             audience[0] != "owner" and control.ledger_stamp(folder) != stamp
         ):
             cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+        if not as_json and sys.stdout.isatty():
+            text = plan.terminal_lines(text.split("\n"))
         typer.echo(text)
 
 
