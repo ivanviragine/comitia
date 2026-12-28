@@ -29,6 +29,7 @@ def _compatible(
     spec: contract.Recipe,
     wanted: list[dict[str, Any] | str] | None,
     revisions: list[dict[str, Any]],
+    origin: str | None = None,
 ) -> bool:
     # Heads change between revisions. A PR number is scoped to its base repository.
     previous = [old.destination] if old.destination else old.pr_revisions
@@ -43,7 +44,8 @@ def _compatible(
         and "findings" in spec.kinds
         and old.spec.roles == spec.roles
         and old.spec.exchange == spec.exchange
-        and (wanted is None or _origins(folder.root, old.material) == wanted)
+        and old.origin == origin
+        and (origin is not None or wanted is None or _origins(folder.root, old.material) == wanted)
         and folder.read_state().get("status") in {"partial", "done"}
     )
 
@@ -57,6 +59,7 @@ def resolve_prior(
     revisions: list[dict[str, Any]],
     *,
     recipe_file: str | None = None,
+    origin: str | None = None,
 ) -> store.RunFolder:
     """Select by recipe and source before verifying and binding the numbered run."""
     if not isinstance(reference, str) or reference.strip().lower() not in {"last", "latest"}:
@@ -93,7 +96,7 @@ def resolve_prior(
             continue
         if not old.spec or "findings" not in old.spec.kinds:
             continue
-        if _compatible(folder, old, spec, wanted, revisions):
+        if _compatible(folder, old, spec, wanted, revisions, origin):
             return folder
         if len(recent) < 5:
             origins = _origins(root, old.material)
@@ -117,6 +120,7 @@ def load_prior_evidence(
     revisions: list[dict[str, Any]],
     *,
     captured: dict[str, Any] | None = None,
+    origin: str | None = None,
     captured_only: bool = False,
 ) -> tuple[plan.Plan, dict[str, Any]]:
     root, prior = folder.root, folder.id
@@ -126,7 +130,7 @@ def load_prior_evidence(
     # A verified human-only recheck already pinned both runs and the parent's
     # seal. Do not try to rediscover their identities from mutable diff sidecars.
     wanted = None if captured_only and captured is not None else _origins(root, items)
-    if not _compatible(folder, old, spec, wanted, revisions):
+    if not _compatible(folder, old, spec, wanted, revisions, origin):
         raise plan.PlanError("Incompatible prior run for these findings")
     sealed = records.Ledger(folder).snapshot()
     # Recheck sealed evidence and origins, freezing only the approved author overlay.
