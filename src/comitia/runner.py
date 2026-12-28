@@ -22,7 +22,7 @@ from uuid import uuid4
 from crossby import api
 from crossby.api import AIToolID, AskRequest, CliBackend, EffortLevel, RestrictionChannel
 
-from comitia import capacity, control, records, review, rounds, store, usage, visibility
+from comitia import capacity, control, locking, records, review, rounds, store, usage, visibility
 from comitia import plan as planning
 from comitia.contract import SYNTHESIZER_ID
 from comitia.visibility import Row, row
@@ -141,6 +141,13 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
             actions.append("export")
             if plan.destination:
                 actions.append("post")
+    diagnostics = (
+        _diagnostics(ledger.data["calls"], anonymous=plan.format == "delphi")
+        if status in {"failed", "partial"}
+        else []
+    )
+    if ledger.data.get("cleanup_incomplete") and not private_turn:
+        diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(
         sessions=usage.summarize(plan, ledger.data, status),
         actions=actions,
@@ -173,11 +180,7 @@ def _report(run: store.RunFolder, audience: str) -> dict[str, Any]:
         pending=ledger.pending_request if audience == "actionable" else None,
         termination=None if private_turn else ledger.data.get("termination"),
         failures=ledger.data.get("failures", []),
-        diagnostics=(
-            _diagnostics(ledger.data["calls"], anonymous=plan.format == "delphi")
-            if status in {"failed", "partial"}
-            else []
-        ),
+        diagnostics=diagnostics,
     )
 
 
@@ -334,7 +337,7 @@ class Runner:
         self.plan, self.inputs = records.verify(run)
         assert self.plan.spec
         self.spec = self.plan.spec
-        self.ledger = records.Ledger(run)
+        self.ledger = records.Ledger(run, cancel=cancel)
         self.data = self.ledger.data
         self.ask = ask
         self.cancel = cancel
@@ -420,8 +423,13 @@ class Runner:
             )
         finally:
             if own:
-                with contextlib.suppress(api.WorkspaceError):
+                # A completed provider call must survive an OS error while
+                # removing the temporary persona, just as it survives drift.
+                try:
                     api.cleanup(workspace)
+                except (api.WorkspaceError, OSError):
+                    with self._call_lock:
+                        self.data["cleanup_incomplete"] = True
         if not result.succeeded:
             raise SessionError(result)
         if isinstance(result.output, api.JsonOutput):
@@ -823,6 +831,33 @@ class Runner:
         }
         grouped = next((n for n, o in self.spec.outputs.items() if o.grouping), None)
         context = visibility.synthesizer_view(self.spec, self.rows)
+        # A committed empty review is valid evidence. A failed exchange
+        # cannot support a conclusion, even if the goal or prior claims remain.
+        if self.plan.source is None and not self.ledger.contributed(self.plan):
+            # Older runs may already be waiting for a writer. Do not leave an
+            # obsolete request (or its queued reply) attached to a final run.
+            if (self.data.get("pending") or {}).get("key") == "synthesis":
+                self.data["pending"] = None
+            reason = (
+                "Synthesis skipped because no aggregate was available."
+                if self.plan.format == "delphi"
+                else "Synthesis skipped because no participant completed a turn."
+            )
+            if self.data["calls"].get("synthesis", {}).get("state") == "committed":
+                reason += " An unsupported reply was retained in the ledger."
+            if grouped:
+                self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
+            for name, out in requested.items():
+                self.data["outputs"][name] = dict(
+                    type=out.type,
+                    source="synthesizer",
+                    status="missing",
+                    refs=[],
+                    value=None,
+                    diagnostic=reason,
+                )
+            self.ledger.save()
+            return
         schema: Row = {
             name: {"object": out.fields} if out.fields else f"{out.type} (nonempty string)"
             for name, out in requested.items()
@@ -947,6 +982,21 @@ class Runner:
         )
 
 
+def _stop_at_handoff(run: store.RunFolder) -> Row:
+    # A reader still holds the lock. Preserve the last durable projection,
+    # including any queued reply, without retrying the blocked publication.
+    state = run.update_state(
+        status="stopped",
+        pid=None,
+        stop_token=None,
+        ended=store.now(),
+        reason="Stopped",
+        reusable=False,
+    )
+    write(run)
+    return state
+
+
 def execute(
     run: store.RunFolder, *, ask: Ask = api.ask, cancel: threading.Event | None = None
 ) -> Row:
@@ -966,6 +1016,8 @@ def execute(
                 if runner.plan.format == "delphi":
                     runner.failures = ["missing estimates or outputs"]
                 reason = "Missing: " + ", ".join(runner.failures)
+        except locking.WaitCancelledError:
+            return _stop_at_handoff(run)
         except PauseError as exc:
             status, reason = ("waiting" if runner.ledger.pending_request else "stopped"), str(exc)
         except Exception as exc:
@@ -980,7 +1032,10 @@ def execute(
             if runner.plan.format == "delphi" and runner.failures
             else runner.failures
         )
-        runner.ledger.save()
+        try:
+            runner.ledger.save()
+        except locking.WaitCancelledError:
+            return _stop_at_handoff(run)
         result = run.update_state(
             status=status,
             pid=None,

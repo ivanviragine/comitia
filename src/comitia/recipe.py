@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from crossby.api import AIToolID, EffortLevel
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -74,6 +74,29 @@ class AgentConfig(_Model):
         if self.instructions is not None and self.persona is not None:
             raise ValueError(f"{self.id}: give instructions or a persona folder, not both")
         return self
+
+
+def catalog_identity(root: Path, ref: str) -> tuple[str, str | None]:
+    """Return the display name and the exact project filename used for rechecks."""
+    folder = root / RECIPES_DIR
+    path = root / ref
+    try:
+        if Path(ref).name == ref and not path.is_file():
+            # Match the loader's order when both extensions are present.
+            for extension in (".yml", ".yaml"):
+                if (folder / (ref + extension)).is_file():
+                    return ref, ref + extension
+        if path.suffix in {".yml", ".yaml"} and path.parent.resolve() == folder.resolve():
+            return path.stem, path.name
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return ref, None
+
+
+def public_name(ref: str) -> str:
+    """Keep local paths out of review bodies, including older saved plans."""
+    path = PureWindowsPath(ref)
+    return path.stem if path.suffix in {".yml", ".yaml"} else path.name
 
 
 def builtins() -> dict[str, str]:

@@ -178,8 +178,8 @@ def launch(folder: store.RunFolder, background: bool, as_json: bool) -> None:
     _show_report(folder, as_json)
     # Keep partial diagnostics and session accounting. A valid empty review
     # commits a claims call, unlike an exchange where every attempt failed.
-    empty = state["status"] == "partial" and not any(
-        call["state"] == "committed" for call in records.Ledger(folder).data["calls"].values()
+    empty = state["status"] == "partial" and not records.Ledger(folder).contributed(
+        records.verify_plan(folder)
     )
     if empty or state["status"] in {"failed", "stopped"}:
         raise typer.Exit(1)

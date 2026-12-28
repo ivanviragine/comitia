@@ -5,12 +5,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from comitia import locking, store
-from comitia.plan import Inputs, Plan, PlanError, _hash
+from comitia.plan import Inputs, Plan, PlanError, _hash, has_contribution
 from comitia.settings import Approval, effective_approval
 
 
@@ -71,7 +72,8 @@ def lease(run: store.RunFolder) -> Iterator[None]:
 class Ledger:
     """Read under a lease when updating. Reports are disposable views of this file."""
 
-    def __init__(self, run: store.RunFolder):
+    def __init__(self, run: store.RunFolder, *, cancel: threading.Event | None = None):
+        self.cancel = cancel
         self.run = run
         self.path = run.path / "records.json"
         self.data: dict[str, Any] = (
@@ -91,14 +93,30 @@ class Ledger:
     def pending_request(self) -> dict[str, Any] | None:
         """Expose an unanswered request only. Queued answers belong to the worker."""
         request: dict[str, Any] | None = self.data["pending"]
-        return request if request and "reply" not in request else None
+        if not request or "reply" in request:
+            return None
+        if request.get("key") == "synthesis" and self.obsolete_writer(verify_plan(self.run)):
+            return dict(
+                request,
+                expires=0,
+                instructions=None,
+                prompt="No synthesis is needed. Resume without a reply.",
+            )
+        return request
+
+    def obsolete_writer(self, plan: Plan) -> bool:
+        return (
+            plan.source is None
+            and (self.data.get("pending") or {}).get("key") == "synthesis"
+            and not self.contributed(plan)
+        )
 
     def save(self) -> None:
         # Serialize publication of human requests against the terminal's
         # final audience check and write. Never hold this over a provider call.
         gate = self.run.path / ".handoff"
         if self.data["pending"] is not None or not gate.exists():
-            with locking.exclusive(gate):
+            with locking.exclusive(gate, cancel=self.cancel):
                 store.write_json(self.path, self.data)
         else:
             store.write_json(self.path, self.data)
@@ -137,7 +155,30 @@ class Ledger:
             "state": "started",
             "started": store.now(),
         }
-        self.save()
+        try:
+            self.save()
+        except (OSError, store.StoreError):
+            # No dispatch can occur until begin returns. A later failure-state
+            # save must not publish a phantom attempt or consume retry budget.
+            if call:
+                self.data["calls"][key] = call
+            else:
+                del self.data["calls"][key]
+            # Replacement may have succeeded before a later flush failed.
+            # Restore the disk copy as well when the replaced entry is visible.
+            with suppress(OSError, store.StoreError):
+                if Ledger(self.run).data["calls"].get(key, {}).get("state") == "started":
+                    self.save()
+            raise
+
+    def contributed(self, plan: Plan) -> bool:
+        assert plan.spec
+        committed = (
+            key for key, call in self.data["calls"].items() if call["state"] == "committed"
+        )
+        if plan.source is not None:
+            return any(committed)
+        return has_contribution(plan.spec, committed)
 
     def finish(
         self, key: str, *, value: Any = None, error: str | None = None, **metadata: Any
