@@ -88,7 +88,7 @@ def resolve_prior(
     rejected: int | None = None
     for run_id in reversed(ids):
         folder = store.RunFolder(root, run_id)
-        if not folder.exists() or not folder.findings.is_file():
+        if not folder.exists():
             continue
         try:
             if folder.read_state().get("status") not in {"partial", "done"}:

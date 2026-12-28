@@ -350,3 +350,24 @@ def test_worker_preflight_keeps_its_lease_visible_past_the_grace_period(project)
         assert state["stop_token"]
 
     assert runner.execute(run, ask=Responses("ok"), before_start=during_start)["status"] == "done"
+
+
+def test_stop_during_startup_never_opens_human_turn(project):
+    from comitia import control
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    assert runner.execute(run, before_start=control.stop)["status"] == "stopped"
+    assert records.Ledger(run).data["pending"] is None
+
+
+def test_initialization_failure_clears_embedded_worker_identity(project, monkeypatch):
+    run = prepare(project)
+
+    def fail(*args):
+        raise OSError("transient read failure")
+
+    monkeypatch.setattr(runner, "Runner", fail)
+    with pytest.raises(OSError):
+        runner.execute(run, before_start=lambda _: None)
+    state = run.read_state()
+    assert state["status"] == "failed" and state["pid"] is state["stop_token"] is None

@@ -327,15 +327,25 @@ def test_legacy_hostless_run_never_targets_a_default_host(project, monkeypatch):
     assert posting.compose(root, run, local=True).destination is None
 
 
-def test_last_suggests_verified_older_review_without_switching_silently(project):
+@pytest.mark.parametrize("damage", ["capture", "findings", "seal"])
+def test_last_suggests_verified_older_review_without_switching_silently(project, damage):
     material = [project.root / "PRD.md"]
     first, damaged = [prepare(project, REVIEW, material=material) for _ in range(2)]
     for run in first, damaged:
         assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
-    next(damaged.material.iterdir()).unlink()
+    if damage == "capture":
+        next(damaged.material.iterdir()).unlink()
+    elif damage == "findings":
+        damaged.findings.unlink()
+    else:
+        ledger = records.Ledger(damaged)
+        del ledger.data["sealed"]["digest"]
+        ledger.save()
     with pytest.raises(plan.PlanError, match=f"verify review {damaged.id}.*--prior {first.id}"):
         prepare(project, REVIEW, material=material, prior="last")
-    with pytest.raises(plan.PlanError):
+    from comitia import findings, store
+
+    with pytest.raises((plan.PlanError, findings.FindingError, store.StoreError)):
         prepare(project, REVIEW, material=material, prior=damaged.id)
     chosen = prepare(project, REVIEW, material=material, prior=first.id)
     assert records.verify(chosen)[0].prior == first.id

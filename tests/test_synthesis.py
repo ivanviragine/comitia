@@ -164,3 +164,16 @@ def test_empty_selected_context_skips_writer_but_keeps_answers(project):
         output = data["outputs"][name]
         assert output["status"] == "missing"
         assert "no selected inputs" in output["diagnostic"]
+
+
+def test_legacy_empty_writer_can_resume_without_reply(project, monkeypatch):
+    run = prepare(project, BUNDLE.replace("[responses]", "[material]"))
+    with monkeypatch.context() as patch:
+        from comitia import visibility
+
+        patch.setattr(visibility, "synthesizer_view", lambda spec, rows: rows)
+        assert runner.execute(run, ask=Responses("Answer"))["status"] == "waiting"
+    assert not service.preview_resume(run)["awaiting_reply"]
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert runner.report(run)["pending"] is None

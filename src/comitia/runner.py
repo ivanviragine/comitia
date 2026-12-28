@@ -1107,11 +1107,21 @@ def execute(
         if run.read_state()["status"] != "starting":
             raise store.StoreError("Run is not ready")
         # Only the lease owner may publish a startup failure or begin work.
-        if before_start is not None:
-            run.update_state(pid=os.getpid(), stop_token=token)
-            before_start(run)
-        runner = Runner(run, ask, cancel)
-        run.update_state(status="running", pid=os.getpid(), stop_token=token)
+        try:
+            if before_start is not None:
+                run.update_state(pid=os.getpid(), stop_token=token)
+                before_start(run)
+            runner = Runner(run, ask, cancel)
+            run.update_state(status="running", pid=os.getpid(), stop_token=token)
+        except BaseException:
+            # An embedded caller can outlive a failed startup. Release its PID.
+            if run.read_state().get("status") == "starting":
+                run.update_state(
+                    status="failed", pid=None, stop_token=None, reason="Worker startup failed"
+                )
+            raise
+        if cancel.is_set() or (run.path / f".stop-{token}").exists():
+            return _stop_at_handoff(run)
         reason = None
         try:
             runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
