@@ -187,7 +187,7 @@ capacity_candidates:
 
 `comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
 
-Automatic selection requires a verified model-to-pool mapping. Crossby 0.90 supports this for specific Grok Build and Antigravity models. A visible account balance alone does not establish that mapping. For example, the provider may label a pool “Gemini Neon” while the CLI accepts `gemini-4-neon`. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
+Automatic selection requires a verified model-to-pool mapping. Crossby 0.91 supports this for specific Grok Build and Antigravity models. A visible account balance alone does not establish that mapping. For example, the provider may label a pool “Gemini Neon” while the CLI accepts `gemini-4-neon`. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
 The plan ID covers the selected tools and models. Reading timestamps and remaining quota can change. If check proposes a different assignment, review and approve a new plan. Resume keeps the original assignment and checks remaining demand. A provider can still refuse a call after approval.
 

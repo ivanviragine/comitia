@@ -42,11 +42,17 @@ def test_retry_and_zero_metrics_recorded_once(project):
     run = prepare(project)
     script = Responses("", "done")
     reports = [
-        api.UsageReport(source="test", input_tokens=100, cached_tokens=90),
+        api.UsageReport(
+            source="test",
+            input_tokens=100,
+            cached_tokens=90,
+            details=api.UsageDetails(cache_creation_tokens=5),
+        ),
         api.UsageReport(source="test", input_tokens=200, output_tokens=0),
     ]
 
     def ask(request, cancel):
+        assert request.usage_details is True
         result = script(request, cancel)
         return result.model_copy(update={"usage": reports.pop(0)})
 
@@ -69,6 +75,9 @@ def test_retry_and_zero_metrics_recorded_once(project):
     assert len(attempts) == len(sessions) == 2
     assert {s["attempt_id"] for s in sessions} == {row.attempt_id for row in attempts}
     assert {row.usage.input_tokens for row in attempts} == {100, 200}
+    enriched = api.query_usage_attempts(project=project.root, include_details=True)
+    [detail] = [a.usage.details for a in enriched.attempts if a.usage.details]
+    assert detail.cache_creation_tokens == 5
 
 
 def test_failed_usage_record_and_no_cumulative_double_count(project):
