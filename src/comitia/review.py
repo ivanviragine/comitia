@@ -285,6 +285,8 @@ def restore(work: Runner) -> None:
     if set(visible) != {f.id for f in outcome.findings}:
         raise ValueError("Incomplete claims projection")
     for f in outcome.findings:
+        if not f.matches_claim(visible[f.id]["value"]):
+            raise ValueError("Findings do not match the sealed participant claims")
         visible[f.id]["value"] = f.model_dump(mode="json")
     store.write_json(work.run.findings, outcome.model_dump(mode="json"))
     publish(work)

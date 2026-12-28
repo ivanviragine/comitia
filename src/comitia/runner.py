@@ -120,7 +120,9 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             )
     status = control.current_status(state)
     actions = ["report"]
-    if status == "running":
+    if status == "running" or (
+        status == "starting" and state.get("stop_token") and control.alive(state.get("pid"))
+    ):
         actions.append("stop")
     recovery = None
     if status in {"interrupted", "stopped", "failed", "waiting"}:
@@ -446,6 +448,8 @@ class Runner:
             raise capacity.LaunchRefusedError(
                 "Cannot verify tool version. Check and resume."
             ) from exc
+        if self.cancel.is_set():
+            raise capacity.LaunchRefusedError("Stopped")
         if version != self.approved_versions.get(who, seat.version):
             raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
@@ -650,6 +654,8 @@ class Runner:
                     else:
                         del self.data["calls"][key]
                     self.ledger.save()
+                if self.cancel.is_set():
+                    raise PauseError("Stopped") from exc
                 raise planning.PlanError(str(exc)) from exc
             except (ValueError, RecursionError, api.AskError, api.WorkspaceError) as exc:
                 if isinstance(exc, SessionError):

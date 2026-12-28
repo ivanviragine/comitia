@@ -989,3 +989,52 @@ def test_new_run_refuses_to_round_large_integers(browser_page):
     page.get_by_label("Parameters · JSON").fill('{"issue":9007199254740993}')
     page.get_by_text("Show the plan", exact=True).click()
     expect(page.locator("#stage")).to_contain_text("Use the CLI for large integers")
+
+
+def test_new_run_does_not_offer_an_integration_prior(browser_page, project):
+    from uuid import uuid4
+
+    from test_claims import CLAIM, REVIEW
+    from test_integration_usage import checked
+    from test_runner import prepare
+
+    from comitia import service
+
+    page, _, _ = browser_page
+    project.write("recipes/review.yml", REVIEW)
+    special = service.start(*checked(project, uuid4().hex), lambda _: "terminal")
+    ordinary = prepare(project, REVIEW, material=[project.root / "PRD.md"])
+    for run in special, ordinary:
+        assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    page.reload()
+    page.get_by_text("Prior runs and parameters", exact=True).click()
+    prior = page.get_by_role("combobox", name="Prior run")
+    expect(prior.locator(f'option[value="{ordinary.id}"]')).to_have_count(1)
+    expect(prior.locator(f'option[value="{special.id}"]')).to_have_count(0, timeout=1500)
+
+
+def test_browser_startup_stop(browser_page, project):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    run = prepare(project)
+    ready, release = threading.Event(), threading.Event()
+
+    def preflight(_):
+        ready.set()
+        assert release.wait(15)
+
+    ask = Responses("paid")
+    with ThreadPoolExecutor(1) as pool:
+        worker = pool.submit(runner.execute, run, ask=ask, before_start=preflight)
+        try:
+            assert ready.wait(5)
+            page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+            with page.expect_response(lambda r: r.url.endswith("/stop") and r.status == 200):
+                page.get_by_role("button", name="Stop", exact=True).click(timeout=3500)
+        finally:
+            release.set()
+        assert worker.result()["status"] == "stopped"
+        assert not ask.prompts

@@ -386,3 +386,24 @@ def test_cleanup_does_not_mask_startup_failure(project, monkeypatch):
     monkeypatch.setattr(runner, "Runner", fail)
     with pytest.raises(OSError, match="original startup error"):
         runner.execute(run, before_start=lambda _: None)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_stop_during_version_probe_does_not_use_an_attempt(project, monkeypatch, failed):
+    import threading
+
+    from conftest import fake_preflight
+
+    run = prepare(project)
+    cancel = threading.Event()
+
+    def probe(request):
+        cancel.set()
+        if failed:
+            raise OSError("probe stopped")
+        return fake_preflight(request)
+
+    monkeypatch.setattr(service.api, "preflight", probe)
+    ask = Responses("must not dispatch")
+    assert runner.execute(run, ask=ask, cancel=cancel)["status"] == "stopped"
+    assert not ask.prompts and not records.Ledger(run).data["calls"]

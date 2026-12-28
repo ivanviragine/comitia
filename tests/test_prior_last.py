@@ -352,3 +352,15 @@ def test_last_suggests_verified_older_review_without_switching_silently(project,
         prepare(project, REVIEW, material=material, prior=damaged.id)
     chosen = prepare(project, REVIEW, material=material, prior=first.id)
     assert records.verify(chosen)[0].prior == first.id
+
+
+def test_recheck_refuses_a_seal_copied_from_a_different_run(project):
+    material = [project.root / "PRD.md"]
+    first, second = [prepare(project, REVIEW, material=material) for _ in range(2)]
+    for run in first, second:
+        assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    ledger = records.Ledger(second)
+    ledger.data["sealed"] = records.Ledger(first).data["sealed"]
+    ledger.save()
+    with pytest.raises(plan.PlanError, match="Prior exchange"):
+        prepare(project, REVIEW, material=material, prior=second.id)

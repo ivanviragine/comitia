@@ -306,3 +306,15 @@ def test_old_committed_writer_reply_preserved_but_not_published_without_evidence
     output = runner.report(run)["outputs"]["view"]
     assert output["status"] == "missing" and output["value"] is None
     assert "retained in the ledger" in output["diagnostic"]
+
+
+def test_regroup_rejects_replaced_participant_claim(project):
+    import json
+
+    first = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    data = json.loads(first.findings.read_text())
+    data["findings"][0]["title"] = "replacement"
+    first.findings.write_text(json.dumps(data))
+    with pytest.raises(plan.PlanError, match="sealed participant claims"):
+        prepare(project, GROUP, goal=None, source=first.id)

@@ -377,6 +377,8 @@ def resume(
                 "Use --check alone or with --uncertain retry|skip and optional --json.",
                 as_json=as_json,
             )
+        audience = control.turn_state(folder)
+        stamp = control.ledger_stamp(folder)
         try:
             data = service.preview_resume(folder, uncertain=uncertain)
         except plan.PlanError as exc:
@@ -395,7 +397,10 @@ def resume(
             lines.append("Use comitia status. Answer with --role, --request-id and --reply.")
         if data["resume_command"]:
             lines.append(data["resume_command"])
-        cli._out(as_json, data, "\n".join(lines))
+        with locking.publication(folder.path / ".handoff"):
+            if control.turn_state(folder) != audience or control.ledger_stamp(folder) != stamp:
+                cli._fail("The active request changed. Refresh the run.", as_json=as_json)
+            cli._out(as_json, data, "\n".join(lines))
         if data["refusals"]:
             raise typer.Exit(cli.EXIT_REFUSED)
         return

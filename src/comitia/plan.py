@@ -1056,6 +1056,15 @@ def bind(
                 if approved_inputs is not None
                 else {"outcome": fd.load(folder).model_dump(mode="json")}
             )
+            if regroup is None:
+                raise PlanError("Missing approved findings")
+            grouped = fd.Outcome.model_validate(regroup["outcome"])
+            sealed_claims = {r["id"]: r["value"] for r in source_rows if r["kind"] == "claims"}
+            if set(sealed_claims) != {f.id for f in grouped.findings} or any(
+                not finding.matches_claim(sealed_claims.get(finding.id))
+                for finding in grouped.findings
+            ):
+                raise PlanError("Findings do not match the sealed participant claims")
         elif visible and "claims" in visible:
             # Bind only dismissal status for visible claims. New author text is
             # outside the sealed exchange and is not a synthesis input.
@@ -1283,6 +1292,18 @@ def bind(
         if flexible:
             calls_so_far = previous_calls or {}
             slots = schedule(spec, [item.seat for item in chosen], source_rows, prior, calls_so_far)
+            # Keep the approved upper bound stable, but do not reserve quota
+            # for calls the captured inputs already rule out.
+            if inputs.prior_evidence and not inputs.prior_evidence["outcome"]["findings"]:
+                slots = {key: who for key, who in slots.items() if not key.startswith("judge-")}
+            if source_rows is None and spec.synthesizer:
+                unavailable = set()
+                if not items:
+                    unavailable.add("material")
+                if not goal and not values:
+                    unavailable.add("goal")
+                if set(spec.synthesizer.inputs) <= unavailable:
+                    slots.pop("synthesis", None)
             demand: dict[str, dict[str, int]] = {}
             for key, who in slots.items():
                 call = calls_so_far.get(key, {})

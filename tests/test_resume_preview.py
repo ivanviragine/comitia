@@ -391,3 +391,22 @@ def test_resume_rechecks_material_after_prompt(project, monkeypatch):
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
     assert result.exit_code == 2 and "changed" in json.loads(result.stdout)["error"]
     assert not records.Ledger(run).data["calls"]
+
+
+def test_cli_rechecks_resume_audience_after_preflight(project, monkeypatch):
+    from comitia import control
+
+    run = prepare(project)
+    run.update_state(status="stopped")
+    preview = service.preview_resume
+
+    def handoff(*args, **kwargs):
+        data = preview(*args, **kwargs)
+        assert "response-reader" in data["todo"]
+        monkeypatch.setattr(control, "turn_state", lambda _: ("actionable", "next"))
+        return data
+
+    monkeypatch.setattr(service, "preview_resume", handoff)
+    result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
+    assert result.exit_code != 0
+    assert "active request changed" in result.output and "reader" not in result.output

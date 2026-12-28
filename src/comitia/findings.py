@@ -94,6 +94,13 @@ class Finding(_Model):
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
 
+    def matches_claim(self, original: dict[str, Any] | None) -> bool:
+        """Authenticate participant content independently of the author's annotations."""
+        return original is not None and all(
+            original.get(key) == getattr(self, key)
+            for key in ("title", "detail", "severity", "quotes", "raised_by")
+        )
+
     @property
     def number(self) -> int:
         return int(self.id[1:])

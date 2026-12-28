@@ -200,11 +200,7 @@ def compose(
         snapshot = records.Ledger(folder).snapshot()
     claims = {r["id"]: r["value"] for r in snapshot["records"] if r["kind"] == "claims"}
     for f in chosen:
-        original = claims.get(f.id)
-        if not original or any(
-            original[k] != getattr(f, k)
-            for k in ("title", "detail", "severity", "quotes", "raised_by")
-        ):
+        if not f.matches_claim(claims.get(f.id)):
             raise PostError("Unauthenticated claim")
     if local or plan.destination is None:
         target = None
