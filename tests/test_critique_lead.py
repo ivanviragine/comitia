@@ -31,10 +31,15 @@ outputs:
     assert "private-C" not in script.prompts[4]
     assert "private-P" in script.prompts[2]
     assert "because private-C and private-P" in script.prompts[5]
-    prompt = runner.report(run)["pending"]["prompt"]
+    request = runner.report(run)["pending"]
+    prompt = request["prompt"]
     assert "because private-C and private-P" in prompt
     for value in ["private-C", "private-P", "later-C", "later-P"]:
         assert value in prompt
+    for export in [run.report_html, run.report_md, run.report_json]:
+        saved = export.read_text(encoding="utf-8")
+        assert "private-C" not in saved and request["id"] not in saved
+    assert runner.write(run)["pending"] == request
 
 
 @pytest.mark.parametrize("visibility", ["private", "shared"])

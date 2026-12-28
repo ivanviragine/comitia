@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import signal
@@ -127,14 +128,22 @@ def _unescape_word(value: str) -> str:
     return re.sub(rb"_([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()).decode()
 
 
-def _run_command(cmd: list[str]) -> str:
+def _run_argv(cmd: list[str]) -> list[str]:
     # Shell quoting preserves terminal controls. Reuse the reversible encoding
     # when printing them literally would change the approval screen.
-    if sys.platform != "win32" and all(word.isprintable() for word in cmd):
-        return shlex.join(cmd)
+    if sys.platform != "win32":
+        if all(word.isprintable() for word in cmd):
+            return cmd
+        # POSIX shells quote spaces and punctuation directly. Escape only
+        # control characters and the decoder's own escape marker.
+        encoded = [
+            "".join(c if c != "_" and c.isprintable() else _windows_word(c) for c in word)
+            for word in cmd
+        ]
+        return [*encoded, "--windows-args"]
     if all(re.fullmatch(r"[a-zA-Z0-9_.+-]+", word) for word in cmd):
-        return " ".join(cmd)
-    return " ".join([*map(_windows_word, cmd), "--windows-args"])
+        return cmd
+    return [*map(_windows_word, cmd), "--windows-args"]
 
 
 @app.command()
@@ -173,8 +182,16 @@ def check(
         cmd += ["--goal", p.goal]
     if p.launch_key and p.origin:
         cmd += ["--origin", p.origin, "--launch-key", p.launch_key]
-    command = _run_command(cmd)
+    argv = _run_argv(cmd)
+    command = " ".join(argv) if sys.platform == "win32" else shlex.join(argv)
     command_warning = None
+    if sys.platform == "linux":
+        # Linux limits each exec argument (including the NUL) to 32 pages.
+        limit = 32 * os.sysconf("SC_PAGESIZE")
+        if any(len(os.fsencode(word)) >= limit for word in argv):
+            reason = "Run argument too long for Linux. Shorten the inputs or use comitia ui."
+            cli._out(as_json, {**p.preview(), "refusals": [reason]}, f"{text}\n! {reason}")
+            raise typer.Exit(cli.EXIT_REFUSED)
     if sys.platform == "win32":
         length = len(command.encode("utf-16-le")) // 2
         if length > 32766:
@@ -183,7 +200,7 @@ def check(
             raise typer.Exit(cli.EXIT_REFUSED)
         if length > 8191:
             command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
-    warning = host.check_warning(cli._root()) if p.approval == "strict" else None
+    warning = host.check_warning(cli._root(), as_json=as_json) if p.approval == "strict" else None
     if p.approval == "host":
         warning = host.grok_approval_refusal("run")
 

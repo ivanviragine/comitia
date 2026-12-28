@@ -750,8 +750,11 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
     if plan.refusals:
         lines += ["", "This plan is refused, and nothing will run:"]
         lines += [f"  - {reason}" for reason in plan.refusals]
-    # Keep the renderer's line breaks distinct from text supplied by a
-    # recipe or caller. Control sequences must not redraw the prompt.
+    return terminal_lines(lines)
+
+
+def terminal_lines(lines: Iterable[str]) -> str:
+    """Only the renderer can insert line breaks or control the approval screen."""
     return "\n".join(
         "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line) for line in lines
     )

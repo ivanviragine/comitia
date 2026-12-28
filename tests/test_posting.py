@@ -197,7 +197,8 @@ def test_posting_needs_approval_and_is_recorded(
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     posted = runner.invoke(cmd.app, [*confirm, "--json"])
     assert posted.exit_code == 0, posted.output
-    result = json.loads(posted.output)
+    assert "Comment on app/tokens.py line 11:" in posted.stderr
+    result = json.loads(posted.stdout)
     assert result["posted"] and result["url"].endswith("pullrequestreview-1")
     [(arguments, payload)] = sent
     assert "repos/acme/app/pulls/12/reviews" in arguments
@@ -288,6 +289,13 @@ def test_the_page_posts_only_what_it_showed(
     assert done["url"].endswith("pullrequestreview-2") and "comments" not in sent[0]
     [entry] = service.run("1")["posts"]
     assert entry["findings"] == ["F2"] and entry["approved_via"] == "the page (approval: host)"
+
+
+def test_post_preview_escapes_terminal_controls_without_changing_the_body():
+    body = "look\x1b[2Jhere\u202e"
+    post = posting.Post(1, {"pr": 12}, (), body)
+    assert r"look\x1b[2Jhere\u202e" in posting.preview(post)
+    assert post.body == body
 
 
 @pytest.mark.parametrize(

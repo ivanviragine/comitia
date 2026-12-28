@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -492,6 +494,45 @@ def test_terminal_run_shows_bound_plan_before_asking(commands, monkeypatch, poli
     assert not store.run_ids(commands.root)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pseudoterminal")
+@pytest.mark.parametrize("as_json", [False, True])
+def test_approval_question_and_details_reach_the_same_terminal(as_json):
+    import pty
+
+    # Click's test streams miss the C-level prompt routing of input() on a TTY.
+    script = """
+import sys
+from pathlib import Path
+from comitia import cli, host
+host.personal_terminal = lambda: True
+try:
+    cli._approve(Path.cwd(), "run", "Proceed?", approval="strict",
+                 as_json=sys.argv[1] == "True", preview=lambda: "Checked plan")
+except cli.typer.Exit as exc:
+    sys.exit(exc.exit_code)
+"""
+    master, slave = pty.openpty()
+    try:
+        os.write(master, b"n\n")
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(as_json)],
+            stdin=slave,
+            stdout=subprocess.PIPE if as_json else slave,
+            stderr=slave if as_json else subprocess.PIPE,
+            timeout=15,
+        )
+        assert result.returncode == cli.EXIT_NOT_APPROVED
+        screen = os.read(master, 4096)
+        assert screen.index(b"Checked plan") < screen.index(b"Proceed?")
+        if as_json:
+            assert "Not approved" in json.loads(result.stdout)["error"]
+        else:
+            assert b"Proceed?" not in result.stderr
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
 def test_json_approval_cannot_prompt_into_a_log(commands, monkeypatch):
     checked = _check()
     monkeypatch.setattr(cli, "_interactive", lambda: True)
@@ -515,6 +556,22 @@ def test_terminal_plan_cannot_clear_or_reorder_the_screen(commands, monkeypatch)
     assert declined.exit_code == cli.EXIT_NOT_APPROVED
     assert r"one\x1b[2Jtwo\rthree\u202efour\nApprove run?" in declined.output
     assert "\x1b[2J" not in declined.output and "\u202e" not in declined.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX command encoding")
+def test_linux_multiline_goal_uses_shell_quoting_and_checks_encoded_size(commands, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "sysconf", lambda key: 4096)
+    goal = "term " * 22000 + "\n'quoted' _41"
+    args = shlex.split(_check("--goal", goal)["run_command"])
+    encoded = args[args.index("--goal") + 1]
+    assert len(encoded.encode()) < 131072 and cmd._unescape_word(encoded) == goal
+    result = runner.invoke(
+        cmd.app, ["check", "review", "-m", "PRD.md", "--json", "--goal", "a" + "\t" * 45000 + "x"]
+    )
+    assert result.exit_code == cli.EXIT_REFUSED
+    refusal = json.loads(result.stdout)
+    assert "run_command" not in refusal and "too long" in refusal["refusals"][0]
 
 
 def test_a_run_records_its_approval(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:

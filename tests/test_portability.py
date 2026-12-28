@@ -398,6 +398,14 @@ def test_windows_desktop_shell_prompts_before_approval(project, monkeypatch, pol
     monkeypatch.setattr(host, "_parents_unreadable", lambda: True)
     assert host.check_warning(project.root) is None
     with monkeypatch.context() as patch:
+        patch.setattr(sys.stderr, "isatty", lambda: False)
+        assert "stderr" in host.check_warning(project.root, as_json=True)
+        patch.setattr(sys.stdout, "isatty", lambda: False)
+        assert not cli._interactive()
+        patch.setattr(sys.stderr, "isatty", lambda: True)
+        assert cli._interactive()
+        assert host.check_warning(project.root, as_json=True) is None
+    with monkeypatch.context() as patch:
         patch.setattr(sys.stdin, "isatty", lambda: False)
         assert host.check_warning(project.root) is not None
     questions = []

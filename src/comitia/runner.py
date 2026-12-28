@@ -267,8 +267,14 @@ def write(run: store.RunFolder) -> Row:
     from comitia.inspection import source_html
 
     data = report(run)
-    store.write_json(run.report_json, data)
-    text = render(data)
+    saved = data
+    if request := data.get("pending"):
+        # An old export path can outlive its recipient's turn. Only the live
+        # report should supply the current prompt, instructions and reply ID.
+        notice = request.get("notice") or f"Use comitia status {run.id} for the current request."
+        saved = dict(data, pending=None, reason=notice)
+    store.write_json(run.report_json, saved)
+    text = render(saved)
     run.report_md.write_text(text, encoding="utf-8")
     run.report_html.write_text(
         '<!doctype html><meta charset="utf-8"><title>Comitia</title>'
@@ -277,7 +283,7 @@ def write(run: store.RunFolder) -> Row:
         "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}"
         "details{padding:.75em 0;border-top:1px solid #aaa}summary{cursor:pointer}"
         "details pre{font:14px/1.5 monospace}</style>"
-        "<pre>" + html.escape(text) + "</pre>" + source_html(run, data),
+        "<pre>" + html.escape(text) + "</pre>" + source_html(run, saved),
         encoding="utf-8",
     )
     return data
