@@ -42,7 +42,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from crossby.ai_tools import AbstractAITool
@@ -289,6 +289,77 @@ def _host() -> Host | None:
 
 def _codex_marked(env: Mapping[str, str]) -> bool:
     return bool(env.get(_CODEX_THREAD) or env.get(_CODEX_SANDBOX))
+
+
+def _windows_parents() -> Iterator[tuple[int, str]]:
+    """Walk live parents, checking for PID reuse and stopping on lost access."""
+    import psutil
+
+    try:
+        process = psutil.Process()
+        for _ in range(64):
+            parent = process.parent()
+            if parent is None:
+                break
+            yield parent.pid, parent.exe()
+            process = parent
+    except (psutil.Error, OSError):
+        return
+
+
+def _windows_desktop(pid: int, path: PureWindowsPath) -> bool:
+    """Check Windows' own installation and package records, independent of the shell's PATH."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    buffer = ctypes.create_unicode_buffer(512)
+    if path.name.casefold() == "explorer.exe":
+        size = kernel.GetSystemWindowsDirectoryW(buffer, len(buffer))
+        return 0 < size < len(buffer) and path == PureWindowsPath(buffer.value) / "explorer.exe"
+    # A packaged Windows Terminal can be on any volume. Check the package
+    # family on the live process instead of guessing its installation path.
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        length = wintypes.DWORD(len(buffer))
+        status = kernel.GetPackageFamilyName(wintypes.HANDLE(handle), ctypes.byref(length), buffer)
+        return status == 0 and buffer.value in {
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+            "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe",
+        }
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def personal_terminal() -> bool:
+    """Whether a TTY can ask the user. This never grants host approval."""
+    if sys.platform != "win32":
+        return not under_agent()
+    # Crossby's POSIX readers cannot distinguish a Windows console from an
+    # unreadable tree. Require a shell attached to a known desktop launcher.
+    if (
+        os.environ.get("CLAUDECODE") == "1"
+        or os.environ.get("AI_AGENT")
+        or _codex_marked(os.environ)
+        or nearest_agent() is not None
+    ):
+        return False
+    shell = False
+    for pid, executable in _windows_parents():
+        path = PureWindowsPath(executable)
+        name = path.name.casefold()
+        if name in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
+            shell = True
+        elif name in {"explorer.exe", "windowsterminal.exe"}:
+            return shell and _windows_desktop(pid, path)
+        elif shell or name not in {"python.exe", "py.exe", "uv.exe", "uvx.exe", "comitia.exe"}:
+            return False
+    return False
 
 
 def _parents_unreadable() -> bool:

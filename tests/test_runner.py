@@ -349,3 +349,71 @@ def test_human_separates_agent_batches_without_replay(project):
         "four",
     ]
     assert all(len(s.prompts) == 1 for s in scripts.scripts.values())
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_workspace_io_failure_preserves_last_attempt(project, monkeypatch, retry):
+    from comitia import records, service
+
+    recipe = DIRECT.replace("tool: claude", "tool: claude, instructions: Check layout")
+    run = prepare(project, recipe + f"attempts: {2 if retry else 1}\n")
+    ledger = records.Ledger(run)
+    if retry:
+        ledger.begin("response-reader", "reader", "response", 2, attempt_id="previous")
+        ledger.finish("response-reader", error="failed", failure_code="invalid_output")
+    before = ledger.data["calls"]
+    replies = Responses("ok")
+
+    def blocked(*args, **kwargs):
+        raise PermissionError("PRIVATE folder")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plan, "workspace_for", blocked)
+        state = runner.execute(run, ask=replies)
+    assert state["status"] == "failed" and "PRIVATE" not in state["reason"]
+    assert not replies.prompts
+    assert records.Ledger(run).data["calls"] == before
+    assert service.preview_resume(run)["max_sessions"] == 1
+    service.resume(run, lambda policy: "terminal")
+    assert runner.execute(run, ask=replies)["status"] == "done"
+    assert len(replies.prompts) == 1
+
+
+def test_io_failure_during_dispatch_stays_uncertain(project):
+    from comitia import records
+
+    run = prepare(project, DIRECT + "attempts: 1\n")
+
+    def interrupted(request, cancel):
+        raise OSError("lost connection")
+
+    assert runner.execute(run, ask=interrupted)["status"] == "failed"
+    ledger = records.Ledger(run)
+    assert ledger.uncertain(records.verify_plan(run)) == ["response-reader"]
+    assert ledger.data["calls"]["response-reader"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("error", [OSError, api.WorkspaceError])
+def test_resume_after_partial_workspace_setup(project, monkeypatch, error):
+    from test_delphi import build, enforced
+
+    from comitia import records, service
+
+    run = build(project, DIRECT + "attempts: 1\nrequire_blocked: [reads_outside_workspace]\n")
+    left = []
+
+    def partial(who, tool, *, own_folder, **kwargs):
+        own_folder.mkdir(parents=True)
+        leftover = own_folder / "unverified"
+        leftover.write_text("partial")
+        left.append(leftover)
+        raise error("could not finish setup")
+
+    replies = Responses("ok")
+    with monkeypatch.context() as patch:
+        patch.setattr(plan, "workspace_for", partial)
+        assert runner.execute(run, ask=replies)["status"] == "failed"
+    assert not replies.prompts and not records.Ledger(run).data["calls"]
+    service.resume(run, lambda policy: "terminal", preflight=enforced)
+    assert runner.execute(run, ask=replies)["status"] == "done"
+    assert left[0].read_text() == "partial" and len(replies.prompts) == 1

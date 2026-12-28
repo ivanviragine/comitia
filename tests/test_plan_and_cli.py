@@ -842,6 +842,7 @@ def test_a_participant_gets_the_skills_the_plan_showed(project: Project) -> None
         own_folder=project.root.parent / "seat",
         inputs=inputs,
     )
+    assert not list(project.root.parent.glob(".skills-*"))
     shipped = project.root.parent / "seat" / ".claude" / "skills" / "threat-model"
     assert (shipped / "checklist.md").read_text() == "- secrets\n"
     assert (shipped / "SKILL.md").is_file()

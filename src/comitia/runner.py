@@ -359,10 +359,23 @@ class Runner:
         own = seat.folder == "own"
         if own and not seat.project:
             required.add(RestrictionChannel.READS_OUTSIDE_WORKSPACE)
-        path = self.run.participants / who / str(self.data["calls"][key]["attempts"]) / key
-        workspace = planning.workspace_for(
-            who, tool, root=self.run.root, own_folder=path if own else None, inputs=self.inputs
-        )
+        # A refused launch restores its attempt number. Never reuse a directory
+        # that a failed setup might have populated only in part.
+        attempt_id = self.data["calls"][key]["attempt_ids"][-1]
+        path = self.run.participants / who / attempt_id.removeprefix("comitia:") / key
+        try:
+            workspace = planning.workspace_for(
+                who, tool, root=self.run.root, own_folder=path if own else None, inputs=self.inputs
+            )
+        except (OSError, api.WorkspaceError) as exc:
+            # Only setup is known to precede dispatch. An I/O error in ask()
+            # must still leave the durable attempt for explicit recovery.
+            if own:
+                with self._call_lock:
+                    self.data["cleanup_incomplete"] = True
+            raise capacity.LaunchRefusedError(
+                "Cannot prepare workspace. Check storage and permissions, then resume."
+            ) from exc
         try:
             request = AskRequest(
                 backend=CliBackend(
@@ -385,7 +398,6 @@ class Runner:
             capacity.verify_launch(seat, workspace.path)
             if "usage_details" in AskRequest.model_fields:
                 request = request.model_copy(update={"usage_details": True})
-            attempt_id = self.data["calls"][key]["attempt_ids"][-1]
             started = datetime.now(UTC)
             result = self.ask(request, cancel=self.cancel)
             finished = datetime.now(UTC)
@@ -579,7 +591,7 @@ class Runner:
                     raise ValueError("Response cannot be saved as UTF-8 JSON")
             except capacity.LaunchRefusedError as exc:
                 # No ask was sent. Restore the previous ledger entry so a
-                # quota change cannot consume a retry or imply uncertain delivery.
+                # local refusal cannot consume a retry or imply uncertain delivery.
                 with self._call_lock:
                     if previous_call:
                         self.data["calls"][key] = previous_call

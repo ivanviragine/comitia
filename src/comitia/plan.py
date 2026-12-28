@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -426,7 +425,6 @@ def load_mcp(root: Path, plan: Plan) -> dict[str, dict[str, dict[str, Any]]]:
 
 def _write_skills(folder: Path, skills: dict[str, dict[str, str]]) -> tuple[Path, ...]:
     """The captured skills as folders crossby can copy from."""
-    shutil.rmtree(folder, ignore_errors=True)
     for name, files in skills.items():
         for relative, text in files.items():
             path = folder / name / relative
@@ -445,20 +443,29 @@ def workspace_for(
     """
     if own_folder is None:
         return api.ProjectWorkspace(path=root, instructions=inputs.instructions.get(seat_id))
-    skills = _write_skills(own_folder.parent / f".skills-{seat_id}", inputs.skills.get(seat_id, {}))
-    return api.provision(
-        api.OwnedWorkspaceSpec(
-            path=own_folder,
-            tool=tool,
-            instructions=inputs.instructions.get(seat_id),
-            skills=skills,
-            files=inputs.persona_files.get(seat_id, {}),
-            mcp_servers={
-                name: MCPServerConfig(**entry)
-                for name, entry in inputs.mcp.get(seat_id, {}).items()
-            },
+    with ExitStack() as stack:
+        skills: tuple[Path, ...] = ()
+        if captured := inputs.skills.get(seat_id):
+            # Crossby copies the skill files during provision. Discard their
+            # staging tree before dispatch even when setup fails part way.
+            own_folder.parent.mkdir(parents=True, exist_ok=True)
+            staging = stack.enter_context(
+                tempfile.TemporaryDirectory(prefix=".skills-", dir=own_folder.parent)
+            )
+            skills = _write_skills(Path(staging), captured)
+        return api.provision(
+            api.OwnedWorkspaceSpec(
+                path=own_folder,
+                tool=tool,
+                instructions=inputs.instructions.get(seat_id),
+                skills=skills,
+                files=inputs.persona_files.get(seat_id, {}),
+                mcp_servers={
+                    name: MCPServerConfig(**entry)
+                    for name, entry in inputs.mcp.get(seat_id, {}).items()
+                },
+            )
         )
-    )
 
 
 def _seat(
