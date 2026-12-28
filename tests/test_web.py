@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from conftest import Project, fake_preflight
@@ -598,3 +599,82 @@ def test_unreadable_installed_skill_does_not_block_project(project, monkeypatch)
 
     monkeypatch.setattr(Path, "read_bytes", denied)
     assert not page.project()["host"]["skill_installed"]
+
+
+def test_launch_failure_keeps_the_reply_and_allows_immediate_resume(project):
+    from test_contract import BASE
+
+    from comitia import control, locking
+
+    project.write("recipes/review.yml", BASE)
+    page = make(project)
+    run = str(page.start({**REQUEST, "plan_id": page.check(REQUEST)["plan"]["plan_id"]})["run"])
+    pending = page.run(run)["pending"]
+
+    def denied(folder):
+        raise PermissionError("secret/path/run.log")
+
+    broken = web.Service(project.root, can_approve=True, preflight=fake_preflight, spawn=denied)
+    payload = {"role": "chair", "request_id": pending["id"], "reply": '{"final":"ship"}'}
+    assert broken.resume(run, payload) == {"run": int(run)}
+    data = page.run(run)
+    assert data["status"] == "failed" and data["turn_state"] == "queued"
+    assert "resume" in data["actions"] and data["reason"] == control.LAUNCH_FAILED
+    assert "secret" not in json.dumps(data) and "ship" not in json.dumps(data)
+    folder = store.find_run(project.root, run)
+    folder.update_state(status="stopped", reason="PRIVATE ERROR")
+    assert "PRIVATE ERROR" not in json.dumps(page.run(run))
+    folder.update_state(reason=locking.HANDOFF_BLOCKED)
+    assert page.run(run)["reason"] == locking.HANDOFF_BLOCKED
+    page.resume(run, {})
+    assert page.run(run)["outputs"]["result"]["value"] == "ship"
+
+
+def test_failed_first_launch_shows_existing_run(project):
+    def denied(folder):
+        raise OSError("no worker")
+
+    page = web.Service(project.root, can_approve=True, preflight=fake_preflight, spawn=denied)
+    result = page.start({**REQUEST, "plan_id": page.check(REQUEST)["plan"]["plan_id"]})
+    data = page.run(str(result["run"]))
+    assert data["status"] == "failed" and "resume" in data["actions"]
+
+
+def test_progress_refresh_reuses_only_unchanged_capture_checks(project, monkeypatch):
+    from pathlib import Path
+
+    from comitia import control
+
+    run = prepare(project, REVIEW, material=[project.root / "PRD.md"])
+    page = make(project)
+    ref = str(run.id)
+    copy = next(run.material.iterdir())
+    read = Path.read_bytes
+    reads = []
+    clock = Mock()
+    clock.monotonic.return_value = 60
+    monkeypatch.setattr(control, "time", clock)
+
+    def count(path):
+        if path == copy:
+            reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", count)
+    for _ in range(4):
+        page.run(ref, poll=True)
+    assert reads == [copy]
+    page.run(ref)
+    assert len(reads) == 2
+    clock.monotonic.return_value += 60
+    page.run(ref, poll=True)
+    assert len(reads) == 3
+    original = run.inputs.read_bytes()
+    run.inputs.write_text("{}")
+    with pytest.raises(web.ApiError):
+        page.run(ref, poll=True)
+    run.inputs.write_bytes(original)
+    page.run(ref, poll=True)
+    copy.write_bytes(b"x" * copy.stat().st_size)
+    with pytest.raises(web.ApiError, match="Captured material changed"):
+        page.run(ref, poll=True)

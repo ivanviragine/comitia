@@ -23,9 +23,19 @@ def _origins(root: Path, items: list[plan.MaterialItem]) -> list[dict[str, Any] 
     return [{"pr": o["pr"]} if isinstance(o, dict) and "pr" in o else o for o in origins]
 
 
+class _ReviewIdentity(BaseModel):
+    """Enough for candidate discovery, never sufficient to authorize reuse."""
+
+    spec: contract.Recipe
+    material: list[plan.MaterialItem]
+    origin: str | None = None
+    destination: dict[str, Any] | None = None
+    pr_revisions: list[dict[str, Any]] = Field(default_factory=list)
+
+
 def _compatible(
     folder: store.RunFolder,
-    old: plan.Plan,
+    old: plan.Plan | _ReviewIdentity,
     spec: contract.Recipe,
     wanted: list[dict[str, Any] | str] | None,
     revisions: list[dict[str, Any]],
@@ -119,9 +129,10 @@ def resolve_prior(
                 and Path(previous[0]) == Path(name)
             ):
                 continue
-            old = plan.Plan.model_validate(data, context="saved_plan")
+            old = _ReviewIdentity.model_validate(data, context="saved_plan")
         except (store.StoreError, ValueError):
-            # Candidate discovery only. Verify selected evidence and policy in full.
+            # Without an identity we cannot establish a match. A recognizable
+            # review still has to pass full plan and evidence validation below.
             continue
         if not old.spec or "findings" not in old.spec.kinds:
             continue
@@ -318,8 +329,7 @@ def recheck(
         earlier = {
             f.id: f
             for f in outcome.findings
-            if (f.status == "open" and (work.plan.visibility == "shared" or who in f.raised_by))
-            or (claims and who in f.raised_by)
+            if f.needs_judgment(who, shared=work.plan.visibility == "shared", fresh=bool(claims))
         }
         if not earlier:
             continue

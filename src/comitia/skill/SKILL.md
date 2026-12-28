@@ -85,7 +85,7 @@ Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs
 
 For skill installation alone, use `comitia setup --skill-only`, optionally with `--host grok` or another host. Full setup can overwrite customized Claude and shared `.agents` skills without prompting. Preserve edits and obtain permission before replacing them, including with `--skill-only --force`. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
-When the user allows alternative models, add up to six `capacity_candidates` with explicit tools and model IDs to an AI role. Review the selected assignment, shared quota, unknown estimates, provider routes and session bounds. If the assignment changes, present a new plan. Resume keeps approved assignments. Do not substitute a provider to evade a limit.
+When the user allows alternative models, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible participant or lead. With Crossby 0.91, keep synthesizers, Delphi respondents and other isolated roles on a fixed tool that enforces workspace isolation. No tool currently meets both isolation and verified quota requirements. Review the selected assignment, shared quota, unknown estimates, provider routes and session bounds. If the assignment changes, present a new plan. Resume keeps approved assignments. Do not substitute a provider to evade a limit.
 
 For usage questions, report `sessions.tokens_by_tool` and the coverage in `reported_turns`. Missing counts are unknown. Avoid double-counting cumulative usage or reused turns. Keep private role data out of summaries. Local provider attempts also appear in `crossby stats --all-projects`.
 
@@ -106,6 +106,8 @@ Preview recovery with `comitia resume RUN --check --json`. Report retained turns
 Use `comitia runs` to find IDs. `comitia consult` is a check shortcut for a consultation or panel. Use `--background` on run or resume when needed, then poll status. Request a stop with `comitia stop RUN`.
 
 If `resume` stops with a version preview, show the changes to the user. To request approval, repeat the same command with the complete `--confirm-versions` argument as printed, including the old and new versions. Keep the changes visible in the host prompt. Copy the Windows argument verbatim. Preserve role privacy during handoffs. If the preview changes, obtain approval for the new versions.
+
+If worker startup failed, keep the run ID, check folder permissions and process limits, and resume the same run. Never resubmit a queued answer. If a report reader blocked the handoff, ask the owner to close that reader before resuming. Restore a missing `records.json` from the same run before attempting recovery.
 
 If `recovery` reports an uncertain agent call, explain the risk of duplicating work. Obtain the user's choice before using `comitia resume RUN --uncertain retry` or `--uncertain skip`. Offer only the actions listed. Exhausted calls stay missing.
 

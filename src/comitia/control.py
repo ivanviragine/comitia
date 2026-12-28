@@ -8,7 +8,8 @@ import secrets
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -45,6 +46,31 @@ def spawn_background(run: store.RunFolder) -> None:
             start_new_session=sys.platform != "win32",
             creationflags=flags,
         )
+
+
+LAUNCH_FAILED = (
+    "Worker could not start. Check run folder permissions and process limits, then resume."
+)
+
+
+def launch_worker(run: store.RunFolder, spawn: Callable[[store.RunFolder], None]) -> bool:
+    """Make a known launch failure resumable without discarding a queued answer."""
+    starting = run.read_state()
+    try:
+        spawn(run)
+    except OSError:
+        try:
+            with records.execution_lock(run):
+                if (
+                    starting.get("status") == "starting"
+                    and not starting.get("pid")
+                    and run.read_state() == starting
+                ):
+                    run.update_state(status="failed", reason=LAUNCH_FAILED, ended=store.now())
+                    return False
+        except locking.BusyError:
+            pass  # A worker already owns this run.
+    return True
 
 
 def alive(pid: Any) -> bool:
@@ -218,6 +244,38 @@ def _list_state(root: Path, run_id: int, stamps: tuple[tuple[int, ...], ...]) ->
 def _stamp(path: Path) -> tuple[int, ...]:
     s = path.stat()
     return s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns
+
+
+def _capture_stamps(folder: store.RunFolder, plan: planning.Plan) -> tuple[tuple[int, ...], ...]:
+    return (
+        _stamp(folder.inputs),
+        *(_stamp(folder.material / m.copy_name) for m in plan.material),
+    )
+
+
+@lru_cache(maxsize=64)
+def _check_capture(
+    root: Path, run: int, plan_id: str, stamps: tuple[tuple[int, ...], ...], minute: int
+) -> None:
+    """Cache only a successful read check, never the plan, inputs or audience."""
+    folder = store.RunFolder(root, run)
+    verified, _ = records.verify(folder)
+    if verified.plan_id != plan_id or _capture_stamps(folder, verified) != stamps:
+        raise store.StoreError("The capture changed during verification. Refresh the run.")
+
+
+def poll_plan(folder: store.RunFolder) -> planning.Plan:
+    """Avoid rehashing unchanged captures for every automatic progress refresh."""
+    if folder.read_state().get("status") not in ACTIVE | {"waiting"}:
+        return records.verify(folder)[0]
+    plan = records.verify_plan(folder)
+    try:
+        stamps = _capture_stamps(folder, plan)
+        _check_capture(folder.root, folder.id, plan.plan_id, stamps, int(time.monotonic() // 60))
+    except OSError:
+        # Use the normal privacy-safe diagnostic for missing material.
+        return records.verify(folder)[0]
+    return plan
 
 
 def ledger_stamp(folder: store.RunFolder) -> list[int] | None:

@@ -73,12 +73,12 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
       await load();
     }
   }
-  async function load(manual = false) {
+  async function load(manual = false, poll = false) {
     if (disposed || posting) return;
     clearTimeout(timer);
     const ticket = ++revision;
     try {
-      const data = await api("GET", "/api/runs/" + id);
+      const data = await api("GET", "/api/runs/" + id + (poll ? "?poll=1" : ""));
       if (disposed || ticket !== revision) return;
       failures = 0;
       const draft = draftFor(project,data,ui);
@@ -106,7 +106,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
         rendered.feed = feed;
       }
       if (["starting","running","waiting"].includes(data.status) || ["actionable","queued"].includes(data.turn_state)) {
-        timer = setTimeout(load, 1800);
+        timer = setTimeout(() => load(false, true), 1800);
       }
     } catch (error) {
       if (disposed || ticket !== revision) return;

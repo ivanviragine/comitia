@@ -76,12 +76,14 @@ def report(run: store.RunFolder) -> dict[str, Any]:
     return report_with_plan(run)[0]
 
 
-def report_with_plan(run: store.RunFolder, *, exporting: bool = False) -> tuple[Row, planning.Plan]:
+def report_with_plan(
+    run: store.RunFolder, *, exporting: bool = False, poll: bool = False
+) -> tuple[Row, planning.Plan]:
     """Return the projection with its verified plan for the same request."""
     # A worker may hand control to a different reader while a report is built.
     # Discard the whole projection if its audience changes before publication.
     audience = control.turn_state(run)
-    plan, _ = records.verify(run)
+    plan = control.poll_plan(run) if poll and not exporting else records.verify(run)[0]
     data = _report(run, audience[0], plan)
     pending = data["pending"]
     if (
@@ -91,7 +93,10 @@ def report_with_plan(run: store.RunFolder, *, exporting: bool = False) -> tuple[
         raise store.StoreError("The active request changed. Refresh the run.")
     if audience[0] != "owner":
         data.update(roster=[], sessions=None, failures=[], diagnostics=[], approved_via=None)
-        if data["status"] != "waiting" and data["reason"] != locking.HANDOFF_BLOCKED:
+        if data["status"] != "waiting" and data["reason"] not in (
+            locking.HANDOFF_BLOCKED,
+            control.LAUNCH_FAILED,
+        ):
             data["reason"] = None
     if not exporting and not run.report_html.is_file():
         data["html"] = None

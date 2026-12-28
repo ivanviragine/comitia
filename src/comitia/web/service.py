@@ -448,7 +448,8 @@ class Service:
         if not store.was_shown(self.root, shown):
             raise ApiError(409, f"Plan {shown} was never shown in this project.")
         folder = service.start(plan, inputs, shown, self._approved_via)
-        self._spawn(folder)
+        # Even a failed launch has a durable run. Open it so the user can resume.
+        control.launch_worker(folder, self._spawn)
         return {"run": folder.id}
 
     def _can_approve(self, approval: Approval) -> bool:
@@ -594,10 +595,12 @@ class Service:
                 folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
             if before[0] == "owner" and data["status"] in {"interrupted", "stopped", "failed"}:
+                approved, inputs = records.verify(folder)
                 work = service._resume_work(
                     folder,
-                    records.verify_plan(folder),
+                    approved,
                     records.Ledger(folder),
+                    prior_evidence=inputs.prior_evidence,
                     hidden=private,
                     uncertain=uncertain,
                 )
@@ -676,7 +679,8 @@ class Service:
             if private or control.turn_state(folder) != before:
                 raise ApiError(409, "Could not resume. Refresh and check the request.") from None
             raise ApiError(409, str(exc)) from exc
-        self._spawn(folder)
+        # Even a failed launch has a durable run. Open it so the user can resume.
+        control.launch_worker(folder, self._spawn)
         return {"run": folder.id}
 
     def runs(self) -> dict[str, Any]:
@@ -744,13 +748,13 @@ class Service:
             form["prior"] = run
         return form
 
-    def run(self, reference: str) -> dict[str, Any]:
+    def run(self, reference: str, *, poll: bool = False) -> dict[str, Any]:
         folder = self._run(reference)
         before = control.turn_state(folder)
         try:
             if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
-            data, p = runner.report_with_plan(folder)
+            data, p = runner.report_with_plan(folder, poll=poll)
             data["can_approve"] = self._can_approve(
                 effective_approval(self._project_approval(), records.saved_approval(folder, p))
             )
@@ -821,6 +825,10 @@ class Service:
                         "primary",
                     )
                 },
+                "reason": data["reason"]
+                if state == "queued"
+                and data["reason"] in (locking.HANDOFF_BLOCKED, control.LAUNCH_FAILED)
+                else None,
                 "goal": None,
                 "outputs": {},
                 "diagnostics": ["Turn record missing. Check the run in the terminal."]

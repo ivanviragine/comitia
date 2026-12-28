@@ -241,7 +241,8 @@ def launch(
     folder: store.RunFolder, background: bool, as_json: bool, *, worker: bool = False
 ) -> None:
     if background:
-        control.spawn_background(folder)
+        if not control.launch_worker(folder, control.spawn_background):
+            cli._fail(f"Run {folder.id}. {control.LAUNCH_FAILED}", as_json=as_json)
         cli._out(as_json, {"run": folder.id}, f"Started run {folder.id}")
         return
     cancel = threading.Event()
