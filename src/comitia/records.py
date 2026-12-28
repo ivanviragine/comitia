@@ -84,6 +84,9 @@ def lease(run: store.RunFolder) -> Iterator[None]:
         yield
 
 
+WRITER_DAMAGED = "Cannot verify the saved exchange. Restore its records before resuming."
+
+
 class Ledger:
     """Read under a lease when updating. Reports are disposable views of this file."""
 
@@ -150,7 +153,15 @@ class Ledger:
         request: dict[str, Any] | None = self.data["pending"]
         if not request or "reply" in request:
             return None
-        if request.get("key") == "synthesis" and self.obsolete_writer(verify_plan(self.run)):
+        if request.get("key") == "synthesis":
+            try:
+                if not self.obsolete_writer(verify_plan(self.run)):
+                    return request
+            except store.StoreError:
+                # Show the waiting state without displaying an unverifiable prompt.
+                return dict(
+                    request, expires=0, instructions=None, prompt=WRITER_DAMAGED, blocked=True
+                )
             return dict(
                 request,
                 expires=0,
@@ -322,7 +333,7 @@ class Ledger:
         return sealed
 
     def snapshot(self, expected: str | None = None) -> dict[str, Any]:
-        sealed = self.data["sealed"]
+        sealed = self.data.get("sealed")
         if (
             not isinstance(sealed, dict)
             or not isinstance(sealed.get("body"), dict)

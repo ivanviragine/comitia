@@ -1115,10 +1115,11 @@ def execute(
             run.update_state(status="running", pid=os.getpid(), stop_token=token)
         except BaseException:
             # An embedded caller can outlive a failed startup. Release its PID.
-            if run.read_state().get("status") == "starting":
-                run.update_state(
-                    status="failed", pid=None, stop_token=None, reason="Worker startup failed"
-                )
+            with contextlib.suppress(store.StoreError, OSError):
+                if run.read_state().get("status") == "starting":
+                    run.update_state(
+                        status="failed", pid=None, stop_token=None, reason="Worker startup failed"
+                    )
             raise
         if cancel.is_set() or (run.path / f".stop-{token}").exists():
             return _stop_at_handoff(run)

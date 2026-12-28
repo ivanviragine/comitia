@@ -134,7 +134,8 @@ def resolve_prior(
                 continue
             if rejected is not None:
                 raise plan.PlanError(
-                    f"Cannot verify review {rejected}. To check against the older verified "
+                    f"Cannot verify review {rejected}. Check saved files and permissions. "
+                    "To check against the older verified "
                     f"review {run_id}, explicitly select --prior {run_id}."
                 )
             return candidate
@@ -147,7 +148,10 @@ def resolve_prior(
                 ]
             recent.append(f"{run_id} ({', '.join(map(str, origins))})")
     if rejected is not None:
-        raise plan.PlanError(f"Cannot verify review {rejected}. No older verified match was found.")
+        raise plan.PlanError(
+            f"Cannot verify review {rejected}. Check saved files and permissions. "
+            "No older verified match was found."
+        )
     hint = f" Recent runs of {name}: {', '.join(recent)}." if recent else ""
     raise plan.PlanError(
         f"No compatible earlier review of {wanted} by {name}. "

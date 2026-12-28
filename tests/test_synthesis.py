@@ -177,3 +177,21 @@ def test_legacy_empty_writer_can_resume_without_reply(project, monkeypatch):
     service.resume(run, lambda _: "terminal")
     assert runner.execute(run, ask=Responses())["status"] == "partial"
     assert runner.report(run)["pending"] is None
+
+
+def test_damaged_writer_seal_keeps_status_without_requesting_a_reply(project):
+    from comitia import store, web
+
+    run = prepare(project, BUNDLE)
+    assert runner.execute(run, ask=Responses("private response"))["status"] == "waiting"
+    ledger = records.Ledger(run)
+    del ledger.data["sealed"]["digest"]
+    ledger.save()
+    page = web.Service(project.root, can_approve=True)
+    data = page.run(str(run.id))
+    assert data["status"] == "waiting"
+    assert "Restore" in data["pending"]["prompt"]
+    assert "private response" not in json.dumps(data)
+    assert service.preview_resume(run)["refusals"]
+    with pytest.raises(store.StoreError, match="exchange"):
+        service.resume(run, lambda _: "terminal")

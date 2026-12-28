@@ -327,7 +327,7 @@ def test_legacy_hostless_run_never_targets_a_default_host(project, monkeypatch):
     assert posting.compose(root, run, local=True).destination is None
 
 
-@pytest.mark.parametrize("damage", ["capture", "findings", "seal"])
+@pytest.mark.parametrize("damage", ["capture", "findings", "seal", "missing-seal"])
 def test_last_suggests_verified_older_review_without_switching_silently(project, damage):
     material = [project.root / "PRD.md"]
     first, damaged = [prepare(project, REVIEW, material=material) for _ in range(2)]
@@ -339,7 +339,10 @@ def test_last_suggests_verified_older_review_without_switching_silently(project,
         damaged.findings.unlink()
     else:
         ledger = records.Ledger(damaged)
-        del ledger.data["sealed"]["digest"]
+        if damage == "missing-seal":
+            del ledger.data["sealed"]
+        else:
+            del ledger.data["sealed"]["digest"]
         ledger.save()
     with pytest.raises(plan.PlanError, match=f"verify review {damaged.id}.*--prior {first.id}"):
         prepare(project, REVIEW, material=material, prior="last")

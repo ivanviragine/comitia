@@ -298,6 +298,8 @@ def preview_resume(
     except plan.PlanError as exc:
         refusals.append(_PRIVATE_REFUSAL if hidden else str(exc))
     request = ledger.pending_request
+    if request and request.get("blocked"):
+        refusals.append(records.WRITER_DAMAGED)
     awaiting_reply = request is not None and request["expires"] > time.time()
     return dict(
         **work,
@@ -327,7 +329,7 @@ def resume(
         p, _ = records.verify(run)
         ledger = records.Ledger(run)
         pending = ledger.data["pending"]
-        if reply is not None and ledger.obsolete_writer(p):
+        if ledger.obsolete_writer(p) and reply is not None:
             raise plan.PlanError("No synthesis is needed. Resume without a reply.")
         if reply is not None and (not isinstance(reply, str) or not store.exportable(reply)):
             raise plan.PlanError("A human reply must be UTF-8 text.")

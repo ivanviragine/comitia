@@ -371,3 +371,18 @@ def test_initialization_failure_clears_embedded_worker_identity(project, monkeyp
         runner.execute(run, before_start=lambda _: None)
     state = run.read_state()
     assert state["status"] == "failed" and state["pid"] is state["stop_token"] is None
+
+
+def test_cleanup_does_not_mask_startup_failure(project, monkeypatch):
+    run = prepare(project)
+
+    def fail(*args):
+        def unavailable(*args, **kwargs):
+            raise store.StoreError("state unavailable")
+
+        monkeypatch.setattr(store.RunFolder, "update_state", unavailable)
+        raise OSError("original startup error")
+
+    monkeypatch.setattr(runner, "Runner", fail)
+    with pytest.raises(OSError, match="original startup error"):
+        runner.execute(run, before_start=lambda _: None)
