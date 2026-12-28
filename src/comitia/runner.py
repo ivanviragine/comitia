@@ -22,7 +22,7 @@ from uuid import uuid4
 from crossby import api
 from crossby.api import AIToolID, AskRequest, CliBackend, EffortLevel, RestrictionChannel
 
-from comitia import capacity, control, records, review, rounds, store, usage, visibility
+from comitia import capacity, control, locking, records, review, rounds, store, usage, visibility
 from comitia import plan as planning
 from comitia.contract import SYNTHESIZER_ID
 from comitia.visibility import Row, row
@@ -337,7 +337,7 @@ class Runner:
         self.plan, self.inputs = records.verify(run)
         assert self.plan.spec
         self.spec = self.plan.spec
-        self.ledger = records.Ledger(run)
+        self.ledger = records.Ledger(run, cancel=cancel)
         self.data = self.ledger.data
         self.ask = ask
         self.cancel = cancel
@@ -843,6 +843,8 @@ class Runner:
                 if self.plan.format == "delphi"
                 else "Synthesis skipped because no participant completed a turn."
             )
+            if self.data["calls"].get("synthesis", {}).get("state") == "committed":
+                reason += " An unsupported reply was retained in the ledger."
             if grouped:
                 self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
             for name, out in requested.items():
@@ -980,6 +982,21 @@ class Runner:
         )
 
 
+def _stop_at_handoff(run: store.RunFolder) -> Row:
+    # A reader still holds the lock. Preserve the last durable projection,
+    # including any queued reply, without retrying the blocked publication.
+    state = run.update_state(
+        status="stopped",
+        pid=None,
+        stop_token=None,
+        ended=store.now(),
+        reason="Stopped",
+        reusable=False,
+    )
+    write(run)
+    return state
+
+
 def execute(
     run: store.RunFolder, *, ask: Ask = api.ask, cancel: threading.Event | None = None
 ) -> Row:
@@ -999,6 +1016,8 @@ def execute(
                 if runner.plan.format == "delphi":
                     runner.failures = ["missing estimates or outputs"]
                 reason = "Missing: " + ", ".join(runner.failures)
+        except locking.WaitCancelledError:
+            return _stop_at_handoff(run)
         except PauseError as exc:
             status, reason = ("waiting" if runner.ledger.pending_request else "stopped"), str(exc)
         except Exception as exc:
@@ -1013,7 +1032,10 @@ def execute(
             if runner.plan.format == "delphi" and runner.failures
             else runner.failures
         )
-        runner.ledger.save()
+        try:
+            runner.ledger.save()
+        except locking.WaitCancelledError:
+            return _stop_at_handoff(run)
         result = run.update_state(
             status=status,
             pid=None,

@@ -418,7 +418,6 @@ def test_shadowed_recipe_cannot_supply_a_different_catalog_entry(project):
 
     from comitia import engine, service, web
 
-    project.write("recipes/sample.yml", REVIEW)
     shadow = project.write("recipes/sample.yaml", REVIEW)
 
     def check(name, prior=None):
@@ -432,10 +431,13 @@ def test_shadowed_recipe_cannot_supply_a_different_catalog_entry(project):
         )
 
     p, i = check(str(shadow))
-    assert p.recipe == "recipes/sample.yaml"
+    assert p.recipe == "sample" and p.recipe_file == "sample.yaml"
     run = engine.prepare(project.root, p, i)
     assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    assert check("sample", "last")[0].prior == run.id
+    project.write("recipes/sample.yml", REVIEW)
     assert check("recipes/sample.yaml", "last")[0].prior == run.id
+    assert not plan.recheck(p, i, preflight=fake_preflight).refusals
     with pytest.raises(plan.PlanError, match="No compatible earlier"):
         check("sample", "last")
     assert web.Service(project.root, can_approve=False).run(str(run.id))["repeat"] is None

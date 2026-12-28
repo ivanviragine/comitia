@@ -76,22 +76,21 @@ class AgentConfig(_Model):
         return self
 
 
-def catalog_name(root: Path, ref: str) -> str:
-    """Match project recipe paths to catalog keys without aliasing external files."""
-    path = root / ref
-    if path.suffix not in {".yml", ".yaml"}:
-        return ref
+def catalog_identity(root: Path, ref: str) -> tuple[str, str | None]:
+    """Return the display name and the exact project filename used for rechecks."""
     folder = root / RECIPES_DIR
+    path = root / ref
     try:
-        if path.parent.resolve() != folder.resolve():
-            return ref
-        # Short CLI names and the browser catalog both prefer .yml. Keep
-        # an explicitly selected, shadowed .yaml distinct for prior lookup.
-        if path.suffix == ".yaml" and path.with_suffix(".yml").is_file():
-            return (Path(RECIPES_DIR) / path.name).as_posix()
+        if Path(ref).name == ref and not path.is_file():
+            # Match the loader's order when both extensions are present.
+            for extension in (".yml", ".yaml"):
+                if (folder / (ref + extension)).is_file():
+                    return ref, ref + extension
+        if path.suffix in {".yml", ".yaml"} and path.parent.resolve() == folder.resolve():
+            return path.stem, path.name
     except (OSError, RuntimeError, ValueError):
-        return ref
-    return path.stem
+        pass
+    return ref, None
 
 
 def public_name(ref: str) -> str:

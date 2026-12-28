@@ -26,7 +26,7 @@ from crossby.api import AIToolID, AskRequest, CliBackend, MCPServerConfig, Restr
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from comitia import capacity, contract, diffs, store, visibility
-from comitia.recipe import AgentConfig, catalog_name
+from comitia.recipe import AgentConfig, catalog_identity
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
 
 PLAN_VERSION = 2
@@ -122,6 +122,7 @@ class Plan(_Model):
     plan_id: str = ""
     root: str
     recipe: str
+    recipe_file: str | None = None
     recipe_sha: str
     format: str
     goal: str | None
@@ -183,8 +184,13 @@ class Plan(_Model):
         ]
 
     def dump(self) -> dict[str, Any]:
-        # Preserve hashes of existing plans without multi-PR metadata.
-        return self.model_dump(mode="json", exclude=None if self.pr_revisions else {"pr_revisions"})
+        # Omit optional metadata that was absent in previously approved plans.
+        omitted = set()
+        if not self.pr_revisions:
+            omitted.add("pr_revisions")
+        if self.recipe_file is None:
+            omitted.add("recipe_file")
+        return self.model_dump(mode="json", exclude=omitted)
 
 
 class Inputs(_Model):
@@ -909,7 +915,9 @@ def bind(
     """Resolve a v2 recipe without contacting a model."""
     # Preserve the exact identity in already approved plans during replay.
     if approved_plan is None:
-        name = catalog_name(root, name)
+        name, recipe_file = catalog_identity(root, name)
+    else:
+        recipe_file = approved_plan.recipe_file
     # Rechecks and the run store use the canonical project, even through aliases.
     root = root.resolve()
     goal = (goal or "").strip() or None
@@ -1074,7 +1082,7 @@ def bind(
 
         if source is not None:
             raise PlanError("Choose source or prior")
-        folder = resolve_prior(root, prior, name, spec, items, revisions)
+        folder = resolve_prior(root, prior, name, spec, items, revisions, recipe_file=recipe_file)
         prior = folder.id
         parent, inputs.prior_evidence = load_prior_evidence(
             folder,
@@ -1272,6 +1280,7 @@ def bind(
         parameters=values,
         root=str(root.resolve()),
         recipe=name,
+        recipe_file=recipe_file,
         recipe_sha=store.sha256(spec.model_dump_json().encode()),
         format=spec.exchange.type,
         goal=goal,

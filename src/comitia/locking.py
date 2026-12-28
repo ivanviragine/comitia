@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,33 +13,41 @@ from pathlib import Path
 from comitia import store
 
 
+class WaitCancelledError(Exception):
+    """The worker stopped before it could publish under the handoff lock."""
+
+
 @contextmanager
-def exclusive(path: Path, *, wait: bool = True) -> Iterator[None]:
+def exclusive(
+    path: Path, *, wait: bool = True, cancel: threading.Event | None = None
+) -> Iterator[None]:
     with path.open("a+b") as lock:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
 
-                # Windows permits locking a region past the end of an empty file.
-                lock.seek(0)
-                # LK_LOCK gives up after ten seconds. Poll the nonblocking
-                # operation so a waiting writer outlives a slow console reader.
-                while True:
-                    try:
-                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError as exc:
-                        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                            raise
-                        if not wait:
-                            raise store.StoreError("Execution already owned") from exc
-                        time.sleep(0.05)
-            else:
-                import fcntl
+                    # LK_LOCK gives up after ten seconds. Poll the nonblocking
+                    # operation so a writer can wait or honor cooperative stop.
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
 
-                fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError) as exc:
-            raise store.StoreError("Execution already owned") from exc
+                    flags = fcntl.LOCK_EX
+                    if not wait or cancel is not None:
+                        flags |= fcntl.LOCK_NB
+                    fcntl.flock(lock, flags)
+                break
+            except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                    raise
+                if not wait:
+                    raise store.StoreError("Execution already owned") from exc
+                if cancel is None:
+                    time.sleep(0.05)
+                elif cancel.wait(0.05):
+                    raise WaitCancelledError from exc
         yield
 
 

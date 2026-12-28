@@ -653,8 +653,10 @@ class Service:
 
     def _repeat(self, plan: planning.Plan, run: int) -> dict[str, Any] | None:
         """Offer only inputs that can be represented and freshly checked in this form."""
-        name = recipe.catalog_name(self.root, plan.recipe)
-        if Path(name).name != name:
+        name, original = recipe.catalog_identity(self.root, plan.recipe)
+        # Repeating a shadowed .yaml must not silently select the .yml sibling.
+        selected = recipe.catalog_identity(self.root, name)[1]
+        if Path(name).name != name or (plan.recipe_file or original) != selected:
             return None
         form: dict[str, Any] = {
             "recipe": name,

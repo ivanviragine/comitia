@@ -209,3 +209,31 @@ def test_failed_flush_after_replace_retracts_undispatched_record(project, monkey
     with pytest.raises(OSError, match="cannot flush"):
         ledger.begin("a", "reader", "response", 2)
     assert not ledger.data["calls"] and not records.Ledger(run).data["calls"]
+
+
+def test_stop_releases_worker_while_a_reader_blocks_handoff(project):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_runner import Responses, prepare
+
+    from comitia import locking, records, runner
+
+    run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
+    waiting = threading.Event()
+
+    class ObservedStop(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    cancel = ObservedStop()
+    with ThreadPoolExecutor(max_workers=1) as pool, locking.publication(run.path / ".handoff"):
+        future = pool.submit(runner.execute, run, ask=Responses(), cancel=cancel)
+        assert waiting.wait(5)
+        cancel.set()
+        assert future.result(timeout=5)["status"] == "stopped"
+        with records.lease(run):
+            assert records.Ledger(run).data["pending"] is None
+    run.update_state(status="starting")
+    assert runner.execute(run, ask=Responses())["status"] == "waiting"

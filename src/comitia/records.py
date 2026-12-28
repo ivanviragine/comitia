@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
@@ -71,7 +72,8 @@ def lease(run: store.RunFolder) -> Iterator[None]:
 class Ledger:
     """Read under a lease when updating. Reports are disposable views of this file."""
 
-    def __init__(self, run: store.RunFolder):
+    def __init__(self, run: store.RunFolder, *, cancel: threading.Event | None = None):
+        self.cancel = cancel
         self.run = run
         self.path = run.path / "records.json"
         self.data: dict[str, Any] = (
@@ -91,14 +93,30 @@ class Ledger:
     def pending_request(self) -> dict[str, Any] | None:
         """Expose an unanswered request only. Queued answers belong to the worker."""
         request: dict[str, Any] | None = self.data["pending"]
-        return request if request and "reply" not in request else None
+        if not request or "reply" in request:
+            return None
+        if request.get("key") == "synthesis" and self.obsolete_writer(verify_plan(self.run)):
+            return dict(
+                request,
+                expires=0,
+                instructions=None,
+                prompt="No synthesis is needed. Resume without a reply.",
+            )
+        return request
+
+    def obsolete_writer(self, plan: Plan) -> bool:
+        return (
+            plan.source is None
+            and (self.data.get("pending") or {}).get("key") == "synthesis"
+            and not self.contributed(plan)
+        )
 
     def save(self) -> None:
         # Serialize publication of human requests against the terminal's
         # final audience check and write. Never hold this over a provider call.
         gate = self.run.path / ".handoff"
         if self.data["pending"] is not None or not gate.exists():
-            with locking.exclusive(gate):
+            with locking.exclusive(gate, cancel=self.cancel):
                 store.write_json(self.path, self.data)
         else:
             store.write_json(self.path, self.data)

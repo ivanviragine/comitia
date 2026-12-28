@@ -253,7 +253,8 @@ def test_valid_empty_claims_still_prompt_the_writer(project):
     assert runner.report(run)["outputs"]["view"]["status"] == "available"
 
 
-def test_old_writer_request_cleared_if_all_participant_attempts_failed(project):
+@pytest.mark.parametrize("queued", [False, True])
+def test_old_writer_request_cleared_if_all_participant_attempts_failed(project, queued):
     import time
 
     from comitia import records, service
@@ -272,9 +273,35 @@ def test_old_writer_request_cleared_if_all_participant_attempts_failed(project):
         expires=time.time() + 1800,
         prompt="obsolete request",
     )
+    if queued:
+        ledger.data["pending"]["reply"] = "already queued"
     ledger.save()
     run.update_state(status="waiting")
-    reply(run, {"views": [], "view": "unsupported"})
+    preview = service.preview_resume(run)
+    assert not preview["awaiting_reply"] and preview["resume_command"]
+    if not queued:
+        with pytest.raises(plan.PlanError, match="without a reply"):
+            reply(run, {"views": [], "view": "unsupported"})
+    service.resume(run, lambda _: "terminal")
     assert runner.execute(run, ask=Responses())["status"] == "partial"
     assert records.Ledger(run).data["pending"] is None
     assert runner.report(run)["outputs"]["view"]["status"] == "missing"
+
+
+def test_old_committed_writer_reply_preserved_but_not_published_without_evidence(project):
+    from comitia import records, service
+
+    run = prepare(project, GROUP)
+    ledger = records.Ledger(run)
+    ledger.begin("claims-reader", "reader", "claims", 1)
+    ledger.finish("claims-reader", error="failed")
+    ledger.begin("synthesis", "synthesizer", "synthesis", 1)
+    value = {"views": [], "view": "Unsupported conclusion"}
+    ledger.finish("synthesis", value=value)
+    run.update_state(status="stopped")
+    service.resume(run, lambda _: "terminal")
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert records.Ledger(run).data["calls"]["synthesis"]["value"] == value
+    output = runner.report(run)["outputs"]["view"]
+    assert output["status"] == "missing" and output["value"] is None
+    assert "retained in the ledger" in output["diagnostic"]

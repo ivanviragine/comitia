@@ -256,3 +256,33 @@ def test_shared_samples_do_not_serialize_other_providers(project, quota):
 
     answers = dict(worker.batch({"first": shared, "second": shared, "third": available.wait}))
     assert list(answers) == ["first", "second", "third"] and len(seen) == 2
+
+
+def test_exhausted_speaker_releases_synthesis_quota(project, quota):
+    from comitia import service
+
+    text = """participants:
+  analyst: {tool: grok, model: grok-4.7}
+exchange: {type: independent}
+attempts: 1
+synthesizer:
+  tool: grok
+  model: grok-4.7
+  capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]
+  inputs: [responses]
+outputs:
+  summary: {source: synthesizer, type: summary}
+"""
+    approved, inputs = check(project, text)
+    assert not approved.refusals, approved.refusals
+    run = engine.prepare(project.root, approved, inputs)
+    ledger = records.Ledger(run)
+    ledger.begin("response-analyst", "analyst", "response", 1)
+    ledger.finish("response-analyst", error="invalid")
+    run.update_state(status="stopped")
+    quota.update({"grok": 0, "antigravity-cli": 0})
+    dry = service.preview_resume(run, preflight=enforced)
+    assert dry["todo"] == [] and dry["max_sessions"] == 0 and not dry["refusals"], dry
+    service.resume(run, lambda _: "terminal", preflight=enforced)
+    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert runner.report(run)["outputs"]["summary"]["status"] == "missing"

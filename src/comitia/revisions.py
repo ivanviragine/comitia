@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter
 
 from comitia import contract, diffs, plan, records, store, visibility
 from comitia import findings as fd
-from comitia.recipe import catalog_name
+from comitia.recipe import catalog_identity
 
 if TYPE_CHECKING:
     from comitia.runner import Runner
@@ -55,6 +55,8 @@ def resolve_prior(
     spec: contract.Recipe,
     items: list[plan.MaterialItem],
     revisions: list[dict[str, Any]],
+    *,
+    recipe_file: str | None = None,
 ) -> store.RunFolder:
     """Select by recipe and source before verifying and binding the numbered run."""
     if not isinstance(reference, str) or reference.strip().lower() not in {"last", "latest"}:
@@ -76,8 +78,14 @@ def resolve_prior(
                 not isinstance(data, dict)
                 or data.get("version") != plan.PLAN_VERSION
                 or not isinstance(data.get("recipe"), str)
-                or catalog_name(root, data["recipe"]) != name
             ):
+                continue
+            previous = (
+                (data["recipe"], data["recipe_file"])
+                if data.get("recipe_file")
+                else catalog_identity(root, data["recipe"])
+            )
+            if previous != (name, recipe_file):
                 continue
             old = plan.Plan.model_validate(data)
         except (store.StoreError, ValueError):

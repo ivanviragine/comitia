@@ -96,6 +96,7 @@ def test_every_approved_plan_field_is_bound(project):
         "version": 3,
         "plan_id": "different",
         "recipe": "other",
+        "recipe_file": "other.yml",
         "root": str(project.home),
         "source": 4,
         "source_digest": "modified",

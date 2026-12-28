@@ -262,6 +262,8 @@ def resume(
         p, _ = records.verify(run)
         ledger = records.Ledger(run)
         pending = ledger.data["pending"]
+        if reply is not None and ledger.obsolete_writer(p):
+            raise plan.PlanError("No synthesis is needed. Resume without a reply.")
         if reply is not None and (not isinstance(reply, str) or not store.exportable(reply)):
             raise plan.PlanError("A human reply must be UTF-8 text.")
         if reply is not None and (
