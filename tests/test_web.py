@@ -231,6 +231,99 @@ def test_a_review_over_http(server: web.UIServer) -> None:
     assert call(server, "/api/runs/99")[0] == 404
 
 
+def test_catalog_prunes_hidden_names_before_filesystem_access(project, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from comitia import catalog
+
+    hidden = (
+        ".skill-trials",
+        ".git-rewrite",
+        "people/.private",
+        "skills/.private",
+        ".agents/skills/.private",
+        ".claude/skills/.private",
+    )
+    for name in hidden:
+        project.write(f"{name}/instructions.md", "Hidden")
+        project.write(f"{name}/nested/instructions.md", "Hidden")
+        project.write(f"{name}/SKILL.md", "Hidden")
+        project.write(f"{name}/skills/excluded/SKILL.md", "Hidden")
+    project.write("solo/instructions.md", "Visible")
+    project.write("people/reader/instructions.md", "Visible")
+    project.write("people/reader/deep/instructions.md", "Too deep")
+    skills = [".agents/skills/a", ".claude/skills/b", "people/skills/c", "skills/d"]
+    for name in skills:
+        project.write(f"{name}/SKILL.md", "Visible")
+
+    def guard(function):
+        def checked(path, *args, **kwargs):
+            if not isinstance(path, int):
+                candidate = Path(os.fsdecode(path))
+                if candidate.is_relative_to(project.root):
+                    relative = candidate.relative_to(project.root).as_posix()
+                    for name in hidden:
+                        assert relative != name and not relative.startswith(name + "/"), relative
+            return function(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(os, "stat", guard(os.stat))
+    monkeypatch.setattr(os, "scandir", guard(os.scandir))
+    assert catalog.personas(project.root) == ["people/reader", "solo"]
+    assert catalog.skills(project.root) == skills
+
+
+def test_startup_and_setup_skip_all_editor_probes(server, monkeypatch):
+    from comitia import catalog
+
+    for name in ("tools", "personas", "skills", "mcp"):
+        monkeypatch.setattr(catalog, name, Mock(side_effect=AssertionError(name)))
+    assert call(server, "/api/workspace", headers={"X-Comitia-Token": "wrong"})[0] == 401
+    status, workspace = call(server, "/api/workspace")
+    assert status == 200 and workspace["root"] == str(server.service.root)
+    status, setup = call(server, "/api/project?tools=skip")
+    assert status == 200 and setup["host"]
+    assert all(setup[name] == [] for name in ("tools", "personas", "skills", "mcp"))
+    assert call(server, "/api/recipes")[1]["recipes"]
+
+
+def test_blocked_directory_allows_navigation_and_limits_retries(server, project, monkeypatch):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from comitia import catalog
+
+    folder = project.write("blocked/reader/instructions.md", "Visible").parent.parent
+    original = os.scandir
+    entered = threading.Event()
+    release = threading.Event()
+    scans = []
+
+    def blocked(path):
+        if path == folder:
+            scans.append(path)
+            entered.set()
+            assert release.wait(8)
+        return original(path)
+
+    monkeypatch.setattr(catalog, "tools", lambda *args, **kwargs: [])
+    monkeypatch.setattr(os, "scandir", blocked)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        editor = pool.submit(call, server, "/api/project")
+        try:
+            assert entered.wait(3)
+            for path in ("workspace", "recipes", "runs", "project?tools=skip"):
+                assert call(server, "/api/" + path)[0] == 200
+            assert call(server, "/api/project")[0] == 503
+            assert not editor.done() and scans == [folder]
+        finally:
+            release.set()
+        assert editor.result()[1]["personas"] == ["blocked/reader"]
+    assert call(server, "/api/project")[0] == 200
+
+
 def test_the_form_offers_what_each_tool_takes(project: Project) -> None:
     project.write("personas/skeptic/instructions.md", "Doubt everything.\n")
     project.write("skills/verify/SKILL.md", "Check the figures.")

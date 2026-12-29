@@ -8,8 +8,9 @@ account, and a recipe can supply any model ID its backend accepts.
 from __future__ import annotations
 
 import json
+import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -68,13 +69,31 @@ def tools(
     return found
 
 
+def _folders(parent: Path) -> Iterator[Path]:
+    """Filter names before even asking for metadata on cloud-backed children."""
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        yield parent / entry.name
+                except OSError:
+                    continue
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return
+
+
 def skills(root: Path) -> list[str]:
-    """Skill folders of the project: each holds a ``SKILL.md``."""
-    found = set()
-    for pattern in ("skills/*", "*/skills/*", ".claude/skills/*", ".agents/skills/*"):
-        for path in root.glob(f"{pattern}/SKILL.md"):
-            found.add(path.parent.relative_to(root).as_posix())
-    return sorted(found)
+    """Discover project skills, including the two explicit hidden host locations."""
+    owners = [root, root / ".claude", root / ".agents", *_folders(root)]
+    return sorted(
+        folder.relative_to(root).as_posix()
+        for owner in owners
+        for folder in _folders(owner / "skills")
+        if (folder / "SKILL.md").is_file()
+    )
 
 
 def mcp(root: Path) -> list[str]:
@@ -87,11 +106,12 @@ def mcp(root: Path) -> list[str]:
 
 
 def personas(root: Path) -> list[str]:
-    """Folders of the project that hold a persona: an ``instructions.md``."""
+    """Look for instructions one or two visible directories below the project."""
     found = []
-    for pattern in (f"*/{PERSONA_INSTRUCTIONS}", f"*/*/{PERSONA_INSTRUCTIONS}"):
-        for path in root.glob(pattern):
-            relative = path.parent.relative_to(root)
-            if not any(part.startswith(".") for part in relative.parts):
-                found.append(relative.as_posix())
+    for first in _folders(root):
+        if (first / PERSONA_INSTRUCTIONS).is_file():
+            found.append(first.name)
+        for second in _folders(first):
+            if (second / PERSONA_INSTRUCTIONS).is_file():
+                found.append(second.relative_to(root).as_posix())
     return sorted(found)

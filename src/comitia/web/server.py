@@ -62,6 +62,7 @@ def _query(payload: dict[str, Any], key: str) -> str | None:
 
 # (method, path pattern) -> what to call. A GET's query string arrives as the payload.
 _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
+    ("GET", re.compile(r"/api/workspace"), lambda s, a, p: s.workspace()),
     (
         "GET",
         re.compile(r"/api/project"),
