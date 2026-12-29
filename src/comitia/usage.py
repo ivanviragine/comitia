@@ -103,9 +103,12 @@ def _describe(info: Row) -> str:
         known = info[name]
         if known:
             if count is None:
-                parts.append(f"{value} ({known}/{recorded} recorded sessions)")
-            else:
-                parts.append(value if known == count else f"{value} ({known}/{count} sessions)")
+                value += f" ({known}/{recorded} recorded sessions)"
+            elif known != count:
+                value += f" ({known}/{count} sessions)"
+            if name == "cost_reports":
+                value += " [Provider]"
+            parts.append(value)
     return " · ".join(parts)
 
 

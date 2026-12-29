@@ -206,6 +206,10 @@ The plan ID covers the selected tools and models. Reading timestamps and remaini
 
 Completed and partial reports show available input, output, cached and total token counts per tool and how many attempts reported each. Missing values remain unknown. Cumulative session figures stay out of invocation totals. Pending human requests and Delphi results hide session details.
 
+**Provider** marks costs returned for individual calls. To allocate subscription
+costs separately, use `crossby stats --all-projects --insights --plans ~/plans.json`.
+Calculated amounts stay outside the saved panel totals.
+
 `crossby stats --all-projects` includes local Comitia provider attempts, including failures. Comitia supplies the project path, provider, model, effort, timing, outcome and reported usage. These records omit prompts, answers, role names and generated workspace paths. Reading a report or reusing a saved exchange adds no usage for the original calls.
 
 ## Python
