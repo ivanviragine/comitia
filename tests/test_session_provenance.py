@@ -61,7 +61,7 @@ def test_counts_empty_claims_known_zero_and_partial_usage(project):
     assert stats["by_role"]["reader"]["stated"] == 0
     assert stats["tool_steps"] == 0 and stats["step_reports"] == 1
     assert "0 tool steps (1/2 sessions)" in run.report_md.read_text()
-    assert "$0.2500 reported (1/2 sessions)" in run.report_md.read_text()
+    assert "$0.2500 reported (1/2 sessions) [Provider]" in run.report_md.read_text()
     page = web.Service(project.root, can_approve=False)
     assert page.compare(str(run.id), str(run.id))["runs"][0]["sessions"] == stats
 

@@ -305,7 +305,11 @@ def insight_lines(data: Row) -> list[str]:
         ("Retries (included)", stats["retries"]),
         ("Unsuccessful (included)", stats["unsuccessful"]),
     ]:
-        usd = "$" + item["amount"] if item["amount"] is not None else "—"
+        usd = (
+            f"${item['amount']} reported [Provider]"
+            if item["amount"] is not None
+            else "Cost unknown"
+        )
         n = item["returned"] + item["uncertain"] if item["uncertain"] is not None else "?"
-        lines.append(f"{phase} · {usd} reported · {item['reported']}/{n} priced")
+        lines.append(f"{phase} · {usd} · {item['reported']}/{n} priced")
     return lines
