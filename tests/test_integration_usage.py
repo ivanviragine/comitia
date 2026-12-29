@@ -58,6 +58,10 @@ def test_double_launch_and_recovery(project):
     assert data["outputs"][data["primary"]]["value"] == []
     assert data["usage_summary_v1"]["returned"] > 0
     assert "members" not in data["usage_summary_v1"]
+    assert data["insights_v1"]["phases"]["claims"]["returned"] > 0
+    assert "members" not in str(data["insights_v1"])
+    text = CliRunner().invoke(commands.app, ["report", str(run.id), "--insights"])
+    assert text.exit_code == 0 and "previously open revisited" in text.stdout
     project.write("other/next.md", "# New revision")
     p, _, _ = checked(project, uuid4().hex, path="other/next.md", prior=run.id)
     assert p.prior == run.id
@@ -106,6 +110,7 @@ def test_anonymous_launch_recovers_only_nonprivate_binding(project):
     assert data["origin"] == "one" and data["integration_version"] == 1
     assert data["declared"]["estimate"] == "aggregate"
     assert data["usage_summary_v1"] == {"withheld": True}
+    assert "insights_v1" not in data
     assert "completed" not in data and "usage_by_role" not in data
     assert "secret" not in out.stdout
 
@@ -143,6 +148,9 @@ def test_renamed_document_labels_the_prior_evidence_with_its_original_name(proje
     )
     script = Responses("[]", '{"F1":{"verdict":"open","reason":"still applies"}}')
     assert runner.execute(second, ask=script)["status"] == "done"
+    info = integration.projection(second, runner.report(second))["insights_v1"]
+    assert info["rechecked"] == info["still_open"] == 1
+    assert info["new_open"] == info["resolved"] == 0
     prompt = script.prompts[-1]
     assert '"name": "PRD.md"' in prompt and '"name": "next.md"' in prompt
 
@@ -157,3 +165,15 @@ def test_browser_omits_repeat_for_an_integration_launch(project):
     assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
     page = web.Service(project.root, can_approve=True)
     assert page.run(str(run.id))["repeat"] is None
+
+
+def test_decisions_and_findings_are_distinct():
+    rows = [{"id": "F1", "status": "open", "first_run": 3, "raised_by": ["x", "x", "y"]}]
+    outputs = {"a": {"type": "decision", "value": "yes"}, "b": {"type": "decision", "value": None}}
+    stats = integration.outcomes(outputs, rows + rows, 3, None, set())
+    assert stats["decisions"] == stats["missing_outputs"] == 1
+    assert stats["open"] == stats["new_open"] == stats["corroborated_open"] == 1
+    assert "yes" not in str(stats)
+    rows[0]["history"] = [{"run": 3, "status": "open"}, {"run": 4, "status": "open"}]
+    assert integration.outcomes(outputs, rows, 4, 3, set())["rechecked"] == 0
+    assert integration.outcomes(outputs, rows, 4, 3, {"F1"})["rechecked"] == 1

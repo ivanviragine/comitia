@@ -266,3 +266,11 @@ uncertain calls in coverage, exclude confirmed refusals and keep individual
 membership local with `--usage-members`. A missing price is unknown.
 Delphi suppresses shared provider history and returns only a withheld
 usage marker. Existing shared records remain unchanged.
+
+Use `comitia report 7 --insights` to see phase costs, retry and failure
+subsets, decision outputs, incomplete AI turns and recorded disagreements.
+The owner usage projection and linked integrations include `insights_v1`.
+It counts each finding ID once and separates new open findings from previous
+open findings revisited this run. Multiple seats raising a finding does
+not imply consensus. Decision counts refer to populated named outputs.
+Retry amounts require recorded attempt order. Subsets can overlap.
