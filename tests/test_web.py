@@ -275,6 +275,27 @@ def test_catalog_prunes_hidden_names_before_filesystem_access(project, monkeypat
     assert catalog.skills(project.root) == skills
 
 
+def test_inaccessible_personas_and_skills_do_not_hide_readable_siblings(project, monkeypatch):
+    from pathlib import Path
+
+    from comitia import catalog
+
+    for name in ("private", "people/private", "people/public"):
+        project.write(f"{name}/instructions.md", "Persona")
+    for name in ("private", "public"):
+        project.write(f"skills/{name}/SKILL.md", "Skill")
+    original = Path.is_file
+
+    def check(path):
+        if path.parent.name == "private" and path.name in {"instructions.md", "SKILL.md"}:
+            raise PermissionError("unreadable directory")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", check)
+    assert catalog.personas(project.root) == ["people/public"]
+    assert catalog.skills(project.root) == ["skills/public"]
+
+
 def test_startup_and_setup_skip_all_editor_probes(server, monkeypatch):
     from comitia import catalog
 

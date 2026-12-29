@@ -81,8 +81,16 @@ def _folders(parent: Path) -> Iterator[Path]:
                         yield parent / entry.name
                 except OSError:
                     continue
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
+    except OSError:
         return
+
+
+def _has_file(path: Path) -> bool:
+    # Before Python 3.14, is_file can raise on inaccessible directories.
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def skills(root: Path) -> list[str]:
@@ -92,7 +100,7 @@ def skills(root: Path) -> list[str]:
         folder.relative_to(root).as_posix()
         for owner in owners
         for folder in _folders(owner / "skills")
-        if (folder / "SKILL.md").is_file()
+        if _has_file(folder / "SKILL.md")
     )
 
 
@@ -109,9 +117,9 @@ def personas(root: Path) -> list[str]:
     """Look for instructions one or two visible directories below the project."""
     found = []
     for first in _folders(root):
-        if (first / PERSONA_INSTRUCTIONS).is_file():
+        if _has_file(first / PERSONA_INSTRUCTIONS):
             found.append(first.name)
         for second in _folders(first):
-            if (second / PERSONA_INSTRUCTIONS).is_file():
+            if _has_file(second / PERSONA_INSTRUCTIONS):
                 found.append(second.relative_to(root).as_posix())
     return sorted(found)
