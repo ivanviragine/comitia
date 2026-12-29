@@ -1234,7 +1234,8 @@ def _codex_refusal(
 
 
 def setup_codex(
-    root: Path, *, strict: bool, env: Mapping[str, str] | None = None, home: Path | None = None
+    root: Path, *, strict: bool, env: Mapping[str, str] | None = None, home: Path | None = None,
+    preview: bool = False,
 ) -> list[str]:
     """Make Codex ask before every comitia command only the user may approve.
 
@@ -1246,7 +1247,7 @@ def setup_codex(
     """
     if shutil.which(_CODEX_PROCESS) is None:
         return []
-    changes = _shared_skill(root, "Codex")
+    changes = _shared_skill(root, "Codex", preview=preview)
     if not strict:
         return changes
     environment = os.environ if env is None else env
@@ -1258,8 +1259,9 @@ def setup_codex(
         for command in ASKED
     )
     if not rules.is_file() or rules.read_text(encoding="utf-8") != text:
-        rules.parent.mkdir(parents=True, exist_ok=True)
-        rules.write_text(text, encoding="utf-8")
+        if not preview:
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text(text, encoding="utf-8")
         changes.append(
             f"Codex now asks before `comitia run`, `dismiss`, `post` and `resume` ({rules})"
         )
@@ -1271,8 +1273,9 @@ def setup_codex(
         if not isinstance(before, list):
             raise HostError(f"The hooks in {path} are not a list.")
         before.append({"matcher": "Bash", "hooks": [{"type": "command", "command": HOOK}]})
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        if not preview:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
         changes.append(
             f"Codex now stops a wrapped `comitia run` ({path}); trust the hook once in "
             "Codex's `/hooks`"
@@ -1283,9 +1286,9 @@ def setup_codex(
 # -- what Antigravity and Cursor share -----------------------------------------------------
 
 
-def _shared_skill(root: Path, host: str) -> list[str]:
+def _shared_skill(root: Path, host: str, *, preview: bool) -> list[str]:
     """The ``discuss`` skill in ``.agents/skills``, which Codex, Antigravity and Cursor read."""
-    return _install_skill(root, _SHARED_SKILL_DIR, label=f" for {host}")
+    return _install_skill(root, _SHARED_SKILL_DIR, label=f" for {host}", preview=preview)
 
 
 def _strict_json(path: Path) -> dict[str, Any] | None:
@@ -1466,7 +1469,9 @@ def _antigravity_refusal(agent: AgentProcess, command: str, *, home: Path | None
     return None
 
 
-def setup_antigravity(root: Path, *, strict: bool, home: Path | None = None) -> list[str]:
+def setup_antigravity(
+    root: Path, *, strict: bool, home: Path | None = None, preview: bool = False
+) -> list[str]:
     """Make Antigravity always ask the user before every comitia command only they may
     approve.
 
@@ -1476,7 +1481,7 @@ def setup_antigravity(root: Path, *, strict: bool, home: Path | None = None) -> 
     """
     if shutil.which(_ANTIGRAVITY_PROCESS) is None:
         return []
-    changes = _shared_skill(root, "Antigravity")
+    changes = _shared_skill(root, "Antigravity", preview=preview)
     if not strict:
         return changes
     path = _antigravity_hooks_file(home or Path.home())
@@ -1493,8 +1498,9 @@ def setup_antigravity(root: Path, *, strict: bool, home: Path | None = None) -> 
             }
         ]
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+    if not preview:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
     changes.append(
         "Antigravity now always asks you before `comitia run`, `dismiss`, `post` and `resume` "
         f"and stops wrapped commands ({path})"
@@ -1603,7 +1609,9 @@ def _cursor_refusal(agent: AgentProcess, command: str, *, home: Path | None) -> 
     return None
 
 
-def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[str]:
+def setup_cursor(
+    root: Path, *, strict: bool, home: Path | None = None, preview: bool = False
+) -> list[str]:
     """Make Cursor ask before every comitia command only the user may approve.
 
     The ``discuss`` skill in the project (``.agents/skills``), and comitia's hook in the
@@ -1613,7 +1621,7 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
     """
     if not _is_installed(AIToolID.CURSOR):
         return []
-    changes = _shared_skill(root, "Cursor")
+    changes = _shared_skill(root, "Cursor", preview=preview)
     if not strict:
         return changes
     path = _cursor_home(home or Path.home()) / "hooks.json"
@@ -1628,8 +1636,9 @@ def setup_cursor(root: Path, *, strict: bool, home: Path | None = None) -> list[
     if not isinstance(entries, list):
         raise HostError(f"The hooks in {path} are not a list.")
     entries.append({"command": _hook_command("cursor"), "failClosed": True})
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    if not preview:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     changes.append(
         "Cursor now asks before `comitia run`, `dismiss`, `post` and `resume` "
         f"and stops wrapped commands ({path})"
@@ -1641,11 +1650,11 @@ def _is_installed(tool: AIToolID) -> bool:
     return shutil.which(AbstractAITool.get(tool).capabilities().binary) is not None
 
 
-def setup_grok(root: Path, *, strict: bool) -> list[str]:
+def setup_grok(root: Path, *, strict: bool, preview: bool = False) -> list[str]:
     """Install the discussion skill for Grok Build."""
     if not _is_installed(AIToolID.GROK):
         return []
-    return setup_skills(root, ("grok",), force=False)
+    return setup_skills(root, ("grok",), force=False, preview=preview)
 
 
 # -- the hook ------------------------------------------------------------------------------
@@ -2225,21 +2234,28 @@ def skill_text() -> str:
 
 
 def _install_skill(
-    root: Path, directory: Path, *, label: str = "", force: bool = True
+    root: Path, directory: Path, *, label: str = "", force: bool = False, preview: bool = False
 ) -> list[str]:
     relative = directory / SKILL_NAME / "SKILL.md"
     skill = root / relative
+    if skill.is_symlink() or not skill.resolve().is_relative_to(root.resolve()):
+        raise HostError(f"Cannot write the skill through {skill}.")
     text = skill_text()
-    if skill.is_file() and skill.read_text(encoding="utf-8") == text:
+    if skill.is_file() and skill.read_bytes().replace(b"\r\n", b"\n") == text.encode("utf-8"):
         return []
     if skill.exists() and not force:
-        return [f"kept existing {relative}; pass --force to replace it"]
-    skill.parent.mkdir(parents=True, exist_ok=True)
-    skill.write_text(text, encoding="utf-8")
+        target = {_CLAUDE_SKILL_DIR: "claude", Path(".grok/skills"): "grok"}.get(directory, "codex")
+        command = f"comitia setup --skill-only --host {target} --force"
+        return [f"kept existing {relative}. Use {command} to replace it"]
+    if not preview:
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_bytes(text.encode("utf-8"))
     return [f"wrote the `{SKILL_NAME}` skill{label} to {relative}"]
 
 
-def setup_skills(root: Path, hosts: Sequence[str], *, force: bool) -> list[str]:
+def setup_skills(
+    root: Path, hosts: Sequence[str], *, force: bool, preview: bool = False
+) -> list[str]:
     """Install the discussion skill without configuring host permissions or hooks."""
     tool_directories = {"claude": _CLAUDE_SKILL_DIR, "grok": Path(".grok/skills")}
     directories = dict.fromkeys(tool_directories.get(host, _SHARED_SKILL_DIR) for host in hosts)
@@ -2251,7 +2267,7 @@ def setup_skills(root: Path, hosts: Sequence[str], *, force: bool) -> list[str]:
         return [
             change
             for directory in directories
-            for change in _install_skill(root, directory, force=force)
+            for change in _install_skill(root, directory, force=force, preview=preview)
         ]
     except (OSError, RuntimeError) as exc:
         raise HostError(f"Could not install the discussion skill: {exc}") from exc
@@ -2264,7 +2280,7 @@ def _add(items: list[Any], value: str) -> bool:
     return True
 
 
-def setup_claude(root: Path, *, strict: bool) -> list[str]:
+def setup_claude(root: Path, *, strict: bool, preview: bool = False) -> list[str]:
     """Install the skill, the permission rules and the hook for Claude Code in this project.
 
     Returns what changed. Existing settings are kept; rules are only added. Unless
@@ -2272,7 +2288,7 @@ def setup_claude(root: Path, *, strict: bool) -> list[str]:
     The rules that let the read-only commands run unasked, and running comitia outside
     the sandbox, are added under every policy: neither approves anything.
     """
-    changes = _install_skill(root, _CLAUDE_SKILL_DIR)
+    changes = _install_skill(root, _CLAUDE_SKILL_DIR, preview=preview)
 
     path = root / ".claude" / "settings.json"
     settings = _read(path)
@@ -2314,7 +2330,8 @@ def setup_claude(root: Path, *, strict: bool) -> list[str]:
         changed = True
         changes.append("comitia runs outside Claude Code's sandbox, so the CLIs reach their logins")
     if changed:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        if not preview:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
         changes.append(f"updated {path.relative_to(root)}")
     return changes

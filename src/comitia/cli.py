@@ -168,20 +168,81 @@ def recipe_new(
 
 
 @recipe_app.command("list")
-def recipe_list(as_json: bool = JSON) -> None:
+def recipe_list(
+    as_json: bool = JSON,
+    details: bool = typer.Option(False, "--details", help="Show outputs and required CLIs."),
+) -> None:
     """The project's recipes, and the built-in recipes that ship with comitia."""
     root = _root()
-    folder = root / recipe.RECIPES_DIR
-    own = sorted(path.stem for path in folder.glob("*.y*ml")) if folder.is_dir() else []
+    from comitia import web
+    from comitia.web import drafts
+
+    catalog = None
+    warning = None
+    try:
+        if details:
+            catalog = web.Service(root, can_approve=False).recipes()
+            own = sorted(row["name"] for row in catalog["recipes"] if row["source"] == "project")
+            warning = catalog["warning"]
+        else:
+            own = sorted(drafts.project_files(root))
+    except drafts.LinkedDirectoryError as exc:
+        own = []
+        warning = str(exc)
+    except (web.ApiError, OSError, recipe.RecipeError) as exc:
+        _fail(str(exc), as_json=as_json)
     shipped = list(recipe.builtins())
     lines = ["Your recipes (recipes/):", *(f"  {name}" for name in own or ["(none yet)"])]
     lines += ["Built-in recipes:", *(f"  {name}" for name in shipped)]
-    _out(as_json, {"recipes": own, "builtins": shipped}, "\n".join(lines))
+    result: dict[str, Any] = {"recipes": own, "builtins": shipped}
+    if catalog:
+        summary = []
+        invalid = []
+        for row in catalog["recipes"]:
+            if row["error"]:
+                invalid.append(row["name"])
+                lines.append(f"{row['name']} · invalid recipe")
+                continue
+            keys = ("name", "source", "format", "primary_type", "tools", "missing",
+                    "human", "flexible", "mcp")
+            summary.append({key: row[key] for key in keys})
+            tools = ", ".join(row["tools"]) or "human"
+            description = f"{row['name']} · {row['primary_type']} · {tools}"
+            if row["missing"]:
+                description += " · missing " + ", ".join(row["missing"])
+            lines.append(description)
+        result["details"] = summary
+        result["invalid"] = invalid
+    if warning:
+        lines.append(warning)
+        result["warning"] = warning
+    _out(as_json, result, "\n".join(lines))
 
 
-def runs(as_json: bool = JSON) -> None:
+def runs(as_json: bool = JSON, worktrees: bool = False) -> None:
     """Past runs, by recipe and material or goal."""
     root = _root()
+    if worktrees:
+        from comitia import archive
+
+        history = []
+        lines = []
+        for run in archive.associated(root):
+            try:
+                pending = control.turn_state(run)[0] == "actionable"
+                if not pending and not control.finished(run):
+                    continue
+                key = archive.key_for(run)
+                status = "waiting" if pending else run.read_state()["status"]
+                history.append({"store": key, "run": run.id, "status": status})
+                hint = "Open the original checkout" if pending else (
+                    f"comitia report {run.id} --store {key}"
+                )
+                lines.append(f"{key} · {run.id} · {status} · {hint}")
+            except (store.StoreError, OSError, KeyError):
+                continue
+        _out(as_json, {"runs": history}, "\n".join(lines) or "No linked reviews.")
+        return
     rows = control.list_runs(root)
     lines = [
         f"{row['run']:>4}  {row['recipe']:<18} "
@@ -495,9 +556,11 @@ def note(
 
 def setup(
     as_json: bool = JSON,
+    preview: bool = typer.Option(False, "--preview", help="Show planned changes without writing."),
     skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
     target_host: str = typer.Option(
-        "all", "--host", help="Target claude, codex, antigravity, cursor, grok, or all."
+        "all", "--host",
+        help="Target claude, codex, antigravity (antigravity-cli / agy), cursor, grok, or all."
     ),
     force: bool = typer.Option(
         False, "--force", help="Replace a differing skill with --skill-only."
@@ -505,6 +568,8 @@ def setup(
 ) -> None:
     """Install the discuss skill and optionally configure host approvals."""
     root = _root()
+    if target_host == "antigravity-cli":
+        target_host = "antigravity"
     installers = {
         "claude": host.setup_claude,
         "codex": host.setup_codex,
@@ -520,11 +585,15 @@ def setup(
     targets = list(installers) if target_host == "all" else [target_host]
     if skill_only:
         try:
-            changes = host.setup_skills(root, targets, force=force)
+            changes = host.setup_skills(root, targets, force=force, preview=preview)
         except host.HostError as exc:
             _fail(str(exc), as_json=as_json)
         text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
-        _out(as_json, {"project": str(root), "changes": changes, "skill_only": True}, text)
+        info = {"project": str(root), "changes": changes, "skill_only": True}
+        if preview:
+            info["preview"] = True
+            text = "Preview only. No files written.\n" + text
+        _out(as_json, info, text)
         return
     if force:
         _fail("--force requires --skill-only.", as_json=as_json)
@@ -533,9 +602,12 @@ def setup(
     strict = approval == "strict"
     try:
         changes = [
-            change for target in targets for change in installers[target](root, strict=strict)
+            change for target in targets
+            for change in installers[target](root, strict=strict, preview=preview)
         ]
-    except host.HostError as exc:
+    except PermissionError as exc:
+        _fail(_not_permitted(exc), as_json=as_json)
+    except (host.HostError, OSError, RuntimeError) as exc:
         _fail(str(exc), as_json=as_json)
     text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
     # Only under `strict` does a run need the plain command a host's rule asks about.
@@ -547,13 +619,16 @@ def setup(
         note = "For required approvals, use a terminal or the Comitia page with Grok Build."
     if note:
         text += f"\n{note}"
-    data = {
+    data: dict[str, Any] = {
         "project": str(root),
         "changes": changes,
         "warnings": [warning] if warning else [],
         "approval": approval,
         "note": note,
     }
+    if preview:
+        data["preview"] = True
+        text = "Preview only. No files written.\n" + text
     _out(as_json, data, text)
 
 

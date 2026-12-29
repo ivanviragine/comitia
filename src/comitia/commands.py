@@ -369,6 +369,7 @@ def resume(
     background: bool = False,
     as_json: bool = cli.JSON,
 ) -> None:
+    """Continue a saved run or preview remaining work with --check."""
     folder = store.find_run(cli._root(), reference)
     if check_only:
         if background or any(
@@ -521,13 +522,22 @@ def report(
     ),
     usage_summary: bool = False,
     usage_members: bool = False,
+    store_id: str | None = typer.Option(None, "--store", help="Read a finished linked report."),
     rebuild: bool = typer.Option(
         False, "--rebuild", help="Restore a finished run's report files from its saved records."
     ),
 ) -> None:
+    """Read a saved run's findings, outputs and diagnostics."""
     if (usage_summary or usage_members) and not as_json:
         raise typer.BadParameter("Usage projections require --json.")
-    folder = store.find_run(cli._root(), reference)
+    if store_id is not None:
+        from comitia import archive
+
+        folder = archive.find(cli._root(), store_id, reference)
+        if rebuild or not control.finished(folder):
+            cli._fail("Linked reports are read-only and must be finished.", as_json=as_json)
+    else:
+        folder = store.find_run(cli._root(), reference)
     if rebuild:
         with records.lease(folder):
             if not control.finished(folder):
@@ -554,6 +564,7 @@ def integration_info(launch_key: str | None = None, as_json: bool = cli.JSON) ->
 
 @app.command()
 def status(reference: str = cli.RUN, as_json: bool = cli.JSON) -> None:
+    """Show progress and any pending human reply for a run."""
     _show_report(store.find_run(cli._root(), reference), as_json, progress=True)
 
 

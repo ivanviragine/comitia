@@ -175,7 +175,11 @@ def create_run(root: Path) -> RunFolder:
     while True:
         try:
             (folder / str(number)).mkdir()
-            return RunFolder(root, number)
+            from comitia import archive
+
+            run = RunFolder(root, number)
+            archive.remember(run)
+            return run
         except FileExistsError:
             number += 1
 

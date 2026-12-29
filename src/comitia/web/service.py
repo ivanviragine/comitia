@@ -148,11 +148,11 @@ class Service:
             },
         }
 
-    def setup(self) -> dict[str, Any]:
+    def setup(self, *, preview: bool = False) -> dict[str, Any]:
         try:
             strict = load_settings(self.root).approval == "strict"
-            changes = host.setup_claude(self.root, strict=strict)
-        except (host.HostError, SettingsError) as exc:
+            changes = host.setup_claude(self.root, strict=strict, preview=preview)
+        except (host.HostError, SettingsError, OSError, RuntimeError) as exc:
             raise ApiError(400, str(exc)) from None
         warning = host.path_warning() if strict else None
         return {"changes": changes, "warnings": [warning] if warning else []}
@@ -170,6 +170,31 @@ class Service:
             dict(id=k, tool=r.tool.value if r.tool else "human", model=r.model, effort=r.effort)
             for k, r in spec.roles.items()
         ]
+        roles = list(spec.roles.values())
+        if spec.synthesizer:
+            roles.append(spec.synthesizer)
+        choices = []
+        for role in roles:
+            options = {candidate.tool for candidate in role.capacity_candidates}
+            if role.tool and (not options or role.model):
+                options.add(role.tool)
+            if options:
+                choices.append(options)
+        tools = sorted({tool for options in choices for tool in options})
+        entry["tools"] = [t.value for t in tools]
+        try:
+            available = {tool for tool in tools if host._is_installed(tool)}
+        except (OSError, ValueError, RuntimeError):
+            entry["error"] = "Could not inspect the configured tools."
+            return entry
+        entry["missing"] = sorted({
+            t.value for options in choices if options.isdisjoint(available) for t in options
+        })
+        entry["format"] = spec.exchange.type
+        entry["primary_type"] = spec.outputs[spec.primary].type
+        entry["human"] = any(r.human for r in roles)
+        entry["mcp"] = any(r.mcp for r in roles)
+        entry["flexible"] = any(r.capacity_candidates for r in roles)
         entry["outputs"] = list(spec.outputs)
         entry["discussion"] = discussion_preset(spec)
         entry["chair"] = bool(
