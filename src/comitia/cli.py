@@ -168,7 +168,10 @@ def recipe_new(
 
 
 @recipe_app.command("list")
-def recipe_list(as_json: bool = JSON) -> None:
+def recipe_list(
+    as_json: bool = JSON,
+    details: bool = typer.Option(False, "--details", help="Show outputs and required CLIs."),
+) -> None:
     """The project's recipes, and the built-in recipes that ship with comitia."""
     root = _root()
     folder = root / recipe.RECIPES_DIR
@@ -176,7 +179,29 @@ def recipe_list(as_json: bool = JSON) -> None:
     shipped = list(recipe.builtins())
     lines = ["Your recipes (recipes/):", *(f"  {name}" for name in own or ["(none yet)"])]
     lines += ["Built-in recipes:", *(f"  {name}" for name in shipped)]
-    _out(as_json, {"recipes": own, "builtins": shipped}, "\n".join(lines))
+    result: dict[str, Any] = {"recipes": own, "builtins": shipped}
+    if details:
+        from comitia import web
+
+        catalog = web.Service(root, can_approve=False).recipes()
+        summary = []
+        for row in catalog["recipes"]:
+            if row["error"]:
+                lines.append(f"{row['name']} · invalid recipe")
+                continue
+            keys = ("name", "source", "primary_type", "tools", "missing",
+                    "human", "flexible", "mcp")
+            summary.append({key: row[key] for key in keys})
+            tools = ", ".join(row["tools"]) or "human"
+            description = f"{row['name']} · {row['primary_type']} · {tools}"
+            if row["missing"]:
+                description += " · missing " + ", ".join(row["missing"])
+            lines.append(description)
+        result["details"] = summary
+        if catalog["warning"]:
+            lines.append(catalog["warning"])
+            result["warning"] = catalog["warning"]
+    _out(as_json, result, "\n".join(lines))
 
 
 def runs(as_json: bool = JSON) -> None:
@@ -505,6 +530,8 @@ def setup(
 ) -> None:
     """Install the discuss skill and optionally configure host approvals."""
     root = _root()
+    if target_host == "antigravity-cli":
+        target_host = "antigravity"
     installers = {
         "claude": host.setup_claude,
         "codex": host.setup_codex,
@@ -535,7 +562,7 @@ def setup(
         changes = [
             change for target in targets for change in installers[target](root, strict=strict)
         ]
-    except host.HostError as exc:
+    except (host.HostError, OSError, RuntimeError) as exc:
         _fail(str(exc), as_json=as_json)
     text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
     # Only under `strict` does a run need the plain command a host's rule asks about.

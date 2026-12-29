@@ -58,8 +58,7 @@ For the skill alone, use `comitia setup --skill-only --host codex`, replacing
 edits and leaves permissions and hooks alone. Use `--skill-only --force` to
 replace an edited skill deliberately.
 
-**Back up local edits before full setup.** `comitia setup` can replace the
-Claude and shared skills without prompting. It configures Claude Code and
+`comitia setup` preserves edited Claude and shared skills. It configures Claude Code and
 checks for the other installed hosts. Limit full setup to one host with
 `--host`. Codex, Antigravity and Cursor share `.agents/skills/discuss/SKILL.md`,
 so targeting one can update the skill for all three.

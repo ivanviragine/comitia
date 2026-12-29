@@ -159,7 +159,8 @@ def test_setup_from_the_page(project: Project) -> None:
     project.write(".claude/skills/discuss/SKILL.md", "old version")
     assert not service.project()["host"]["skill_installed"]
     assert service.setup()["changes"]
-    assert service.project()["host"]["skill_installed"]
+    assert not service.project()["host"]["skill_installed"]
+    assert (project.root / ".claude/skills/discuss/SKILL.md").read_text() == "old version"
     # Under `strict`, the rules that make Claude Code ask before every run.
     project.write(".comitia.yml", "approval: strict\n")
     assert service.setup()["changes"]

@@ -1,0 +1,11 @@
+participants:
+  reviewer:
+    tool: claude
+    instructions: >
+      Review the plan against the stated requirements. Identify missing
+      acceptance criteria, risks and contradictions. Explain the impact
+      of each blocker and suggest a concrete correction. Return no claims
+      when there are no supported findings.
+exchange: {type: independent}
+outputs:
+  issues: {type: findings, source: participants}

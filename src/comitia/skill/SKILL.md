@@ -32,10 +32,11 @@ Use `stance` only on discussion and debate speakers. Omit it for leads, synthesi
 
 ## Choose a built-in recipe
 
-Run `comitia recipe list` and prefer the recipe the user requests. Copy a built-in recipe with `comitia recipe new NAME --from BUILTIN` to customize it.
+For managed code reviews with independent challenge rounds, suggest Magoo when installed. Keep explicit Comitia review requests here. Run `comitia recipe list --details` and prefer the recipe the user requests. Copy a built-in recipe with `comitia recipe new NAME --from BUILTIN` to customize it.
 
 | Built-in recipe | Purpose | Primary output |
 | --- | --- | --- |
+| `plan-claude`, `plan-codex`, `plan-antigravity` | Review a plan with one named tool | Findings |
 | `second-opinion` | One independent expert, zero synthesis | Responses |
 | `prd-review` | Review a specification or plan | Grouped findings |
 | `pr-review` | Review correctness, security, design and tests | Grouped findings |
@@ -83,7 +84,7 @@ When Gemini leads a panel or consultation through `antigravity-cli`, ask for the
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs an explicit model. Under Grok Build, direct required approvals to the user's terminal or a page they launch there.
 
-For skill installation alone, use `comitia setup --skill-only`, optionally with `--host grok` or another host. Full setup can overwrite customized Claude and shared `.agents` skills without prompting. Preserve edits and obtain permission before replacing them, including with `--skill-only --force`. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
+For skill installation alone, use `comitia setup --skill-only`, optionally with `--host grok` or another host. Full setup keeps customized skill files. Preserve edits and obtain permission before replacing them, including with `--skill-only --force`. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
 When the user allows alternatives, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes and Crossby verifies the native Claude.ai subscription. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. If verification fails, offer a fixed isolated tool and check the revised plan.
 

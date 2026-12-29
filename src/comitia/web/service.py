@@ -152,7 +152,7 @@ class Service:
         try:
             strict = load_settings(self.root).approval == "strict"
             changes = host.setup_claude(self.root, strict=strict)
-        except (host.HostError, SettingsError) as exc:
+        except (host.HostError, SettingsError, OSError, RuntimeError) as exc:
             raise ApiError(400, str(exc)) from None
         warning = host.path_warning() if strict else None
         return {"changes": changes, "warnings": [warning] if warning else []}
@@ -170,6 +170,16 @@ class Service:
             dict(id=k, tool=r.tool.value if r.tool else "human", model=r.model, effort=r.effort)
             for k, r in spec.roles.items()
         ]
+        roles = list(spec.roles.values())
+        if spec.synthesizer:
+            roles.append(spec.synthesizer)
+        tools = sorted({r.tool for r in roles if r.tool})
+        entry["tools"] = [t.value for t in tools]
+        entry["missing"] = [t.value for t in tools if not host._is_installed(t)]
+        entry["primary_type"] = spec.outputs[spec.primary].type
+        entry["human"] = any(r.human for r in roles)
+        entry["mcp"] = any(r.mcp for r in roles)
+        entry["flexible"] = any(r.capacity_candidates for r in roles)
         entry["outputs"] = list(spec.outputs)
         entry["discussion"] = discussion_preset(spec)
         entry["chair"] = bool(

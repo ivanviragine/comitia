@@ -214,8 +214,11 @@ async function viewNew(mine) {
   if (mine !== view) return;
   const given = prefill || {};
   prefill = null;
+  const starter = recipes.find(r => r.source === "builtin" && !r.error &&
+    ["second-opinion", "plan-codex", "plan-antigravity", "plan-claude"].includes(r.name) &&
+    r.missing?.length === 0);
   const state = {
-    recipe: given.recipe || (recipes[0] && recipes[0].name) || "",
+    recipe: given.recipe || starter?.name || recipes[0]?.name || "",
     source: given.pr ? "pr" : given.diff ? "diff" : "files",
     material: [...(given.material || [])],
     pr: given.pr ? String(given.pr) : "",
@@ -256,6 +259,9 @@ async function viewNew(mine) {
     if (found.error) {
       recipeNote.append(h("span", { class: "error" }, found.error));
       return;
+    }
+    if (found.missing?.length) {
+      recipeNote.append(h("span", {class:"error"}, "Missing CLI · " + found.missing.join(", ") + ". "));
     }
     recipeNote.append(
       found.participants.map((p) => `${p.id}: ${p.model || (p.tool === "human" ? "human" : p.tool + " default")}${p.effort ? ` (${p.effort})` : ""}`).join("  ·  "),

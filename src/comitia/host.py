@@ -2225,15 +2225,17 @@ def skill_text() -> str:
 
 
 def _install_skill(
-    root: Path, directory: Path, *, label: str = "", force: bool = True
+    root: Path, directory: Path, *, label: str = "", force: bool = False
 ) -> list[str]:
     relative = directory / SKILL_NAME / "SKILL.md"
     skill = root / relative
+    if skill.is_symlink() or not skill.resolve().is_relative_to(root.resolve()):
+        raise HostError(f"Cannot write the skill through {skill}.")
     text = skill_text()
-    if skill.is_file() and skill.read_text(encoding="utf-8") == text:
+    if skill.is_file() and skill.read_bytes() == text.encode("utf-8"):
         return []
     if skill.exists() and not force:
-        return [f"kept existing {relative}; pass --force to replace it"]
+        return [f"kept existing {relative}; use comitia setup --skill-only --force to replace it"]
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(text, encoding="utf-8")
     return [f"wrote the `{SKILL_NAME}` skill{label} to {relative}"]
