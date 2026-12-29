@@ -684,6 +684,12 @@ class Runner:
                     refused = isinstance(exc, (api.WorkspaceError, api.AskError))
                     if refused and not human:
                         call["refused_ids"].append(call["attempt_ids"][-1])
+                    # Keep the provider status intact. Validation belongs to this
+                    # exact attempt and the turn error is replaced on retry.
+                    if not human and code == "invalid_output":
+                        for session in call["sessions"]:
+                            if session.get("attempt_id") == call["attempt_ids"][-1]:
+                                session["validation"] = code
                     self.ledger.finish(
                         key,
                         undispatched=call.get("undispatched", 0) + int(refused),

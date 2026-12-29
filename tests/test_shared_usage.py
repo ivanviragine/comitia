@@ -45,6 +45,7 @@ def test_retry_and_zero_metrics_recorded_once(project):
         api.UsageReport(
             source="test",
             input_tokens=100,
+            reported_cost_usd=1.25,
             cached_tokens=90,
             details=api.UsageDetails(cache_creation_tokens=5),
         ),
@@ -75,6 +76,7 @@ def test_retry_and_zero_metrics_recorded_once(project):
     from comitia import integration
 
     info = integration.projection(run, data)["insights_v1"]
+    assert info["unsuccessful"]["amount"] == "1.25"
     assert info["retries"]["returned"] == 1
     assert info["retries"]["amount"] is None
     assert info["phases"]["response"]["returned"] == 2

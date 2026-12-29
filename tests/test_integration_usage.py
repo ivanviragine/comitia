@@ -170,7 +170,10 @@ def test_browser_omits_repeat_for_an_integration_launch(project):
 def test_decisions_and_findings_are_distinct():
     rows = [{"id": "F1", "status": "open", "first_run": 3, "raised_by": ["x", "x", "y"]}]
     outputs = {"a": {"type": "decision", "value": "yes"}, "b": {"type": "decision", "value": None}}
-    stats = integration.outcomes(outputs, rows + rows, 3, None)
+    stats = integration.outcomes(outputs, rows + rows, 3, None, set())
     assert stats["decisions"] == stats["missing_outputs"] == 1
     assert stats["open"] == stats["new_open"] == stats["corroborated_open"] == 1
     assert "yes" not in str(stats)
+    rows[0]["history"] = [{"run": 3, "status": "open"}, {"run": 4, "status": "open"}]
+    assert integration.outcomes(outputs, rows, 4, 3, set())["rechecked"] == 0
+    assert integration.outcomes(outputs, rows, 4, 3, {"F1"})["rechecked"] == 1

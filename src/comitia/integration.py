@@ -224,7 +224,18 @@ def projection(
         "owner": "comitia",
         "run": folder.id,
         "revision": revision,
-        **outcomes(report["outputs"], findings_rows, folder.id, p.prior),
+        **outcomes(
+            report["outputs"],
+            findings_rows,
+            folder.id,
+            p.prior,
+            {
+                fid
+                for c in calls.values()
+                if c["phase"] == "recheck" and c["state"] == "committed"
+                for fid in c["value"]
+            },
+        ),
         "disagreements": disagreements,
         "missing_turns": sum(x["missing"] for x in by_role.values()),
         "claims": sum(x["claims"] for x in by_role.values()),
@@ -235,19 +246,27 @@ def projection(
                 row
                 for row in rows
                 if row.get("status") not in {None, "refused", "uncertain", "succeeded"}
+                or row.get("validation") == "invalid_output"
             ]
         ),
     }
     return result
 
 
-def outcomes(outputs: Row, findings_rows: list[Row], run: int, prior: int | None) -> Row:
+def outcomes(
+    outputs: Row, findings_rows: list[Row], run: int, prior: int | None, judged: set[str]
+) -> Row:
     """Count unique findings once, even in multiple outputs and across multiple seats."""
     distinct = {f["id"]: f for f in findings_rows}
     revisited = []
     for finding in distinct.values():
         history = {entry["run"]: entry["status"] for entry in finding.get("history", [])}
-        if prior is not None and history.get(prior) == "open" and run in history:
+        if (
+            prior is not None
+            and history.get(prior) == "open"
+            and run in history
+            and finding["id"] in judged
+        ):
             revisited.append(finding["status"])
     decisions = [out for out in outputs.values() if out["type"] == "decision"]
     return {
