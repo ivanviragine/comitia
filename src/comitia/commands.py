@@ -478,6 +478,7 @@ def _show_report(
     progress: bool = False,
     linked: bool = False,
     summary: bool = False,
+    insights: bool = False,
     members: bool = False,
 ) -> None:
     stamp = control.ledger_stamp(folder)
@@ -486,13 +487,15 @@ def _show_report(
         data = runner.report(folder)
         if audience[0] != "owner" and (data["goal"] is not None or data["outputs"]):
             cli._fail("The active request changed. Refresh the run.", as_json=as_json)
-        if linked or summary or members:
+        if linked or summary or members or insights:
             if audience[0] != "owner":
                 cli._fail("Run unavailable during handoff", as_json=as_json)
             data.update(integration.projection(folder, data, linked=linked, members=members))
         if progress:
             data["seats"] = control.progress(folder) if audience[0] == "owner" else []
         text = json.dumps(data, indent=2, ensure_ascii=False) if as_json else runner.render(data)
+        if insights and not as_json:
+            text += "\n" + "\n".join(integration.insight_lines(data))
     except store.StoreError as exc:
         cli._fail(str(exc), as_json=as_json)
     # Completed runs are immutable with respect to audience. Keep read-only
@@ -513,6 +516,9 @@ def _show_report(
 def report(
     reference: str = cli.RUN,
     as_json: bool = cli.JSON,
+    insights: bool = typer.Option(
+        False, "--insights", help="Explain phase costs and panel outcomes."
+    ),
     usage_summary: bool = False,
     usage_members: bool = False,
     rebuild: bool = typer.Option(
@@ -531,6 +537,7 @@ def report(
         folder,
         as_json,
         summary=usage_summary,
+        insights=insights,
         members=usage_members,
     )
 

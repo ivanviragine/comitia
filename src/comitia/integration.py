@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from pathlib import Path
 
 from comitia import engine, findings, locking, plan, records, store
@@ -119,6 +120,8 @@ def projection(
         if out["type"] == "findings"
         for finding in out.get("value") or []
     ]
+    phases: dict[str, list[Row]] = defaultdict(list)
+    retry_ids: set[str] = set()
     rows: list[Row] = []
     by_role = {}
     unknown = False
@@ -131,6 +134,7 @@ def projection(
         items: list[Row] = []
         gap = False
         for c in turns:
+            phase_start = len(items)
             sessions = c.get("sessions", [])
             items.extend(sessions)
             known = {s.get("attempt_id") for s in sessions}
@@ -140,7 +144,10 @@ def projection(
                     items.append(
                         {"attempt_id": key, "status": "refused" if key in refused else "uncertain"}
                     )
-            if len(c.get("attempt_ids", [])) != c["attempts"]:
+            phases[c["phase"]].extend(items[phase_start:])
+            if len(c.get("attempt_ids", [])) == c["attempts"]:
+                retry_ids.update(c.get("attempt_ids", [])[1:])
+            else:
                 gap = True
         unknown |= gap
         rows.extend(items)
@@ -189,4 +196,97 @@ def projection(
         members=members,
         incomplete=unknown,
     )
+
+    def subset(items: list[Row]) -> Row:
+        info = summarize(
+            items,
+            owner="comitia",
+            run=folder.id,
+            segment="subset",
+            frozen=frozen,
+            revision=revision,
+            incomplete=unknown,
+        )
+        return {
+            "returned": info["returned"],
+            "uncertain": info["uncertain"],
+            "basis": info["basis"],
+            **info["metrics"]["reported_cost_usd"],
+        }
+
+    disagreements = None
+    if folder.findings.is_file() and p.spec and "findings" in p.spec.kinds:
+        disagreements = (
+            len(result["disagreements"]) if linked else len(findings.load(folder).disagreements)
+        )
+    result["insights_v1"] = {
+        "version": 1,
+        "owner": "comitia",
+        "run": folder.id,
+        "revision": revision,
+        **outcomes(report["outputs"], findings_rows, folder.id, p.prior),
+        "disagreements": disagreements,
+        "missing_turns": sum(x["missing"] for x in by_role.values()),
+        "claims": sum(x["claims"] for x in by_role.values()),
+        "phases": {phase: subset(items) for phase, items in phases.items()},
+        "retries": subset([row for row in rows if row.get("attempt_id") in retry_ids]),
+        "unsuccessful": subset(
+            [
+                row
+                for row in rows
+                if row.get("status") not in {None, "refused", "uncertain", "succeeded"}
+            ]
+        ),
+    }
     return result
+
+
+def outcomes(outputs: Row, findings_rows: list[Row], run: int, prior: int | None) -> Row:
+    """Count unique findings once, even in multiple outputs and across multiple seats."""
+    distinct = {f["id"]: f for f in findings_rows}
+    revisited = []
+    for finding in distinct.values():
+        history = {entry["run"]: entry["status"] for entry in finding.get("history", [])}
+        if prior is not None and history.get(prior) == "open" and run in history:
+            revisited.append(finding["status"])
+    decisions = [out for out in outputs.values() if out["type"] == "decision"]
+    return {
+        "decisions": sum(out.get("value") is not None for out in decisions),
+        "missing_outputs": sum(out.get("value") is None for out in outputs.values()),
+        "open": sum(f["status"] == "open" for f in distinct.values()),
+        "new_open": sum(
+            f["status"] == "open" and f.get("first_run") == run for f in distinct.values()
+        ),
+        "corroborated_open": sum(
+            f["status"] == "open" and len(set(f.get("raised_by", []))) >= 2
+            for f in distinct.values()
+        ),
+        "rechecked": len(revisited),
+        "resolved": revisited.count("resolved"),
+        "still_open": revisited.count("open"),
+    }
+
+
+def insight_lines(data: Row) -> list[str]:
+    stats = data.get("insights_v1")
+    if not stats:
+        return ["Usage insights withheld"]
+    lines = [
+        f"{stats['decisions']} decision outputs · {stats['missing_outputs']} missing outputs · "
+        f"{stats['missing_turns']} incomplete AI turns",
+        f"{stats['claims']} AI claims · {stats['open']} open findings · {stats['new_open']} new · "
+        f"{stats['corroborated_open']} raised by multiple seats",
+        f"{stats['rechecked']} previously open revisited · {stats['resolved']} resolved · "
+        f"{stats['still_open']} still open",
+    ]
+    if stats["disagreements"] is not None:
+        lines.append(f"{stats['disagreements']} recorded disagreements")
+    for phase, item in [
+        *stats["phases"].items(),
+        ("Retries (included)", stats["retries"]),
+        ("Unsuccessful (included)", stats["unsuccessful"]),
+    ]:
+        usd = "$" + item["amount"] if item["amount"] is not None else "—"
+        n = item["returned"] + item["uncertain"] if item["uncertain"] is not None else "?"
+        lines.append(f"{phase} · {usd} reported · {item['reported']}/{n} priced")
+    return lines

@@ -72,6 +72,12 @@ def test_retry_and_zero_metrics_recorded_once(project):
     assert "Reported tokens · claude" in run.report_html.read_text()
     attempts = api.query_usage_attempts(project=project.root).attempts
     sessions = records.Ledger(run).data["calls"]["response-reader"]["sessions"]
+    from comitia import integration
+
+    info = integration.projection(run, data)["insights_v1"]
+    assert info["retries"]["returned"] == 1
+    assert info["retries"]["amount"] is None
+    assert info["phases"]["response"]["returned"] == 2
     assert len(attempts) == len(sessions) == 2
     assert {s["attempt_id"] for s in sessions} == {row.attempt_id for row in attempts}
     assert {row.usage.input_tokens for row in attempts} == {100, 200}
