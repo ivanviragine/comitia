@@ -1,5 +1,5 @@
 import {draftFlow} from "./flow.js";
-import {api} from "./api.js";
+import {api, loadPage} from "./api.js";
 import {h, head, page, toast} from "./ui.js";
 import {recipeForm} from "./recipe-form.js";
 
@@ -9,8 +9,8 @@ const BLANK = {
 
 export async function editor(rawName,project,active,openRun,planCard) {
   let creating = rawName === "+new";
-  const loaded = creating ? await api("POST","/api/recipes/validate",{recipe:BLANK})
-    : await api("GET","/api/recipes/"+encodeURIComponent(rawName));
+  const loaded = creating ? await loadPage("POST","/api/recipes/validate",{recipe:BLANK})
+    : await loadPage("GET","/api/recipes/"+encodeURIComponent(rawName));
   let mine = loaded.source === "project";
   let original = loaded.text || "";
   const flow = draftFlow();

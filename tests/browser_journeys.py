@@ -1040,3 +1040,62 @@ def test_browser_startup_stop(browser_page, project):
             release.set()
         assert worker.result()["status"] == "stopped"
         assert not ask.prompts
+
+
+def test_blocked_editor_scan_timeout_and_recovery(browser_page, project, monkeypatch):
+    """Hold a real directory enumeration pending across the browser's full deadline."""
+    import os
+
+    from comitia import catalog
+
+    page, _, _ = browser_page
+    blocked = project.write("offline/reader/instructions.md", "Review").parent.parent
+    started = threading.Event()
+    release = threading.Event()
+    original = os.scandir
+
+    def scandir(path):
+        if path == blocked:
+            started.set()
+            assert release.wait(40)
+        return original(path)
+
+    monkeypatch.setattr(catalog, "tools", lambda *args, **kwargs: [])
+    monkeypatch.setattr(os, "scandir", scandir)
+    stage = page.locator("#stage")
+    try:
+        base = page.url.split("#")[0]
+        page.goto("about:blank")
+        page.goto(base)
+        expect(page.get_by_role("combobox", name="Recipe")).to_be_visible()
+        page.get_by_role("link", name="Recipes", exact=True).click()
+        expect(stage).to_contain_text("human-council")
+        assert not started.is_set()
+        page.get_by_role("link", name="New recipe").click()
+        expect(stage.get_by_role("status")).to_contain_text("Loading recipe")
+        assert started.wait(4)
+        expect(stage.get_by_role("alert")).to_contain_text("timed out", timeout=22_000)
+        page.get_by_role("link", name="Setup").click()
+        expect(stage).to_contain_text("Version")
+        page.get_by_role("link", name="Recipes", exact=True).click()
+        page.get_by_role("link", name="New recipe").click()
+        expect(stage.get_by_role("alert")).to_contain_text("still running")
+    finally:
+        release.set()
+    page.get_by_role("button", name="Retry", exact=True).click()
+    expect(page.get_by_label("Name", exact=True)).to_be_visible()
+    expect(page.locator("option[value='offline/reader']")).to_have_count(1)
+
+
+def test_sidebar_failure_does_not_disable_navigation(browser_page):
+    page, _, _ = browser_page
+    page.route("**/api/workspace", lambda route: route.abort(), times=1)
+    page.reload()
+    retry = page.get_by_role("button", name="Retry project")
+    expect(retry).to_be_visible()
+    page.get_by_role("link", name="Recipes", exact=True).click()
+    expect(page.locator("#stage")).to_contain_text("human-council")
+    retry.click()
+    expect(page.locator("#project-root")).to_contain_text("proj")
+    expect(retry).to_have_count(0)
+    expect(page.locator("#stage")).to_contain_text("human-council")

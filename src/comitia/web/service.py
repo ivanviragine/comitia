@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from difflib import unified_diff
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -85,10 +86,31 @@ class Service:
         self._spawn = spawn
         self._home = home
         self._env = env
+        self._discovery = Lock()
 
     # -- the project ---------------------------------------------------------------
 
+    def workspace(self) -> dict[str, Any]:
+        """Sidebar identity and permissions, without inspecting the editor or host setup."""
+        return {
+            "root": str(self.root),
+            "name": self.root.name,
+            "can_approve": self._can_approve(self._project_approval()),
+        }
+
     def project(self, *, include_tools: bool = True) -> dict[str, Any]:
+        if not include_tools:
+            return self._project_info(include_catalog=False)
+        # A browser timeout cannot interrupt a filesystem read. Never pile up more
+        # scans of the same project when someone retries or opens another tab.
+        if not self._discovery.acquire(timeout=1):
+            raise ApiError(503, "Recipe discovery is still running. Try again shortly.")
+        try:
+            return self._project_info(include_catalog=True)
+        finally:
+            self._discovery.release()
+
+    def _project_info(self, *, include_catalog: bool) -> dict[str, Any]:
         skill = self.root / ".claude" / "skills" / host.SKILL_NAME / "SKILL.md"
         try:
             installed = skill.is_file() and skill.read_bytes() == host.skill_text().encode()
@@ -105,11 +127,11 @@ class Service:
             "from_terminal": self.from_terminal,
             "approval": approval,
             "tools": catalog.tools(self.root, env=self._env, home=self._home)
-            if include_tools
+            if include_catalog
             else [],
-            "personas": catalog.personas(self.root),
-            "skills": catalog.skills(self.root),
-            "mcp": catalog.mcp(self.root),
+            "personas": catalog.personas(self.root) if include_catalog else [],
+            "skills": catalog.skills(self.root) if include_catalog else [],
+            "mcp": catalog.mcp(self.root) if include_catalog else [],
             "companies": {company: api.company_name(company) for company in api.COMPANIES},
             # Read-only is required of everyone; these are the ones a recipe may add.
             "always_blocked": sorted(channel.value for channel in planning.READ_ONLY),

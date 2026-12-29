@@ -5,7 +5,7 @@
  * The access token arrives in the URL the terminal printed and goes back as a
  * header on every request.
  */
-import {api, TOKEN} from "./api.js";
+import {api, loadPage, TOKEN} from "./api.js";
 import {h, page, head, toast, statusTag, when} from "./ui.js";
 import {editor} from "./editor.js";
 import {mountRun} from "./run.js";
@@ -14,6 +14,7 @@ const stage = document.getElementById("stage");
 const ACTIVE = new Set(["starting", "running"]);
 
 let project = null;
+let workspaceRequest;
 let recipeCatalog;
 let recent = [];
 /** Bumped on every navigation, so a slow answer never paints over a newer view. */
@@ -53,18 +54,20 @@ function show(mine, node) {
 
 async function refreshRecent(clear = false) {
   const ticket = ++listTicket;
+  let unavailable = false;
   if (clear) {
     recent = [];
     document.getElementById("recent-runs").replaceChildren();
   }
   clearTimeout(recentTimer);
   try {
-    const result = await api("GET", "/api/runs");
+    const result = await loadPage("GET", "/api/runs");
     if (ticket !== listTicket) return;
     recent = result.runs;
   } catch {
     if (ticket !== listTicket) return;
     recent = [];
+    unavailable = true;
   }
   const list = document.getElementById("recent-runs");
   const here = location.hash;
@@ -79,7 +82,7 @@ async function refreshRecent(clear = false) {
       ),
     ),
   );
-  if (!recent.length) list.append(h("li", { class: "muted small" }, h("span", { class: "what" }, "  None yet")));
+  if (!recent.length) list.append(h("li", { class: "muted small" }, h("span", { class: "what" }, unavailable ? "  Unavailable" : "  None yet")));
   const busy = recent.some((run) => ACTIVE.has(run.status));
   recentTimer = setTimeout(refreshRecent, busy ? 3000 : 20000);
 }
@@ -97,7 +100,7 @@ function markNav() {
 /* ---------------- runs ---------------- */
 
 async function viewRuns(mine) {
-  const { runs } = await api("GET", "/api/runs");
+  const { runs } = await loadPage("GET", "/api/runs");
   if (!runs.length) {
     show(mine, page(
       head("Runs", "Choose a recipe and give the participants a goal or material."),
@@ -156,7 +159,7 @@ async function viewRuns(mine) {
 }
 
 async function viewCompare(mine, first, second) {
-  const data = await api("GET", `/api/compare/${first}/${second}`);
+  const data = await loadPage("GET", `/api/compare/${first}/${second}`);
   const [a, b] = data.runs;
   const blocker = (item) => item.severity === "blocker" ? h("span", { class: "tag blocker" }, "blocker") : null;
   const side = (run) => h("div", { class: "card stack" },
@@ -207,7 +210,7 @@ function diffSlug(revisions) {
 /* ---------------- new run ---------------- */
 
 async function viewNew(mine) {
-  const [{ recipes, warning }, { runs }] = await Promise.all([api("GET", "/api/recipes"), api("GET", "/api/runs")]);
+  const [{ recipes, warning }, { runs }] = await Promise.all([loadPage("GET", "/api/recipes"), loadPage("GET", "/api/runs")]);
   if (mine !== view) return;
   const given = prefill || {};
   prefill = null;
@@ -317,7 +320,7 @@ async function viewNew(mine) {
     browser.replaceChildren(
       h("div", { class: "browser-head" },
         h("button", { type: "button", class: "tiny", disabled: listing.parent === null, title: "Parent folder", onclick: () => browse(listing.parent || "") }, "↑"),
-        h("span", {}, `${project.name}/${listing.path}`),
+        h("span", {}, `${project?.name || "Project"}/${listing.path}`),
       ),
       h("ul", {},
         listing.entries.map((entry) =>
@@ -529,7 +532,7 @@ function planCard(result, { onApprove, origin }) {
 /* ---------------- recipes ---------------- */
 
 async function viewRecipes(mine) {
-  const { recipes, warning } = await api("GET", "/api/recipes");
+  const { recipes, warning } = await loadPage("GET", "/api/recipes");
   const rows = recipes.map((item) =>
     h("tr", { class: "link recipe-row", onclick: () => { location.hash = `#/recipe/${encodeURIComponent(item.name)}`; } },
       h("td", {}, h("a", { href: `#/recipe/${encodeURIComponent(item.name)}` }, item.name)),
@@ -552,9 +555,9 @@ async function viewRecipes(mine) {
 }
 
 async function viewRecipe(mine,rawName) {
-  // Version probes can take seconds. Only the recipe form needs the tool catalog.
-  show(mine, h("p",{role:"status"},"Loading recipe and available tools…"));
-  const catalog = recipeCatalog ?? await api("GET", "/api/project");
+  // Only the editor needs directory discovery and provider version probes.
+  show(mine, page(h("p", { role: "status" }, "Loading recipe, tools, personas and skills…")));
+  const catalog = recipeCatalog ?? await loadPage("GET", "/api/project");
   if (mine !== view) return;
   recipeCatalog = catalog;
   const node = await editor(rawName,recipeCatalog,() => mine === view,values => {
@@ -567,7 +570,8 @@ async function viewRecipe(mine,rawName) {
 /* ---------------- setup ---------------- */
 
 async function viewSetup(mine) {
-  project = await api("GET", "/api/project?tools=skip");
+  const project = await loadPage("GET", "/api/project?tools=skip");
+  if (mine !== view) return;
   const host = project.host;
   const strict = project.approval === "strict";
   const configured = host.skill_installed && (!strict || host.asks_before_runs);
@@ -630,59 +634,87 @@ const ROUTES = [
   [/^#\/setup$/, viewSetup],
 ];
 
-function viewRun(mine, id) {
+async function viewRun(mine, id) {
+  // Drafts are scoped by the verified project root. Never use a placeholder.
+  const workspace = await loadWorkspace();
+  if (mine !== view) return;
   unmount = mountRun(id, stage, refreshRecent, values => {
     if (mine !== view) return;
     prefill = values;
     location.hash = "#/new";
-  }, project.root);
+  }, workspace.root);
 }
 
 async function route() {
   unmount?.();
   unmount = null;
-  stage.replaceChildren();
-  refreshRecent(true);
-  view += 1;
-  const mine = view;
+  const mine = ++view;
   stage.scrollTop = 0;
   markNav();
+  show(mine, page(h("p", { role: "status" }, "Loading…")));
+  if (!location.hash) {
+    try {
+      const { runs } = await loadPage("GET", "/api/runs");
+      if (mine === view && !location.hash) location.hash = runs.length ? "#/runs" : "#/new";
+    } catch (error) {
+      loadError(mine, error);
+    }
+    return;
+  }
+  refreshRecent(true);
   for (const [pattern, render] of ROUTES) {
     const match = pattern.exec(location.hash);
     if (!match) continue;
     try {
       await render(mine, ...match.slice(1).map(decodeURIComponent));
     } catch (error) {
-      show(mine, page(head("Something went wrong"), h("p", { class: "error" }, error.message)));
+      loadError(mine, error);
     }
     return;
   }
   location.hash = "#/runs";
 }
 
-async function start() {
+function loadError(mine, error) {
+  show(mine, page(head("Could not load this page"),
+    h("p", { class: "error", role: "alert" }, error.message),
+    h("div", {}, h("button", { class: "primary", onclick: route }, "Retry"))));
+}
+
+// Keep navigation independent of a slow project or host settings file.
+function loadWorkspace() {
+  if (workspaceRequest) return workspaceRequest;
+  const label = document.getElementById("project-root");
+  const note = document.getElementById("approve-note");
+  label.textContent = "Loading project…";
+  workspaceRequest = loadPage("GET", "/api/workspace").then(data => {
+    project = data;
+    document.title = `comitia · ${data.name}`;
+    label.textContent = data.root;
+    note.textContent = "Start comitia ui in your terminal to approve runs and dismiss findings under this policy.";
+    note.hidden = data.can_approve;
+    return data;
+  }).catch(error => {
+    workspaceRequest = null;
+    label.textContent = "Project unavailable";
+    note.hidden = false;
+    note.replaceChildren(error.message, " ", h("button", {
+      onclick: () => loadWorkspace().catch(() => {}),
+    }, "Retry project"));
+    throw error;
+  });
+  return workspaceRequest;
+}
+
+function start() {
   if (!TOKEN) {
     stage.replaceChildren(page(head("comitia"), h("p", { class: "error" },
       "This address has no access token. Open the address `comitia ui` printed in your terminal.")));
     return;
   }
-  try {
-    project = await api("GET", "/api/project?tools=skip");
-  } catch (error) {
-    stage.replaceChildren(page(head("comitia"), h("p", { class: "error" }, error.message)));
-    return;
-  }
-  document.title = `comitia · ${project.name}`;
-  document.getElementById("project-root").textContent = project.root;
-  const note = document.getElementById("approve-note");
-  if (!project.can_approve) {
-    note.textContent = "Start comitia ui in your terminal to approve runs and dismiss findings under this policy.";
-    note.hidden = false;
-  }
   window.addEventListener("hashchange", route);
-  await refreshRecent();
-  if (!location.hash) location.hash = recent.length ? "#/runs" : "#/new";
-  else route();
+  loadWorkspace().catch(() => {}); // Failures are shown in the sidebar.
+  route();
 }
 
 start();

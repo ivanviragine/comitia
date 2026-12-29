@@ -2,6 +2,12 @@
 
 Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools. For a project or recipe requiring `strict` approval, start the page yourself in an interactive terminal. Under the default `host` policy, a page started by a coding agent can usually approve too. See [browser approvals](../hosts.md#browser-approvals). Check the resolved tools, folders, providers and session limits before approving.
 
+## If a project folder is slow
+
+You can browse recipes and runs without waiting for the recipe editor to discover tools, personas, skills and MCP servers. Discovery skips dot-prefixed directories except for the supported `.claude/skills` and `.agents/skills` locations.
+
+If the editor takes longer than 15 seconds, you can still use the sidebar. Make cloud-only folders available locally and choose **Retry**. If a scan is still running, wait for it to finish before retrying. **Retry project** reloads the project details in the sidebar. Neither button resubmits a run or saves a recipe.
+
 ## Chair a panel
 
 1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
