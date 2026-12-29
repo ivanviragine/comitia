@@ -204,9 +204,30 @@ def recipe_list(
     _out(as_json, result, "\n".join(lines))
 
 
-def runs(as_json: bool = JSON) -> None:
+def runs(as_json: bool = JSON, worktrees: bool = False) -> None:
     """Past runs, by recipe and material or goal."""
     root = _root()
+    if worktrees:
+        from comitia import archive
+
+        history = []
+        lines = []
+        for run in archive.associated(root):
+            try:
+                pending = control.turn_state(run)[0] == "actionable"
+                if not pending and not control.finished(run):
+                    continue
+                key = archive.key_for(run)
+                status = "waiting" if pending else run.read_state()["status"]
+                history.append({"store": key, "run": run.id, "status": status})
+                hint = "Open the original checkout" if pending else (
+                    f"comitia report {run.id} --store {key}"
+                )
+                lines.append(f"{key} · {run.id} · {status} · {hint}")
+            except (store.StoreError, OSError, KeyError):
+                continue
+        _out(as_json, {"runs": history}, "\n".join(lines) or "No linked reviews.")
+        return
     rows = control.list_runs(root)
     lines = [
         f"{row['run']:>4}  {row['recipe']:<18} "

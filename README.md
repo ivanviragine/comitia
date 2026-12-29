@@ -182,6 +182,13 @@ For `plan` and `recommendation` outputs, `comitia check` warns when the synthesi
 
 For a document, use a template containing `$body`. A custom output takes a flat mapping such as `fields: {owner: string, days: integer}` and can use `$owner` and `$days` in its template. Supported fields are string, integer, number and boolean. Rendering never executes template code.
 
+## Find reports across linked worktrees
+
+Run `comitia runs --worktrees` in the same Git clone to find completed reviews and waiting
+turns recorded since this feature was installed. Use the printed `comitia report N --store KEY`
+even after removing a task worktree. Only the original checkout can resume or edit the run.
+Older runs without a recorded association remain checkout-local. Waiting entries show no prompt.
+
 ## Shared quota and usage
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort. For approvals under Grok Build, run Comitia in your own terminal or start the browser there.
