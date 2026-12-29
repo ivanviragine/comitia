@@ -190,6 +190,7 @@ class Service:
         entry["missing"] = sorted({
             t.value for options in choices if options.isdisjoint(available) for t in options
         })
+        entry["format"] = spec.exchange.type
         entry["primary_type"] = spec.outputs[spec.primary].type
         entry["human"] = any(r.human for r in roles)
         entry["mcp"] = any(r.mcp for r in roles)

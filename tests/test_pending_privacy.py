@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 from conftest import fake_preflight
@@ -286,6 +287,7 @@ def test_cli_history_and_annotations_respect_pending_and_queued_turns(project):
         "synthesizer: {human: true, inputs: [goal]}\noutputs:\n"
         "  summary: {source: synthesizer, type: summary, primary: true}",
     )
+    subprocess.run(["git", "init", "-q", str(project.root)], check=True)
     run = prepare(project, spec, goal="PRIVATE GOAL")
     assert runner.execute(run, ask=Responses(CLAIM))["status"] == "waiting"
     request = runner.report(run)["pending"]
@@ -299,6 +301,19 @@ def test_cli_history_and_annotations_respect_pending_and_queued_turns(project):
                 request_id=request["id"],
                 reply='{"summary":"OK"}',
             )
+        linked = terminal.invoke(commands.app, ["runs", "--worktrees", "--json"])
+        assert "PRIVATE" not in linked.stdout and "risk" not in linked.stdout
+        pending = json.loads(linked.stdout)["runs"]
+        if queued:
+            assert not pending
+        else:
+            [waiting] = pending
+            assert set(waiting) == {"store", "run", "status"}
+            assert waiting["status"] == "waiting"
+            blocked = terminal.invoke(
+                commands.app, ["report", str(run.id), "--store", waiting["store"], "--json"]
+            )
+            assert blocked.exit_code != 0 and "PRIVATE" not in blocked.stdout
         rows = terminal.invoke(commands.app, ["runs", "--json"])
         assert json.loads(rows.output) == web.Service(project.root, can_approve=False).runs()
         row = json.loads(rows.output)["runs"][0]

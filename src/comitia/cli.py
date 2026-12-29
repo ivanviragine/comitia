@@ -203,7 +203,7 @@ def recipe_list(
                 invalid.append(row["name"])
                 lines.append(f"{row['name']} · invalid recipe")
                 continue
-            keys = ("name", "source", "primary_type", "tools", "missing",
+            keys = ("name", "source", "format", "primary_type", "tools", "missing",
                     "human", "flexible", "mcp")
             summary.append({key: row[key] for key in keys})
             tools = ", ".join(row["tools"]) or "human"
