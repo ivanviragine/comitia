@@ -14,6 +14,13 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.2.0](https://github.com/ivanviragine/comitia/compare/v2.1.0...v2.2.0) (2026-12-29)
+
+
+### Features
+
+* **stats:** link panel costs to decisions, agreement and rechecks ([#57](https://github.com/ivanviragine/comitia/issues/57)) ([5e4a730](https://github.com/ivanviragine/comitia/commit/5e4a730caba76663c2c490d75b238fc1728c5ab5))
+
 ## [2.1.0](https://github.com/ivanviragine/comitia/compare/v2.0.0...v2.1.0) (2026-12-28)
 
 
