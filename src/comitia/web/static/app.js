@@ -214,9 +214,9 @@ async function viewNew(mine) {
   if (mine !== view) return;
   const given = prefill || {};
   prefill = null;
-  const starter = recipes.find(r => r.source === "builtin" && !r.error &&
-    ["second-opinion", "plan-codex", "plan-antigravity", "plan-claude"].includes(r.name) &&
-    r.missing?.length === 0);
+  const starter = ["second-opinion", "plan-codex", "plan-antigravity", "plan-claude"]
+    .map(name => recipes.find(r => r.name === name && r.source === "builtin" && !r.error && r.missing?.length === 0))
+    .find(Boolean);
   const state = {
     recipe: given.recipe || starter?.name || recipes[0]?.name || "",
     source: given.pr ? "pr" : given.diff ? "diff" : "files",
@@ -588,7 +588,17 @@ async function viewSetup(mine) {
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      const { changes } = await api("POST", "/api/setup", {});
+      const plan = await api("POST", "/api/setup/preview", {});
+      if (plan.changes.length && !confirm("Apply these Claude Code setup changes?\n\n" + plan.changes.join("\n"))) {
+        button.disabled = false;
+        return;
+      }
+      const { changes } = plan.changes.length ? await api("POST", "/api/setup", {}) : plan;
+      if (changes.some(change => change.startsWith("kept existing"))) {
+        result.replaceChildren(...changes.map(change => h("p", { class: "hint" }, change)));
+        button.disabled = false;
+        return;
+      }
       toast(changes.length ? "Claude Code is set up" : "Already set up; nothing changed");
       route();
     } catch (error) {

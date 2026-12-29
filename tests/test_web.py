@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -57,6 +58,23 @@ def make(
 
 
 REQUEST = {"recipe": "review", "material": ["PRD.md"]}
+
+
+def test_finished_report_can_be_read_by_store(project):
+    subprocess.run(["git", "init", "-q", str(project.root)], check=True)
+    page = make(project)
+    plan = page.check(REQUEST)["plan"]
+    page.start({**REQUEST, "plan_id": plan["plan_id"]})
+    runner = CliRunner()
+    linked = runner.invoke(commands.app, ["runs", "--worktrees", "--json"])
+    assert linked.exit_code == 0, linked.output
+    [row] = json.loads(linked.stdout)["runs"]
+    assert set(row) == {"store", "run", "status"}
+    args = ["report", str(row["run"]), "--store", row["store"], "--json"]
+    report = runner.invoke(commands.app, args)
+    assert report.exit_code == 0, report.output
+    assert json.loads(report.stdout)["outputs"]["views"]["value"][0]["title"] == "risk"
+    assert runner.invoke(commands.app, [*args, "--rebuild"]).exit_code != 0
 
 
 def test_same_plan_and_report(project):

@@ -23,13 +23,13 @@ To keep an existing 0.x tool installation available, run `uv sync --locked --ext
 
 Choose the project's approval policy in `.comitia.yml` first. The default is `host`. To install the `discuss` skill in the project without changing permissions, hooks or existing skills, run `comitia setup --skill-only`. Add `--host claude`, `codex`, `antigravity`, `cursor` or `grok` to target one host. Use `--skill-only --force` only when you intend to replace a differing copy.
 
-Full setup preserves edited skills. Use `comitia setup --skill-only --host HOST --force` only to replace an edited copy. Codex, Antigravity and Cursor share the latter file. Grok Build keeps a differing copy in `.grok/skills`. Full setup also updates Claude Code settings and installs supported approval rules and hooks for `strict`. Changing policies later leaves existing rules in place.
+Run `comitia setup --preview` to inspect the proposed settings, hooks and skills without writing. Full setup preserves edited skills. Use `comitia setup --skill-only --host HOST --force` only to replace an edited copy. Codex, Antigravity and Cursor share `.agents/skills/discuss/SKILL.md`. Grok Build keeps a differing copy in `.grok/skills`. Full setup also updates Claude Code settings and installs supported approval rules and hooks for `strict`. Changing policies later leaves existing rules in place.
 
 See [host setup and approvals](docs/hosts.md) for host-specific instructions. Run `comitia --version` or `comitia -V` to see the installed version, including any release candidate suffix. Both work outside a project.
 
 [Crossby](https://github.com/ivanviragine/crossby) runs participants through your coding tools. Each uses its configured account and billing. In Codex, invoke the skill with `$discuss`. In Claude Code or Antigravity CLI, use `/discuss`. For example, ask “Have two people challenge the rollout plan in decision.md. Show me the plan before running it.”
 
-Run `comitia recipe list --details` to see the primary output and missing tools. For single-tool findings use `comitia check plan-codex --material PLAN.md`, `plan-claude` or `plan-antigravity` (the `agy` CLI). The check validates access and isolation. A multi-tool recipe keeps its declared reviewers. For managed code review with challenge rounds, see [Magoo](https://github.com/ivanviragine/magoo-pr).
+Run `comitia recipe list --details` to see the primary output and missing tools. For single-tool findings use `comitia check plan-codex --material PLAN.md`, `plan-claude` or `plan-antigravity` (the `agy` CLI). The check previews the chosen tool, material and permissions. A multi-tool recipe keeps its declared reviewers. For managed code review with challenge rounds, see [Magoo](https://github.com/ivanviragine/magoo-pr).
 
 The first example needs Claude Code installed and signed in. You can also use human participants without a model account.
 

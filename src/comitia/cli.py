@@ -174,19 +174,33 @@ def recipe_list(
 ) -> None:
     """The project's recipes, and the built-in recipes that ship with comitia."""
     root = _root()
-    folder = root / recipe.RECIPES_DIR
-    own = sorted(path.stem for path in folder.glob("*.y*ml")) if folder.is_dir() else []
+    from comitia import web
+    from comitia.web import drafts
+
+    catalog = None
+    warning = None
+    try:
+        if details:
+            catalog = web.Service(root, can_approve=False).recipes()
+            own = sorted(row["name"] for row in catalog["recipes"] if row["source"] == "project")
+            warning = catalog["warning"]
+        else:
+            own = sorted(drafts.project_files(root))
+    except drafts.LinkedDirectoryError as exc:
+        own = []
+        warning = str(exc)
+    except (web.ApiError, OSError, recipe.RecipeError) as exc:
+        _fail(str(exc), as_json=as_json)
     shipped = list(recipe.builtins())
     lines = ["Your recipes (recipes/):", *(f"  {name}" for name in own or ["(none yet)"])]
     lines += ["Built-in recipes:", *(f"  {name}" for name in shipped)]
     result: dict[str, Any] = {"recipes": own, "builtins": shipped}
-    if details:
-        from comitia import web
-
-        catalog = web.Service(root, can_approve=False).recipes()
+    if catalog:
         summary = []
+        invalid = []
         for row in catalog["recipes"]:
             if row["error"]:
+                invalid.append(row["name"])
                 lines.append(f"{row['name']} · invalid recipe")
                 continue
             keys = ("name", "source", "primary_type", "tools", "missing",
@@ -198,9 +212,10 @@ def recipe_list(
                 description += " · missing " + ", ".join(row["missing"])
             lines.append(description)
         result["details"] = summary
-        if catalog["warning"]:
-            lines.append(catalog["warning"])
-            result["warning"] = catalog["warning"]
+        result["invalid"] = invalid
+    if warning:
+        lines.append(warning)
+        result["warning"] = warning
     _out(as_json, result, "\n".join(lines))
 
 
@@ -541,9 +556,11 @@ def note(
 
 def setup(
     as_json: bool = JSON,
+    preview: bool = typer.Option(False, "--preview", help="Show planned changes without writing."),
     skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
     target_host: str = typer.Option(
-        "all", "--host", help="Target claude, codex, antigravity, cursor, grok, or all."
+        "all", "--host",
+        help="Target claude, codex, antigravity (antigravity-cli / agy), cursor, grok, or all."
     ),
     force: bool = typer.Option(
         False, "--force", help="Replace a differing skill with --skill-only."
@@ -568,11 +585,15 @@ def setup(
     targets = list(installers) if target_host == "all" else [target_host]
     if skill_only:
         try:
-            changes = host.setup_skills(root, targets, force=force)
+            changes = host.setup_skills(root, targets, force=force, preview=preview)
         except host.HostError as exc:
             _fail(str(exc), as_json=as_json)
         text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
-        _out(as_json, {"project": str(root), "changes": changes, "skill_only": True}, text)
+        info = {"project": str(root), "changes": changes, "skill_only": True}
+        if preview:
+            info["preview"] = True
+            text = "Preview only. No files written.\n" + text
+        _out(as_json, info, text)
         return
     if force:
         _fail("--force requires --skill-only.", as_json=as_json)
@@ -581,8 +602,11 @@ def setup(
     strict = approval == "strict"
     try:
         changes = [
-            change for target in targets for change in installers[target](root, strict=strict)
+            change for target in targets
+            for change in installers[target](root, strict=strict, preview=preview)
         ]
+    except PermissionError as exc:
+        _fail(_not_permitted(exc), as_json=as_json)
     except (host.HostError, OSError, RuntimeError) as exc:
         _fail(str(exc), as_json=as_json)
     text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
@@ -595,13 +619,16 @@ def setup(
         note = "For required approvals, use a terminal or the Comitia page with Grok Build."
     if note:
         text += f"\n{note}"
-    data = {
+    data: dict[str, Any] = {
         "project": str(root),
         "changes": changes,
         "warnings": [warning] if warning else [],
         "approval": approval,
         "note": note,
     }
+    if preview:
+        data["preview"] = True
+        text = "Preview only. No files written.\n" + text
     _out(as_json, data, text)
 
 
