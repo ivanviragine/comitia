@@ -14,6 +14,13 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.3.0](https://github.com/ivanviragine/comitia/compare/v2.2.0...v2.3.0) (2026-12-29)
+
+
+### Features
+
+* **stats:** label provider costs in panel reports with Crossby 0.95.0 ([#60](https://github.com/ivanviragine/comitia/issues/60)) ([25f1657](https://github.com/ivanviragine/comitia/commit/25f1657ce1adf78adf105a50d9c4a1a27956dbef))
+
 ## [2.2.0](https://github.com/ivanviragine/comitia/compare/v2.1.0...v2.2.0) (2026-12-29)
 
 
