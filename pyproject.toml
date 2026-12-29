@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "comitia"
-version = "2.3.1"
+version = "2.4.0"
 description = "Run approved human and AI recipes for reviews, discussions and decisions."
 readme = "README.md"
 license = "MIT"
