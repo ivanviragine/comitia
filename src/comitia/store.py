@@ -78,14 +78,17 @@ def write_json(path: Path, value: Any) -> None:
     write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
-def write_text(path: Path, text: str) -> None:
+def write_text(path: Path, text: str, *, mode: int | None = None) -> None:
     """Replace ``path`` atomically, so a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, filename = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(filename)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        newline = "" if mode is not None else None
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
             handle.write(text)
+        if mode is not None:
+            temporary.chmod(mode)
         for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
             try:
                 os.replace(temporary, path)

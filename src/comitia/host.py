@@ -14,7 +14,7 @@ from typing import Any
 from crossby.ai_tools import AbstractAITool
 from crossby.api import AIToolID
 
-from comitia import __version__
+from comitia import __version__, store
 
 HOSTS = ("claude", "codex", "antigravity", "cursor", "grok")
 SKILL_NAME = "discuss"
@@ -171,6 +171,7 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
             if not text and not path.is_symlink():
                 path.unlink()
             else:
-                # Keep the owner’s symlinks and permissions on existing host files.
-                path.write_bytes(text.encode("utf-8"))
+                # Replace the target atomically, preserving links and existing permissions.
+                destination = path.resolve()
+                store.write_text(destination, text, mode=destination.stat().st_mode & 0o777)
     return [f"Remove Comitia rules from {path}" for path in updates]

@@ -216,7 +216,7 @@ def test_finding_and_post_credit_the_actual_provider_family(project, monkeypatch
 
     from comitia import findings, posting, runner
 
-    run = prepare(project, REVIEW)
+    run = prepare(project, REVIEW + "reuse_inputs: [claims]\n")
     monkeypatch.setattr(
         plan.api, "route", lambda *_, **__: plan.api.Route("google", ("google",), "test")
     )
@@ -224,3 +224,11 @@ def test_finding_and_post_credit_the_actual_provider_family(project, monkeypatch
     assert findings.load(run).get("F1").families == ["google"]
     body = posting.compose(project.root, run, local=True).body
     assert "Google" in body and "Anthropic" not in body
+    from test_groups import GROUP
+    from test_synthesis import reply
+
+    child = prepare(project, GROUP, goal=None, source=run.id)
+    assert runner.execute(child, ask=Responses())["status"] == "waiting"
+    reply(child, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
+    assert runner.execute(child, ask=Responses())["status"] == "done"
+    assert "reader · Google" in posting.compose(project.root, child, local=True).body
