@@ -602,7 +602,7 @@ class Service:
             for folder, side in zip((older, newer), sides, strict=True):
                 if folder is newer and older.id == newer.id:
                     continue
-                if side["status"] not in {"done", "partial"}:
+                if side["status"] != "done":
                     gates.enter_context(locking.publication(folder.path / ".handoff"))
             self._require_no_pending(older)
             self._require_no_pending(newer)

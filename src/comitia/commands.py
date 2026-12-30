@@ -465,10 +465,10 @@ def _show_report(
             text += "\n" + "\n".join(integration.insight_lines(data))
     except store.StoreError as exc:
         cli._fail(str(exc), as_json=as_json)
-    # Completed runs are immutable with respect to audience. Keep read-only
-    # archives readable and avoid tying ordinary ledger commits to stdout.
+    # A partial run can resume into a private handoff during report delivery.
+    # Only a completed run has a permanent audience.
     gate = folder.path / ".handoff"
-    mutable = data["status"] not in {"done", "partial"}
+    mutable = data["status"] != "done"
     with locking.publication(gate) if mutable else nullcontext():
         if control.turn_state(folder) != audience or (
             audience[0] != "owner" and control.ledger_stamp(folder) != stamp

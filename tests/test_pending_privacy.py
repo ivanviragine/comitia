@@ -425,13 +425,14 @@ def test_cli_drops_inflight_owner_report_on_private_handoff(project, monkeypatch
     assert "HIDDEN" not in outputs[0].output
 
 
-def test_cli_output_holds_the_publication_lock(project, monkeypatch):
+@pytest.mark.parametrize("status", ["stopped", "partial"])
+def test_cli_output_holds_the_publication_lock(project, monkeypatch, status):
     from typer.testing import CliRunner
 
     from comitia import commands, locking, store
 
     run = prepare(project)
-    run.update_state(status="stopped")
+    run.update_state(status=status)
     (run.path / ".handoff").unlink()  # older run
     previous = commands.typer.echo
     seen = []
