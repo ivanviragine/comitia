@@ -29,7 +29,6 @@ from comitia.recipe import AgentConfig, catalog_identity
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
 
 PLAN_VERSION = 2
-FILE_LIST_LIMIT = 300
 READ_ONLY = frozenset({RestrictionChannel.FILE_EDITS, RestrictionChannel.SHELL_WRITES})
 PERSONA_INSTRUCTIONS = "instructions.md"
 SKILL_FILE = "SKILL.md"
@@ -98,14 +97,22 @@ class PlanSeat(_Model):
     # MCP servers the seat gets for this run; their tools are pre-approved.
     mcp: list[McpItem] = Field(default_factory=list)
 
+    # Crossby built-ins are separate from recipe-supplied servers and shell commands.
+    inspection: dict[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)
+
     @property
     def needs_file_list(self) -> bool:
-        return (
-            self.tool != "human"
-            and self.role != "synthesizer"
-            and (self.folder == "project" or self.project)
-            and not api.has_search_tool(AIToolID(self.tool), search_commands=self.commands)
-        )
+        return bool(self.inspection and self.inspection["search"] == "inventory")
+
+
+def inspection_methods(info: api.Inspection | None) -> dict[str, str] | None:
+    """Session folders are temporary. Only report how the project can be inspected."""
+    if info is None:
+        return None
+    methods: dict[str, str] = {"git": info.git, "search": info.search}
+    if info.server:
+        methods["server"] = info.server
+    return methods
 
 
 class Plan(_Model):
@@ -215,6 +222,7 @@ def _hash(plan: Plan) -> str:
 
 
 class _Route(_Model):
+    inspection: dict[str, str] | None = None
     version: str | None = None
     family: str | None
     companies: list[str]
@@ -236,6 +244,7 @@ class Observations(_Model):
                     companies=s.companies,
                     route_source=s.route_source,
                     version=s.version,
+                    inspection=s.inspection,
                 )
                 for s in plan.seats
             ],
@@ -252,6 +261,7 @@ class Observations(_Model):
             return None
         original = fresh.model_copy(deep=True)
         for seat, route in zip(original.seats, self.routes, strict=True):
+            seat.inspection = route.inspection
             if "version" in route.model_fields_set:
                 seat.version = route.version
             seat.family = route.family
@@ -510,7 +520,8 @@ def _write_skills(folder: Path, skills: dict[str, dict[str, str]]) -> tuple[Path
 
 
 def workspace_for(
-    seat_id: str, tool: AIToolID, *, root: Path, own_folder: Path | None, inputs: Inputs
+    seat_id: str, tool: AIToolID, *, root: Path, own_folder: Path | None, inputs: Inputs,
+    inspection_root: Path | None = None,
 ) -> Any:
     """The crossby workspace a seat answers from.
 
@@ -529,6 +540,11 @@ def workspace_for(
                 tempfile.TemporaryDirectory(prefix=".skills-", dir=own_folder.parent)
             )
             skills = _write_skills(Path(staging), captured)
+        servers = {
+            name: MCPServerConfig(**entry) for name, entry in inputs.mcp.get(seat_id, {}).items()
+        }
+        if inspection_root is not None:
+            servers = api.inspection_servers(tool, inspection_root, servers)
         return api.provision(
             api.OwnedWorkspaceSpec(
                 path=own_folder,
@@ -536,10 +552,7 @@ def workspace_for(
                 instructions=inputs.instructions.get(seat_id),
                 skills=skills,
                 files=inputs.persona_files.get(seat_id, {}),
-                mcp_servers={
-                    name: MCPServerConfig(**entry)
-                    for name, entry in inputs.mcp.get(seat_id, {}).items()
-                },
+                mcp_servers=servers,
             )
         )
 
@@ -574,8 +587,9 @@ def _seat(
     # the recipe asks for one, the seat may still read the project.
     project = own and not isolated
     # Asked for in the recipe; it takes effect only on a tool that needs it to search.
-    wanted = seat.search_commands
-    seat_required = required - {RestrictionChannel.SHELL_WRITES} if wanted else required
+    wanted = seat.search_commands and seat.tool is not AIToolID.ANTIGRAVITY_CLI
+    inspect = root.resolve() if not isolated and role == "participant" else None
+    inspection = None
     try:
         if seat.tool is AIToolID.GROK and seat.effort is not None and not seat.model:
             raise ValueError("Choose an explicit Grok Build model to set reasoning effort.")
@@ -588,6 +602,7 @@ def _seat(
                 root=root,
                 own_folder=Path(scratch) / "seat" if own else None,
                 inputs=inputs,
+                inspection_root=inspect if RestrictionChannel.MCP_TOOLS not in required else None,
             )
             if own:
                 lifetime.callback(api.cleanup, workspace)
@@ -604,7 +619,8 @@ def _seat(
                 prompt="preflight",
                 workspace=workspace,
                 timeout_seconds=timeout,
-                require_blocked=seat_required,
+                require_blocked=required,
+                inspection_root=inspect,
                 readable_dirs=(root.resolve(),) if project else (),
                 allow_search_commands=wanted,
             )
@@ -612,6 +628,7 @@ def _seat(
             if paths is not None and not report.unmet:
                 paths.append(workspace.path)
         version = report.provenance.installed_version
+        inspection = inspection_methods(report.inspection)
         restrictions = {item.channel.value: item.state.value for item in report.restrictions}
         for item in report.unmet:
             what = (
@@ -658,6 +675,7 @@ def _seat(
         folder="own" if own else "project",
         project=project and not reads_blocked,
         commands=commands,
+        inspection=inspection,
         reads=reads,
         instructions_sha=digest,
         restrictions=dict(sorted(restrictions.items())),
@@ -775,8 +793,10 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
         else:
             lines.append("    sends the material to: unknown")
         lines.append(f"    can read: {seat.reads}")
-        if seat.needs_file_list:
-            lines.append(f"    receives up to {FILE_LIST_LIMIT} project paths for navigation")
+        if access := seat.inspection:
+            lines.append(f"    built-in inspection: Git {access['git']}, search {access['search']}")
+            if seat.needs_file_list:
+                lines.append("    receives a path to the full project inventory")
         for skill in seat.skills:
             lines.append(
                 f"    skill: {skill.name} from {skill.path} "

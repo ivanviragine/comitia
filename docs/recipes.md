@@ -96,6 +96,8 @@ On Windows, copy the entire command printed by `check`, including `--windows-arg
 
 Other restriction names are `shell_commands`, `hooks`, `mcp_tools`, `connectors`, `plugins`, `web` and `reads_outside_workspace`. The last one isolates roles from the project. Comitia requires it for Delphi, including its synthesizer. Other exchanges can request isolation explicitly. Check the actual plan before approving access.
 
+Reviewers with project access can inspect Git and search through Crossby. A plan reports built-in inspection separately from recipe MCP and shell commands. When live search is unavailable, the reviewer gets a path to the project inventory. Missing files or inventory failures are reported without stopping the review. Comitia runs no project tests.
+
 ### Roles
 
 Each participant needs one occupant. Use `human: true` for a person or `tool` for an agent. Optional lists default to empty. Omit unused settings.
