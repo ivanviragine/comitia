@@ -314,7 +314,7 @@ outputs:
     quota.update({"grok": 0, "antigravity-cli": 0})
     dry = service.preview_resume(run, preflight=enforced)
     assert dry["todo"] == ["response-analyst", "synthesis"] and dry["max_sessions"] == 2
-    assert not dry["refusals"]
+    assert not dry["refusals"] and "Quota" in str(dry["changes"])
     quota.update({"grok": 100, "antigravity-cli": 100})
     service.resume(run, lambda _: "terminal", preflight=enforced)
     assert runner.execute(run, ask=Responses("new", '{"summary":"ok"}'))["status"] == "done"
@@ -518,3 +518,60 @@ outputs: {{issues: {{source: participants, type: findings}}}}
     preview = service.preview_resume(run, preflight=enforced)
     assert not preview["refusals"]
     assert ("judge-peer" in preview["todo"]) == (visibility == "shared")
+
+
+def test_sampling_can_split_identical_choices_across_quota_pools(project, quota, monkeypatch):
+    monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 4)
+    quota.update({"grok": 4, "antigravity-cli": 45})
+    role = (
+        "{tool: grok, model: grok-4.7, "
+        "capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}"
+    )
+    text = "participants:\n" + "".join(f"  reader{i}: {role}\n" for i in range(4))
+    text += (
+        "attempts: 1\nexchange: {type: independent}\n"
+        "outputs: {record: {source: participants, type: responses}}\n"
+    )
+    p, _ = check(project, text)
+    assert not p.capacity.exceeded
+    assert [seat.tool for seat in p.participants].count("grok") == 1
+
+
+def test_exceeded_choices_prefer_the_smallest_shortfall(project, quota):
+    quota.update({"grok": 39, "antigravity-cli": 0})
+    p, _ = check(project)
+    assert not p.refusals and p.capacity.exceeded
+    assert p.seat("first").tool == "grok"
+
+
+def test_large_panel_budget_counts_rounds_without_expanding_them(project, quota):
+    from comitia import service
+
+    text = PANEL.replace("max_rounds: 2", "max_rounds: 1000000")
+    p, inputs = check(project, text)
+    assert not p.refusals and p.max_sessions == 6000002
+    assert sum(pool.sessions for pool in p.capacity.pools) == 4000002
+    run = engine.prepare(project.root, p, inputs)
+    ledger = records.Ledger(run)
+    ledger.begin("lead-0", "lead", "dispatch", 2)
+    ledger.finish("lead-0", value={"to": ["first"], "question": "go?"})
+    run.update_state(status="stopped")
+    work = service.preview_resume(run, preflight=enforced)
+    assert work["max_sessions"] == 5999998
+    assert "reply-1-first (999999 rounds)" in work["todo"]
+
+
+def test_sample_includes_known_available_choices_even_when_one_is_listed_last(project, quota):
+    quota["antigravity-cli"] = 0
+    grok, agy = "tool: grok, model: grok-4.7", "tool: antigravity-cli, model: gemini-4-neon"
+    text = "participants:\n"
+    for i in range(13):
+        primary, backup = (agy, grok) if i == 11 else (grok, agy)
+        text += f"  reader{i}: {{{primary}, capacity_candidates: [{{{backup}}}]}}\n"
+    text += (
+        "attempts: 1\nexchange: {type: independent}\n"
+        "outputs: {record: {source: participants, type: responses}}\n"
+    )
+    p, _ = check(project, text)
+    assert p.capacity.searched_allocations == 4096
+    assert all(seat.tool == "grok" for seat in p.participants)

@@ -170,7 +170,8 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             notice if plan.format == "delphi" else f"{call['role']} · {notice}"
             for call in ledger.data["calls"].values()
             for session in call.get("sessions", [])
-            if (notice := session.get("route", {}).get("notice"))
+            for field in ("notice", "quota_notice")
+            if (notice := session.get("route", {}).get(field))
         )
         diagnostics.extend(sorted(notices) if plan.format == "delphi" else notices)
     if not private_turn and plan.format != "delphi":
@@ -179,10 +180,6 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             if not (seat := seats.get(call["role"])):
                 continue
             for session in call.get("sessions", []):
-                if warning := session.get("route", {}).get("quota_notice"):
-                    notice = f"{seat.id} · {warning}"
-                    if notice not in diagnostics:
-                        diagnostics.append(notice)
                 if access := session.get("inspection"):
                     notice = f"{seat.id} · Git {access['git']}, search {access['search']}."
                     if notice not in diagnostics:

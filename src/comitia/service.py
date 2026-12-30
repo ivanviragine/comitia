@@ -134,7 +134,7 @@ class FreshPlanRequiredError(PreflightRefusedError):
         super().__init__("Approved inputs changed. Check a new plan.")
 
 
-def _checked_versions(
+def _checked_plan(
     p: plan.Plan,
     inputs: plan.Inputs,
     preflight: plan.Preflight,
@@ -143,7 +143,7 @@ def _checked_versions(
     resuming: bool,
     calls: dict[str, Any] | None,
     private: bool,
-) -> dict[str, str | None]:
+) -> plan.Recheck:
     """Apply the same disclosure policy before approval and at worker startup."""
     try:
         checked = plan.recheck(
@@ -163,7 +163,7 @@ def _checked_versions(
                 raise FreshPlanRequiredError()
             raise PreflightRefusedError(_PRIVATE_REFUSAL)
         raise PreflightRefusedError(" ".join(checked.refusals))
-    return checked.versions
+    return checked
 
 
 def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) -> plan.Plan:
@@ -174,7 +174,7 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != effective_approval(state.get("approval", p.approval), None):
         raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     ledger = records.Ledger(run, require_existing=True)
-    _checked_versions(
+    _checked_plan(
         p,
         inputs,
         preflight,
@@ -248,7 +248,7 @@ def resume_versions(
     required = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
     ledger = records.Ledger(run, require_existing=True)
     private = hide_roles or p.format == "delphi" or ledger.data["pending"] is not None
-    versions = _checked_versions(
+    checked = _checked_plan(
         p,
         inputs,
         preflight,
@@ -257,9 +257,12 @@ def resume_versions(
         calls=_project_calls(p, ledger, uncertain),
         private=private,
     )
-    if versions and p.format == "delphi":
-        return versions, ["The installed tool version changed. The run can continue."]
+    versions = checked.versions
     changes = []
+    if checked.quota_warning:
+        changes.append(checked.quota_warning)
+    if versions and p.format == "delphi":
+        return versions, [*changes, "The installed tool version changed. The run can continue."]
     for who, version in versions.items():
         seat = p.seat(who)
         label = seat.tool if private else f"{who} ({seat.tool})"
@@ -286,8 +289,9 @@ def _resume_work(
     if p.source is not None:
         parent = records.Ledger(store.find_run(run.root, p.source))
         source_rows = parent.snapshot(p.source_digest)["records"]
+    repeats: dict[str, int] = {}
     for key, who in plan.schedule(
-        p.spec, p.seats, source_rows, p.prior, calls, prior_evidence
+        p.spec, p.seats, source_rows, p.prior, calls, prior_evidence, repeats=repeats
     ).items():
         call = calls.get(key, {})
         name = "private turn" if hidden else key
@@ -298,9 +302,10 @@ def _resume_work(
         elif call.get("skip") or (left <= 0 and not (human and call.get("state") == "started")):
             missing.append(name)
         else:
-            todo.append(name)
+            count = repeats.get(key, 1)
+            todo.append(name if count == 1 or hidden else f"{name} ({count} rounds)")
             if not human:
-                budget += left
+                budget += left * count
     choices = []
     if lost:
         if any(plan.attempts_left(calls[k], p.spec.attempts) > 0 for k in lost):

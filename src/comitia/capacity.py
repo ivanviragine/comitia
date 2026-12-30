@@ -8,6 +8,7 @@ from datetime import datetime
 from itertools import product
 from math import prod
 from pathlib import Path
+from random import Random
 from typing import TYPE_CHECKING, Literal
 
 from crossby import api
@@ -345,15 +346,24 @@ def allocate(
     def evidence(options: tuple[Option, ...]) -> PanelCapacity:
         return assess([load for choice in options for load in choice.loads], readings)
 
-    def priority(options: tuple[Option, ...]) -> tuple[bool, int, int, int, float]:
+    def priority(options: tuple[Option, ...]) -> tuple[bool, float, int, int, float]:
         panel = evidence(options)
         exceeded, unknown, pressure = rank(panel)
         unavailable = sum(
             not has_headroom(readings[load.target])
             for option in options for load in option.loads if load.target
         )
-        over = sum(pool.sessions for pool in panel.exceeded)
-        return exceeded, over, unavailable, unknown, pressure
+        # Compare the estimated uncovered sessions, not the size of the pool.
+        shortfalls: dict[tuple[str, ...], float] = {}
+        for pool in panel.exceeded:
+            # The same sessions may draw on both weekly and hourly windows.
+            seats = tuple(pool.seats)
+            missing = (
+                pool.sessions * (pool.demand - (pool.remaining or 0)) / pool.demand
+                if pool.demand else pool.sessions
+            )
+            shortfalls[seats] = max(shortfalls.get(seats, 0), missing)
+        return exceeded, sum(shortfalls.values()), unavailable, unknown, pressure
 
     total = prod(len(group) for group in viable_groups)
     searched = min(total, MAX_CAPACITY_ALLOCATIONS)
@@ -369,8 +379,23 @@ def allocate(
     if searched == total:
         chosen = min(product(*viable_groups), key=priority)
     else:
-        sample = (assignment(i * (total - 1) // max(1, searched - 1)) for i in range(searched))
-        chosen = min(sample, key=priority)
+        # Seed the sample with locally available choices. Preserve the
+        # configured order when availability is tied or unknown.
+        for group in viable_groups:
+            group.sort(key=lambda option: any(
+                load.target is None or not has_headroom(readings[load.target])
+                for load in option.loads
+            ))
+        rng = Random(0)
+
+        def sampled(i: int) -> int:
+            if i == 0:
+                return 0
+            if i == searched - 1:
+                return total - 1
+            return rng.randrange(i * total // searched, (i + 1) * total // searched)
+
+        chosen = min((assignment(sampled(i)) for i in range(searched)), key=priority)
     preview = evidence(chosen)
     preview.total_allocations = total
     preview.searched_allocations = searched

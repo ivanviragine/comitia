@@ -460,12 +460,18 @@ def test_inventory_failure_keeps_the_review_running(project, monkeypatch):
     run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
     replies = Responses("ok")
 
-    def blocked(*args):
+    def blocked(*args, **kwargs):
         raise PermissionError("PRIVATE path")
 
     monkeypatch.setattr(reads, "write_project_inventory", blocked)
+
+    def prepared(request):
+        return fake_preflight(request).model_copy(update={"inspection": request.inspection})
+
+    monkeypatch.setattr(api, "preflight", prepared)
     assert runner.execute(run, ask=replies)["status"] == "done"
     assert "Inventory unavailable" in replies.prompts[0]
+    assert "search unavailable" in str(runner.report(run))
     assert "PRIVATE" not in str(runner.report(run))
 
 

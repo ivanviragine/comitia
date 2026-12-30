@@ -845,6 +845,7 @@ def terminal_lines(lines: Iterable[str]) -> str:
 
 class Recheck(BaseModel):
     refusals: list[str]
+    quota_warning: str | None = None
     requires_new_plan: bool = False
     versions: dict[str, str | None] = Field(default_factory=dict)
 
@@ -898,7 +899,16 @@ def recheck(
     requires_new_plan = changed and not errors
     if changed:
         errors.append("Approved inputs changed")
-    return Recheck(refusals=errors, versions=versions, requires_new_plan=requires_new_plan)
+    warning = None
+    if fresh.capacity and plan.format != "delphi":
+        if fresh.capacity.exceeded:
+            warning = "Quota may be too low for the estimated usage. Trying the selected tools."
+        elif fresh.capacity.unknown:
+            warning = "Quota or expected usage is unknown. Trying the selected tools."
+    return Recheck(
+        refusals=errors, versions=versions,
+        requires_new_plan=requires_new_plan, quota_warning=warning,
+    )
 
 
 def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
@@ -921,8 +931,10 @@ def schedule(
     prior: int | None,
     calls: dict[str, Any] | None = None,
     prior_evidence: dict[str, Any] | None = None,
+    *,
+    repeats: dict[str, int] | None = None,
 ) -> dict[str, str]:
-    """Possible call IDs and their occupants. Committed choices narrow the upper bound."""
+    """Possible call IDs and occupants. Count unstarted rounds once when budgeting."""
     seen = calls or {}
 
     def exhausted(key: str, who: str) -> bool:
@@ -951,18 +963,22 @@ def schedule(
                     or n == rounds or exhausted(key, lead)
                 ):
                     break
-                for who in dispatch.get("to", members):
-                    slots[f"reply-{n}-{who}"] = who
+                current = {f"reply-{n}-{who}": who for who in dispatch.get("to", members)}
+                slots.update(current)
+                if repeats is not None and key not in seen:
+                    repeats.update(dict.fromkeys(current, rounds - n))
+                    repeats[key] = rounds - n
+                    slots[f"lead-{rounds}"] = lead
+                    break
         else:
             for n in range(rounds):
                 if spec.exchange.type == "critique":
                     reviser = spec.exchange.reviser
                     assert reviser
-                    for who in members:
-                        if who != reviser:
-                            slots[f"critique-{n}-{who}"] = who
+                    current = {f"critique-{n}-{who}": who for who in members if who != reviser}
                     key = f"v{n + 1}"
-                    slots[key] = reviser
+                    current[key] = reviser
+                    slots.update(current)
                     if exhausted(key, reviser):
                         # A failed revision returns before the closing verdict.
                         lead = None
@@ -979,6 +995,9 @@ def schedule(
                         < spec.exchange.minimum
                     ):
                         break
+                if repeats is not None and current.keys().isdisjoint(seen):
+                    repeats.update(dict.fromkeys(current, rounds - n))
+                    break
             if lead:
                 slots["closing-lead"] = lead
     contributors = {who for k, who in slots.items() if not exhausted(k, who)}
@@ -1037,7 +1056,9 @@ def unfinished(plan: Plan, inputs: Inputs, calls: dict[str, Any]) -> set[str]:
     if plan.source is not None:
         parent = Ledger(store.find_run(Path(plan.root), plan.source))
         rows = parent.snapshot(plan.source_digest)["records"]
-    slots = schedule(plan.spec, plan.seats, rows, plan.prior, calls, inputs.prior_evidence)
+    slots = schedule(
+        plan.spec, plan.seats, rows, plan.prior, calls, inputs.prior_evidence, repeats={}
+    )
     return {
         who
         for key, who in slots.items()
@@ -1363,6 +1384,7 @@ def bind(
             isolated = (
                 RestrictionChannel.READS_OUTSIDE_WORKSPACE in required
                 or spec.exchange.type == "delphi"
+                or (parent is not None and parent.format == "delphi")
                 # Keep previously isolated writers inside their approved folder on resume.
                 or (saved is not None and saved.folder == "own" and not saved.project)
             )
@@ -1430,6 +1452,7 @@ def bind(
         chosen = tuple(group[0] for group in groups)
         if flexible:
             calls_so_far = previous_calls or {}
+            repeats: dict[str, int] = {}
             slots = schedule(
                 spec,
                 [item.seat for item in chosen],
@@ -1437,6 +1460,7 @@ def bind(
                 prior,
                 calls_so_far,
                 inputs.prior_evidence,
+                repeats=repeats,
             )
             # Keep the approved upper bound stable, but do not reserve quota
             # for calls the captured inputs already rule out.
@@ -1451,7 +1475,7 @@ def bind(
             demand: dict[str, dict[str, int]] = {}
             for key, who in slots.items():
                 call = calls_so_far.get(key, {})
-                left = attempts_left(call, spec.attempts)
+                left = attempts_left(call, spec.attempts) * repeats.get(key, 1)
                 if (
                     speakers[who].human
                     or call.get("state") == "committed"
@@ -1471,7 +1495,10 @@ def bind(
     exchange_type = spec.exchange.type
     rounds = 1 if exchange_type == "independent" else spec.exchange.max_rounds
 
-    by_role = Counter(schedule(spec, seats, source_rows, prior).values())
+    by_role: Counter[str] = Counter()
+    repeats = {}
+    for key, who in schedule(spec, seats, source_rows, prior, repeats=repeats).items():
+        by_role[who] += repeats.get(key, 1)
 
     def sessions(seat: PlanSeat) -> int:
         return 0 if seat.tool == "human" else by_role[seat.id]

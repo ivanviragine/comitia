@@ -221,3 +221,17 @@ def test_reuse_worker_rechecks_sealed_source_at_dispatch(project):
     source.save()
     assert runner.execute(second, ask=Responses())["status"] == "failed"
     assert "PRIVATE" not in second.report_md.read_text()
+
+
+def test_aggregate_reuse_keeps_delphi_isolation(project):
+    from test_delphi import DELPHI, build, enforced
+
+    parent = build(project, DELPHI)
+    ask = Responses("1", "2", "3", "4", "5", "6")
+    assert runner.execute(parent, ask=ask)["status"] == "done"
+    writer = MINUTES.replace("human: true", "tool: claude").replace("responses", "aggregate")
+    p, _ = service.check(
+        project.root, "child", contract.parse(writer), [], source=parent.id, preflight=enforced
+    )
+    seat = p.seat("synthesizer")
+    assert not p.refusals and seat.folder == "own" and not seat.project
