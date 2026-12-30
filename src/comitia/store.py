@@ -84,8 +84,7 @@ def write_text(path: Path, text: str, *, mode: int | None = None) -> None:
     fd, filename = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(filename)
     try:
-        newline = "" if mode is not None else None
-        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
         if mode is not None:
             temporary.chmod(mode)

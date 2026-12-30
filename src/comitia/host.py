@@ -173,8 +173,13 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
         for path, text in updates.items():
             if not text and not path.is_symlink():
                 path.unlink()
+            elif path == rules_file:
+                # Removing lines only shortens a rule file. Keep its owner, ACLs and links.
+                with path.open("r+b") as handle:
+                    handle.write(text.encode("utf-8"))
+                    handle.truncate()
             else:
-                # Replace the target atomically, preserving links and existing permissions.
+                # Replace JSON atomically, preserving symlinks and permission bits.
                 destination = path.resolve()
                 store.write_text(destination, text, mode=destination.stat().st_mode & 0o777)
     return [f"Remove Comitia rules from {path}" for path in updates]

@@ -33,6 +33,8 @@ def test_remove_only_managed_rules(project, monkeypatch):
         'prefix_rule(pattern=["comitia", "run"], decision="prompt", '
         'justification="only the user may approve comitia run")\n# my rules\n',
     )
+    rules.write_bytes(rules.read_text().replace("\n", "\r\n").encode("utf-8"))
+    rule_file_id = rules.stat().st_ino
     agy = project.home / ".gemini/config/hooks.json"
     store.write_json(
         agy,
@@ -75,7 +77,8 @@ def test_remove_only_managed_rules(project, monkeypatch):
     assert (
         data["hooks"] == store.read_json(codex / "hooks.json")["hooks"] == {"PreToolUse": [custom]}
     )
-    assert rules.read_text() == "# my rules\n"
+    assert rules.read_bytes() == b"# my rules\r\n"
+    assert rules.stat().st_ino == rule_file_id
     assert store.read_json(agy) == {"other": {}}
     assert store.read_json(cursor)["hooks"]["beforeShellExecution"] == [manual]
 
