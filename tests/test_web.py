@@ -196,7 +196,9 @@ def test_setup_from_the_page(project: Project) -> None:
 @pytest.fixture
 def server(project: Project) -> Iterator[web.UIServer]:
     made = web.serve(make(project), token="secret-token")
-    thread = threading.Thread(target=made.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=made.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     yield made
     made.shutdown()

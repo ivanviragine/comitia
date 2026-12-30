@@ -7,6 +7,9 @@ uv sync --locked --extra dev
 ./scripts/check-all.sh
 ```
 
+The default `./scripts/test.sh` uses up to four pytest workers. Pass a file
+for a focused run or `tests/` to run the entire suite serially.
+
 The tests use a stand-in for Crossby’s agent runtime. Use synthetic material
 when reproducing a provider or host issue.
 
