@@ -616,6 +616,9 @@ class Service:
             raise ApiError(409, "No verified request. Refresh the run.")
         private = before[0] != "owner" or data["format"] == "delphi"
         try:
+            data["confirm_resume"] = effective_approval(
+                self._project_approval(), records.saved_approval(folder)
+            ) == "strict"
             _, data["version_changes"] = service.resume_versions(
                 folder, self._preflight, hide_roles=private, uncertain=uncertain
             )

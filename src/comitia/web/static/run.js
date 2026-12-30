@@ -162,7 +162,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
               if (payload.uncertain === "skip") summary.push("Skipped calls will stay missing.");
               payload.resume_work = work;
             }
-            if (summary.length && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
+            if (preview.confirm_resume && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
             payload.version_changes = changes;
           }
           if (current()) await mutate(path, payload, draft.accepted);
@@ -198,7 +198,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
         : chair ? composer(data,pending,chair,draft,action)
         : responseForm(data,pending,action))
     : resumable && data.turn_state !== "actionable"
-      ? action("Approve and resume", "/resume", () => ({}), data.can_approve)
+      ? action("Resume", "/resume", () => ({}), data.can_approve)
       : data.actions.includes("stop") ? action("Stop", "/stop", () => ({})) : null;
   function inspect(label, url, render) {
     const body = h("div", {class:"stack"});

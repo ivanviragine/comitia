@@ -123,7 +123,7 @@ def _managed_hook(entry: Any, target: str) -> bool:
 def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str]:
     """Only remove exact entries previously written by setup. Leave customizations alone."""
     home = Path.home()
-    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
     paths = {
         "claude": root / ".claude/settings.json",
         "codex": codex / "hooks.json",

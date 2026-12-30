@@ -54,6 +54,23 @@ def start_chair(page, service):
     return str(service.runs()["runs"][0]["run"])
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_direct_start_once(browser_page, project, strict):
+    page, service, _ask = browser_page
+    if strict:
+        project.write(".comitia.yml", "approval: strict")
+    page.get_by_text("I’ll lead").click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
+    page.get_by_text("Run now", exact=True).evaluate("button => {button.click(); button.click()}")
+    if strict:
+        approve = page.get_by_text("Approve and run", exact=True)
+        expect(approve).to_be_visible()
+        assert not service.runs()["runs"]
+        approve.click()
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    assert len(service.runs()["runs"]) == 1
+
+
 @pytest.mark.parametrize("immediate", [False, True])
 def test_chair(browser_page, immediate):
     page, service, ask = browser_page
@@ -936,7 +953,8 @@ def test_build_and_check_panel(browser_page, project):
     expect(page.locator(".exchange")).to_contain_text("Separate summary")
 
 
-def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
+@pytest.mark.parametrize("strict", [True, False])
+def test_browser_confirms_remaining_work_before_resuming(browser_page, project, strict):
     from test_runner import prepare
 
     page, _service, ask = browser_page
@@ -950,13 +968,15 @@ def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
         seen.append(dialog.message)
         dialog.dismiss()
 
-    page.once("dialog", decline)
-    resume = page.get_by_text("Approve and resume", exact=True)
-    resume.click()
-    expect(resume).to_be_enabled()
-    assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
-    assert run.read_state()["status"] == "stopped"
-    page.once("dialog", lambda dialog: dialog.accept())
+    resume = page.get_by_text("Resume", exact=True)
+    if strict:
+        project.write(".comitia.yml", "approval: strict")
+        page.once("dialog", decline)
+        resume.click()
+        expect(resume).to_be_enabled()
+        assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
+        assert run.read_state()["status"] == "stopped"
+        page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response(
         lambda r: r.url.endswith("/resume") and r.request.method == "POST"
     ) as saved:
