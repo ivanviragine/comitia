@@ -77,10 +77,16 @@ def observations(
             api.CapacityPreview(target=target, status="unknown", reason="Quota probe failed.")
             for target in targets
         ]
-    return dict(zip(targets, readings, strict=True))
+    known = {reading.target: reading for reading in readings}
+    for target in targets:
+        if target not in known:
+            known[target] = api.CapacityPreview(
+                target=target, status="unknown", reason="Quota reading unavailable."
+            )
+    return known
 
 
-def eligible(reading: api.CapacityPreview | None) -> bool:
+def has_headroom(reading: api.CapacityPreview | None) -> bool:
     return (
         reading is not None
         and reading.status == "available"
@@ -199,6 +205,8 @@ def rank(panel: PanelCapacity) -> tuple[bool, int, float]:
 
 def describe(panel: PanelCapacity) -> list[str]:
     lines: list[str] = []
+    if panel.exceeded:
+        lines.append("Estimated demand exceeds current quota. The selected tools will still run.")
     if (
         panel.searched_allocations is not None
         and panel.total_allocations is not None
@@ -281,8 +289,6 @@ def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
     current = target(seat, path, kind)
     probe = Load(seat=seat.id, target=current, sessions=1)
     reading = observations([probe], estimate_runs=False)[current]
-    if not eligible(reading):
-        raise LaunchRefusedError("Quota unavailable for the approved binding. Check again.")
     return reading
 
 
@@ -315,70 +321,34 @@ class Option:
 
 def allocate(
     groups: list[list[Option]],
-    required: set[str],
     demand: dict[str, dict[str, int]],
     refusals: list[str],
-    *,
-    pinned: bool,
 ) -> tuple[tuple[Option, ...], PanelCapacity]:
     """Compare complete assignments so seats on the same account compete for headroom."""
     for group in groups:
         for option in group:
             option.prepare(demand.get(option.seat.id, {}))
     readings = observations([load for group in groups for option in group for load in option.loads])
-    unavailable: list[str] = []
     viable_groups = []
     for group in groups:
-        who = group[0].seat.id
-        viable = [
-            option
-            for option in group
-            if not option.refusals
-            and (
-                who not in required
-                or all(load.target and eligible(readings[load.target]) for load in option.loads)
-            )
-        ]
+        viable = [option for option in group if not option.refusals]
         if not viable:
             refusals.extend(dict.fromkeys(reason for o in group for reason in o.refusals))
-            if who in required:
-                for option in group:
-                    for load in option.loads:
-                        if load.target is None or eligible(readings[load.target]):
-                            continue
-                        reading = readings[load.target]
-                        detail = reading.reason or "No verified remaining quota."
-                        unavailable.append(
-                            f"{who} · {option.seat.tool} · {option.seat.model} · {detail}"
-                        )
-                if (
-                    demand.get(who)
-                    and all(o.seat.folder == "own" and not o.seat.project for o in group)
-                    and not any(
-                        load.target and readings[load.target].windows
-                        for o in group
-                        for load in o.loads
-                    )
-                ):
-                    refusals.append(
-                        f"{who}: no candidate combines workspace isolation with verified quota. "
-                        "For Claude Code, check the Claude.ai login and use explicit "
-                        "Sonnet or Opus model IDs. "
-                        "Remove capacity_candidates to use a fixed tool that enforces "
-                        "isolation. Check the new plan."
-                    )
-                    viable_groups.append(group[:1])
-                    continue
-                refusals.append(
-                    f"{who}: approved binding lacks verified headroom. Check again."
-                    if pinned
-                    else f"{who}: no candidate passed preflight with verified headroom."
-                )
             viable = group[:1]
         viable_groups.append(viable)
 
     def evidence(options: tuple[Option, ...]) -> PanelCapacity:
         return assess([load for choice in options for load in choice.loads], readings)
+
+    def priority(options: tuple[Option, ...]) -> tuple[bool, int, int, int, float]:
+        panel = evidence(options)
+        exceeded, unknown, pressure = rank(panel)
+        unavailable = sum(
+            not has_headroom(readings[load.target])
+            for option in options for load in option.loads if load.target
+        )
+        over = sum(pool.sessions for pool in panel.exceeded)
+        return exceeded, over, unavailable, unknown, pressure
 
     total = prod(len(group) for group in viable_groups)
     if total > MAX_CAPACITY_ALLOCATIONS:
@@ -389,16 +359,9 @@ def allocate(
         chosen = tuple(group[0] for group in viable_groups)
         searched = 0
     else:
-        chosen = min(product(*viable_groups), key=lambda options: rank(evidence(options)))
+        chosen = min(product(*viable_groups), key=priority)
         searched = total
     preview = evidence(chosen)
-    preview.unknown.extend(dict.fromkeys(unavailable))
     preview.total_allocations = total
     preview.searched_allocations = searched
-    if preview.exceeded:
-        refusals.append(
-            "The approved plan exceeds current quota. Check again."
-            if pinned
-            else "No allocation within the estimated headroom was found."
-        )
     return chosen, preview

@@ -86,7 +86,7 @@ Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs
 
 Use `comitia setup` to install skills and `--host grok` or another host to target one tool. Use `comitia setup --remove-rules --preview` to inspect legacy rules before removing them. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
-When the user allows alternatives, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes and Crossby verifies the native Claude.ai subscription. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. If verification fails, offer a fixed isolated tool and check the revised plan.
+When the user allows alternatives, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. Unknown or low quota produces a warning. Keep the selected assignment and proceed.
 
 Review the selected assignment, shared quota, unknown estimates, provider routes and session bounds. If the assignment changes, present a new plan. Resume keeps approved assignments. Do not substitute a provider to evade a limit.
 

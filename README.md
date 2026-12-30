@@ -202,11 +202,11 @@ capacity_candidates:
 
 `comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
 
-Automatic selection requires a verified model-to-pool mapping. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
+Automatic selection prefers runnable candidates with known available quota. A missing or low reading gives a warning and still allows a configured model to run. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
-**Isolated roles.** Explicitly isolated synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes and Crossby can verify the signed-in Claude.ai subscription. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
+**Isolated roles.** Explicitly isolated synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
 
-If quota verification fails, check your login and the model IDs. You can omit `capacity_candidates` to propose a fixed tool that passes isolation checks. Review the new plan before running it.
+If the provider rejects a real call, resume the same panel when quota returns.
 
 A private recheck budgets judgments only for eligible authors. In a shared review, all reviewers may be asked about open findings. The session limit remains a conservative ceiling.
 

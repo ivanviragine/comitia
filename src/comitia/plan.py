@@ -1462,9 +1462,7 @@ def bind(
                 kind = capacity.workflow(spec.exchange.type, key)
                 counts = demand.setdefault(who, {})
                 counts[kind] = counts.get(kind, 0) + left
-            chosen, preview = capacity.allocate(
-                groups, flexible, demand, refusals, pinned=approved_plan is not None
-            )
+            chosen, preview = capacity.allocate(groups, demand, refusals)
         for selected in chosen:
             seats.append(selected.seat)
             if not flexible:

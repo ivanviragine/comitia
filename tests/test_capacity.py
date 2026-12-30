@@ -119,7 +119,7 @@ def test_recheck_wont_reseat_after_approval(project, quota):
     assert proposed.plan_id != approved.plan_id
     for resuming in (False, True):
         checked = plan.recheck(approved, inputs, preflight=enforced, resuming=resuming)
-        assert any("exceeds current quota" in error for error in checked.refusals)
+        assert not checked.refusals
     assert records.verify_plan(run).seat("first").tool == "grok"
 
 
@@ -153,13 +153,14 @@ def test_allocation_limit_refuses_instead_of_sampling(project, quota, monkeypatc
     assert any("exceed the exact preview limit" in reason for reason in p.refusals)
 
 
-def test_candidate_requires_verified_pool_but_fixed_recipes_skip_probes(project, quota):
+def test_low_quota_is_advisory_and_fixed_recipes_skip_probes(project, quota):
     p, _ = project.plan()
     assert p.capacity is None
     api.preview_capacity.assert_not_called()
     quota.update({"grok": 0, "antigravity-cli": 0})
-    refused, _ = check(project)
-    assert any("verified headroom" in reason for reason in refused.refusals)
+    low, _ = check(project)
+    assert not low.refusals and low.capacity.exceeded
+    assert "exceeds current quota" in plan.render(low)
 
 
 def test_approved_assignment_is_probed_before_each_dispatch(project, quota, monkeypatch):
@@ -180,10 +181,19 @@ outputs: {views: {type: responses, source: participants}}
     measure.assert_called_once()
     other = engine.prepare(project.root, p, inputs)
     quota["grok"] = 0
-    assert runner.execute(other, ask=script)["status"] == "failed"
-    assert records.Ledger(other).data["calls"] == {}
-    assert runner.report(other)["actions"] == ["report", "resume"]
-    assert len(script.prompts) == 1
+    script.answers.append("still works")
+    assert runner.execute(other, ask=script)["status"] == "done"
+    assert "Quota is low" in str(runner.report(other)["diagnostics"])
+    assert len(script.prompts) == 2
+
+
+def test_unavailable_readings_use_the_configured_binding(project, quota):
+    api.preview_capacity.side_effect = OSError("quota disconnected")
+    proposed, _ = check(project)
+    assert not proposed.refusals and proposed.seat("first").tool == "grok"
+    assert "Quota probe failed" in plan.render(proposed)
+    before = capacity.before_launch(proposed.seat("first"), project.root, "review")
+    assert before.status == "unknown"
 
 
 def test_human_candidate_and_empty_model_are_invalid():
@@ -202,8 +212,8 @@ def test_missing_alternative_quota_is_explained(project, quota):
     p, _ = check(
         project, PANEL.replace("antigravity-cli, model: gemini-4-neon", "codex, model: gpt-6")
     )
-    assert p.refusals
-    assert "first · codex · gpt-6 · No verified model mapping" in plan.render(p)
+    assert not p.refusals and p.seat("first").tool == "codex"
+    assert "No verified model mapping" in plan.render(p)
 
 
 def test_skip_releases_quota_before_browser_approval(project, quota):
@@ -221,8 +231,7 @@ outputs: {views: {type: responses, source: participants}}
     quota["grok"] = 0
     page = web.Service(project.root, can_approve=True, preflight=enforced, spawn=lambda _: None)
     ref = str(run.id)
-    with pytest.raises(web.ApiError, match="quota"):
-        page.resumption(ref, "retry")
+    assert page.resumption(ref, "retry")["resume_work"]["max_sessions"] == 1
     from comitia import service
 
     preview = page.resumption(ref, "skip")
@@ -283,7 +292,7 @@ outputs:
     quota.update({"grok": 0, "antigravity-cli": 0})
     dry = service.preview_resume(run, preflight=enforced)
     assert dry["todo"] == ["response-analyst", "synthesis"] and dry["max_sessions"] == 2
-    assert dry["refusals"]
+    assert not dry["refusals"]
     quota.update({"grok": 100, "antigravity-cli": 100})
     service.resume(run, lambda _: "terminal", preflight=enforced)
     assert runner.execute(run, ask=Responses("new", '{"summary":"ok"}'))["status"] == "done"
@@ -313,7 +322,7 @@ outputs:
         goal="go?",
         preflight=enforced,
     )
-    assert supplied.refusals
+    assert not supplied.refusals and supplied.capacity.exceeded
 
 
 def test_capacity_excludes_judging_a_review_with_no_claims(project, quota):
@@ -349,7 +358,7 @@ outputs:
 
 
 @pytest.mark.parametrize("role", ["synthesizer", "delphi"])
-def test_quota_requires_both_isolation_and_a_verified_pool(project, quota, role):
+def test_quota_cannot_override_missing_isolation(project, quota, role):
     from conftest import fake_preflight
 
     chosen = (
@@ -371,7 +380,7 @@ outputs: {{result: {{type: aggregate, source: exchange}}}}
     blocked, _ = plan.bind(
         project.root, "quota", contract.parse(text), [], goal="go?", preflight=fake_preflight
     )
-    assert any("isolation" in r and "Remove capacity_candidates" in r for r in blocked.refusals)
+    assert any("cannot keep its reads" in r for r in blocked.refusals)
     api.preview_capacity.assert_not_called()
     # A tool that can enforce both constraints remains eligible.
     possible, _ = check(project, text)
@@ -446,10 +455,9 @@ outputs: {{result: {{type: aggregate, source: exchange}}}}
     seat = approved.seat(seats[0])
     assert capacity.before_launch(seat, workspace, "review").status == "available"
     usage["seven_day"] = 100
-    with pytest.raises(capacity.LaunchRefusedError, match="Quota unavailable"):
-        capacity.before_launch(seat, workspace, "review")
-    assert plan.recheck(approved, inputs, preflight=enforced).refusals
-    assert check(project, recipe)[0].refusals
+    assert not capacity.has_headroom(capacity.before_launch(seat, workspace, "review"))
+    assert not plan.recheck(approved, inputs, preflight=enforced).refusals
+    assert not check(project, recipe)[0].refusals
 
 
 @pytest.mark.parametrize("visibility", ["shared", "private"])
@@ -486,5 +494,5 @@ outputs: {{issues: {{source: participants, type: findings}}}}
     run.update_state(status="stopped")
     quota.update({"grok": 0, "antigravity-cli": 0})
     preview = service.preview_resume(run, preflight=enforced)
-    assert bool(preview["refusals"]) == (visibility == "shared")
+    assert not preview["refusals"]
     assert ("judge-peer" in preview["todo"]) == (visibility == "shared")

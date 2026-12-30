@@ -107,7 +107,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
 | `tool` | Crossby tool ID. The catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
 | `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
-| `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet all access requirements and have a verified quota pool. See [shared quota](../README.md#shared-quota-and-usage). |
+| `capacity_candidates` | Up to six alternatives. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet the requested access requirements. Low or unknown quota is advisory. See [shared quota](../README.md#shared-quota-and-usage). |
 | `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
 | `persona` | Agent folder containing `instructions.md` and optional text references. Choose either this or `instructions`. |
 | `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
@@ -129,7 +129,7 @@ synthesizer:
   inputs: [shared_turns]
 ```
 
-For Delphi, use the same `tool`, `model` and `capacity_candidates` fields on each AI respondent. Crossby must verify the native Claude.ai login, the five-hour and weekly limits, and any applicable model cap. API keys, custom routes, spend-only readings and text-only usage cannot establish this quota. For a fixed isolated tool, omit `capacity_candidates`. A human synthesizer needs no tool or quota settings.
+For Delphi, use the same `tool`, `model` and `capacity_candidates` fields on each AI respondent. Crossby can check the native Claude.ai login, the five-hour and weekly limits, and any applicable model cap. API keys, custom routes, spend-only readings and text-only usage cannot establish this quota. For a fixed isolated tool, omit `capacity_candidates`. A human synthesizer needs no tool or quota settings.
 
 ### Turn rules
 

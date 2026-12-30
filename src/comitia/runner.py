@@ -179,6 +179,10 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             if not (seat := seats.get(call["role"])):
                 continue
             for session in call.get("sessions", []):
+                if warning := session.get("route", {}).get("quota_notice"):
+                    notice = f"{seat.id} · {warning}"
+                    if notice not in diagnostics:
+                        diagnostics.append(notice)
                 if access := session.get("inspection"):
                     notice = f"{seat.id} · Git {access['git']}, search {access['search']}."
                     if notice not in diagnostics:
@@ -494,6 +498,8 @@ class Runner:
             raise capacity.LaunchRefusedError("Stopped")
         # Quota lookups can take time. Check the actual route after them.
         route = capacity.check_route(seat, workspace.path)
+        if before is not None and not capacity.has_headroom(before):
+            route["quota_notice"] = "Quota is low or unavailable. Using the selected model."
         if self.cancel.is_set():
             raise capacity.LaunchRefusedError("Stopped")
         if "usage_details" in AskRequest.model_fields:
