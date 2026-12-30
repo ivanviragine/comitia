@@ -254,7 +254,7 @@ def test_inventory_includes_file_301_without_shell_access(project, monkeypatch):
 
     from crossby.services import reads
 
-    monkeypatch.setattr(reads, "_supported", lambda _: False)
+    monkeypatch.setattr(reads, "_supported", lambda *_: False)
     for index in range(1, 302):
         project.write(f"src/{index:03}.txt", str(index))
     run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
@@ -263,7 +263,8 @@ def test_inventory_includes_file_301_without_shell_access(project, monkeypatch):
         assert request.inspection_root == project.root
         assert not request.allow_search_commands
         assert request.require_blocked >= plan.READ_ONLY
-        path = request.prompt.split("complete inventory at ")[1].split(", then")[0]
+        assert request.inspection.search == "inventory"
+        path = request.prompt.partition("inventory")[2].partition(" at ")[2].split(", then")[0]
         assert "src/301.txt" in Path(path).read_text()
         return Responses("ok")(request, cancel)
 
@@ -455,7 +456,7 @@ def test_resume_after_partial_workspace_setup(project, monkeypatch, error):
 def test_inventory_failure_keeps_the_review_running(project, monkeypatch):
     from crossby.services import reads
 
-    monkeypatch.setattr(reads, "_supported", lambda _: False)
+    monkeypatch.setattr(reads, "_supported", lambda *_: False)
     run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
     replies = Responses("ok")
 
