@@ -240,6 +240,7 @@ class Ledger:
             "phase": phase,
             "attempts": attempts + 1,
             "retry_from": call.get("retry_from", 0),
+            **{k: call[k] for k in ("provisional", "gaps", "fragment_sha") if k in call},
             "sessions": call.get("sessions", []),
             "attempt_ids": list(call.get("attempt_ids", [])) + ([attempt_id] if attempt_id else []),
             "refused_ids": list(call.get("refused_ids", [])),
@@ -278,6 +279,10 @@ class Ledger:
         call = self.data["calls"][key]
         if call["state"] != "started":
             raise store.StoreError("No pending attempt")
+        if not error:
+            call.pop("provisional", None)
+            call.pop("gaps", None)
+            call.pop("fragment_sha", None)
         call.update(
             state="failed" if error else "committed",
             value=copy.deepcopy(value),

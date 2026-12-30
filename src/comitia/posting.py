@@ -161,7 +161,8 @@ def _credit(finding: fd.Finding) -> str:
 
 
 def _block(finding: fd.Finding) -> str:
-    head = f"**{finding.id} · {finding.severity} · {finding.title}**"
+    label = " · Provisional" if finding.provisional else ""
+    head = f"**{finding.id}{label} · {finding.severity} · {finding.title}**"
     detail = finding.detail.strip()
     return f"{head}\n\n{detail}\n\n_Raised by {_credit(finding)}._" if detail else head
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -23,6 +24,15 @@ class Claim(BaseModel):
     quote: str = ""
     turns: list[str] = Field(default_factory=list)
     same_as: str | None = None
+
+
+class IncompleteError(ValueError):
+    """Only validated fragments and fixed diagnostics can enter the report."""
+
+    def __init__(self, valid: Any, errors: dict[str, str]):
+        super().__init__("Incomplete answer")
+        self.valid = valid
+        self.errors = errors
 
 
 def collect(work: Runner) -> None:
@@ -60,15 +70,31 @@ def collect(work: Runner) -> None:
             need_refs: bool = interactive,
             last: str | None = closing,
         ) -> list[dict[str, Any]]:
-            claims = TypeAdapter(list[Claim]).validate_json(text)
-            for claim in claims:
+            items = json.loads(text)
+            if not isinstance(items, list):
+                raise ValueError("Expected a list of claims")
+            claims = []
+            errors = {}
+            for number, item in enumerate(items, 1):
+                label = f"claim {number}"
+                try:
+                    claim = Claim.model_validate(item)
+                except ValueError:
+                    errors[label] = "invalid claim"
+                    continue
                 if claim.same_as is not None and claim.same_as not in links:
-                    raise ValueError("Link only to your listed earlier findings")
-                if last and last not in claim.turns:
-                    raise ValueError("Cite your closing turn")
-                if set(claim.turns) - allowed or (need_refs and not claim.turns):
-                    raise ValueError("cite your own turns")
-            return [claim.model_dump() for claim in claims]
+                    errors[label] = "unknown prior finding"
+                elif last and last not in claim.turns:
+                    errors[label] = "missing closing turn"
+                elif set(claim.turns) - allowed or (need_refs and not claim.turns):
+                    errors[label] = "invalid turn reference"
+                elif not store.exportable(claim.model_dump()):
+                    errors[label] = "invalid text"
+                else:
+                    claims.append(claim.model_dump())
+            if errors:
+                raise IncompleteError(claims, errors)
+            return claims
 
         action = "Extract only your own claims." if interactive else "Review independently."
         if own:
@@ -140,19 +166,24 @@ def collect(work: Runner) -> None:
     if blind:
         outcome, matches = revisions.recheck(work, collected)
         prior = {f.id: f for f in outcome.findings}
+    # Partial first views may be read, but cannot vote an earlier issue closed.
+    for who in tasks:
+        if provisional := work.data["calls"].get(f"claims-{who}", {}).get("provisional"):
+            collected[who] = provisional
     refreshed: dict[str, list[fd.Finding]] = {}
     sequence = max((f.number for f in outcome.findings), default=0)
-    retained: dict[str, list[str]] = {}
+    retained: dict[str, list[fd.Finding]] = {}
     if previous := work.data.get("previous"):
         for row in work.ledger.snapshot(previous)["records"]:
             if row["kind"] == "claims":
                 finding = fd.Finding.model_validate(row["value"])
                 sequence = max(sequence, finding.number)
                 if finding.first_run == work.run.id:
-                    retained.setdefault(row["role"], []).append(finding.id)
+                    retained.setdefault(row["role"], []).append(finding)
     for who, items in collected.items():
         permitted = {fid: f for fid, f in prior.items() if who in f.raised_by}
         key = f"claims-{who}"
+        partial_claims = f"claims-{who}" in work.failures
         for number, item in enumerate(items, 1):
             refs = [
                 fd.TurnRef(run=work.plan.source or work.run.id, turn=k, participant=who)
@@ -162,6 +193,7 @@ def collect(work: Runner) -> None:
             finding = fd.Finding(
                 id=f"F{sequence + 1}",
                 title=item["title"],
+                provisional=partial_claims,
                 severity=item["severity"],
                 detail=item["detail"],
                 quotes=[item["quote"]] if item["quote"] else [],
@@ -182,7 +214,7 @@ def collect(work: Runner) -> None:
                 ),
                 None,
             )
-            if earlier:
+            if earlier and not partial_claims:
                 earlier.turns.extend(refs)
                 if earlier.status != "dismissed" and family and family not in earlier.families:
                     earlier.families.append(family)
@@ -209,8 +241,13 @@ def collect(work: Runner) -> None:
                         "Check for a repeat of an earlier or dismissed "
                         "finding before acting on this claim."
                     )
-                if retained.get(who):
-                    finding.id = retained[who].pop(0)
+                previous_claims = retained.get(who, [])
+                same = next(
+                    (f for f in previous_claims if f.matches_claim(finding.model_dump())), None
+                )
+                if same:
+                    finding.id = same.id
+                    previous_claims.remove(same)
                 else:
                     sequence += 1
                 outcome.findings.append(finding)

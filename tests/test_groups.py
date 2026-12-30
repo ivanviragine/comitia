@@ -36,10 +36,11 @@ def test_grouping(project, members, severity):
     assert out["views"]["value"][0]["severity"] == "blocker"
     assert bool(out["views"]["groups"]) == valid
     assert ("G1 · blocker · F1" if valid else "Grouping failed") in run.report_md.read_text()
-    assert bool(out["view"]["value"]) == valid
+    assert out["view"]["value"] == "prose"
+    assert out["view"]["status"] == ("available" if valid else "provisional")
 
 
-def test_omitted_claim_rejects_authored_sections_and_keeps_originals(project):
+def test_omitted_claim_keeps_originals_and_provisional_summary(project):
     run = prepare(project, GROUP)
     claims = '[{"title":"risk","severity":"blocker"},{"title":"cost","severity":"advice"}]'
     ask = Responses(claims)
@@ -50,7 +51,7 @@ def test_omitted_claim_rejects_authored_sections_and_keeps_originals(project):
     assert outputs["views"]["status"] == "partial"
     assert outputs["views"]["groups"] == []
     assert [item["id"] for item in outputs["views"]["value"]] == ["F1", "F2"]
-    assert outputs["view"]["status"] == "missing"
+    assert outputs["view"]["status"] == "provisional"
 
 
 def test_regroup(project):

@@ -63,6 +63,8 @@ def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
             # Old records only stored Crossby's human-readable status.
             code = "rate_limited"
         message = _MESSAGES.get(str(code), _MESSAGES["failed"])
+        if gaps := call.get("gaps"):
+            message += " " + ", ".join(f"{name} ({reason})" for name, reason in gaps.items())
         messages.append(message if anonymous else f"{key} · {message}")
     return list(dict.fromkeys(messages))
 
@@ -227,9 +229,10 @@ def _finding_text(items: list[Row]) -> str:
     lines = []
     for item in items:
         authors = ", ".join(item["raised_by"])
+        label = " · Provisional" if item.get("provisional") else ""
         lines.extend(
             [
-                f"### {item['id']} · {item['title']}",
+                f"### {item['id']}{label} · {item['title']}",
                 f"{item['severity']} · {item['status']} · {authors}",
             ]
         )
@@ -567,6 +570,9 @@ class Runner:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
         evidence = visibility.prompt_evidence(self.spec, who, context)
         call = self.data["calls"].get(key, {})
+        if "fragment_sha" in call and call["fragment_sha"] != records.digest(evidence):
+            call.pop("provisional", None)
+            call.pop("gaps", None)
         if call.get("state") == "refresh":
             same = call.get("evidence_sha") == records.digest(evidence)
             if not call.get("evidence_sha") and key == "synthesis" and self.data.get("previous"):
@@ -719,6 +725,14 @@ class Runner:
                         for session in call["sessions"]:
                             if session.get("attempt_id") == call["attempt_ids"][-1]:
                                 session["validation"] = code
+                    if isinstance(exc, review.IncompleteError):
+                        call["fragment_sha"] = records.digest(evidence)
+                        if exc.valid:
+                            if phase == "synthesis":
+                                call.setdefault("provisional", {}).update(exc.valid)
+                            else:
+                                call["provisional"] = exc.valid
+                        call["gaps"] = exc.errors
                     self.ledger.finish(
                         key,
                         undispatched=call.get("undispatched", 0) + int(refused),
@@ -1011,13 +1025,32 @@ class Runner:
 
         def validate(text: str) -> Row:
             obj = json.loads(text)
-            if not isinstance(obj, dict) or obj.keys() != schema.keys():
-                raise ValueError("return exactly the named sections")
+            if not isinstance(obj, dict):
+                raise ValueError("Expected an object with named sections")
+            valid = {}
+            gaps = {}
             for name, out in requested.items():
-                out.validate_value(obj[name])
+                if name not in obj:
+                    gaps[name] = "missing section"
+                    continue
+                try:
+                    out.validate_value(obj[name])
+                    if not store.exportable(obj[name]):
+                        raise ValueError("invalid text")
+                except ValueError:
+                    gaps[name] = "invalid section"
+                else:
+                    valid[name] = obj[name]
             if grouped:
-                obj[grouped] = review.groups(context, obj[grouped])
-            return obj
+                try:
+                    valid[grouped] = review.groups(context, obj.get(grouped))
+                except ValueError:
+                    gaps[grouped] = "invalid grouping"
+            if obj.keys() - schema.keys():
+                gaps["response"] = "unexpected sections"
+            if gaps:
+                raise review.IncompleteError(valid, gaps)
+            return valid
 
         instruction = (
             "Base factual claims on the supplied evidence. Preserve stated constraints across "
@@ -1029,27 +1062,33 @@ class Runner:
             "The following map gives the required names and their purposes: " + json.dumps(schema)
         )
         value = self.call(SYNTHESIZER_ID, "synthesis", "synthesis", instruction, context, validate)
+        partial = value is None
+        if partial:
+            value = self.data["calls"]["synthesis"].get("provisional", {})
         if grouped:
             out_data = self.data["outputs"][grouped]
-            out_data["groups"] = value[grouped] if value else []
-            if not value:
+            out_data["groups"] = value.get(grouped, [])
+            if grouped not in value:
                 out_data["status"] = "partial"
                 out_data["diagnostic"] = "Grouping failed. Showing original claims."
+            elif partial:
+                out_data["diagnostic"] = "Provisional grouping. Other sections are incomplete."
         warning = visibility.synthesizer_warning(self.spec, {r["kind"] for r in self.rows})
         visible = {r["kind"] for r in context}
         if empty_claims:
             visible.add("claims")
         exchange_warning = visibility.exchange_warning(self.spec, visible)
         for name, out in requested.items():
+            present = "provisional" if partial else "available"
             self.data["outputs"][name] = {
                 "type": out.type,
                 "source": "synthesizer",
-                "status": "available" if value else "missing",
+                "status": present if name in value else "missing",
                 "refs": [r["id"] for r in context],
-                "value": value[name] if value else None,
+                "value": value.get(name),
             }
             notices = [exchange_warning, warning if out.type in visibility.ADVICE_TYPES else None]
-            if value and any(notices):
+            if name in value and any(notices):
                 self.data["outputs"][name]["diagnostic"] = " ".join(n for n in notices if n)
         self.ledger.save()
 

@@ -29,7 +29,7 @@ def reply(run, body):
     )
 
 
-def test_retry_is_atomic(project):
+def test_retry_keeps_valid_sections_provisional(project):
     r = prepare(project, BUNDLE, goal="PRIVATE")
     ask = Responses("advice")
     for _ in range(2):
@@ -44,8 +44,10 @@ def test_retry_is_atomic(project):
     assert len(ask.prompts) == 1
     outputs = runner.report(r)["outputs"]
     assert outputs["record"]["value"]
-    assert outputs["steps"]["status"] == "missing"
-    assert "diagnostic" not in outputs["steps"]
+    assert outputs["steps"]["status"] == "provisional"
+    assert outputs["steps"]["value"] == "alone"
+    assert outputs["minutes"]["status"] == "missing"
+    assert "diagnostic" in outputs["steps"]
 
 
 def test_one_bundle(project):
@@ -218,3 +220,24 @@ def test_resume_retries_only_failed_synthesis_with_new_attempt_ids(project):
     assert calls["response-analyst"] == original.data["calls"]["response-analyst"]
     assert calls["synthesis"]["attempts"] == 3
     assert len(set(calls["synthesis"]["attempt_ids"])) == len(calls["synthesis"]["sessions"]) == 3
+
+
+def test_malformed_section_isolated_and_repaired_on_resume(project):
+    from test_delphi import build
+
+    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    broken = '{"choice":"yes","steps":false,"minutes":"summary"}'
+    assert runner.execute(run, ask=Responses("advice", broken, broken))["status"] == "partial"
+    data = runner.report(run)
+    assert data["outputs"]["minutes"]["value"] == "summary"
+    assert data["outputs"]["choice"]["status"] == "provisional"
+    assert data["outputs"]["steps"]["status"] == "missing"
+    assert "steps (invalid section)" in str(data["diagnostics"])
+    service.resume(run, lambda _: "terminal", preflight=enforced)
+    script = Responses('{"choice":"no","steps":"stop","minutes":"revised"}')
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert len(script.prompts) == 1
+    data = runner.report(run)
+    assert data["outputs"]["choice"]["value"] == "no"
+    assert data["outputs"]["minutes"]["status"] == "available"
+    assert "provisional" not in records.Ledger(run).data["calls"]["synthesis"]

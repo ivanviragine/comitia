@@ -77,6 +77,7 @@ class Finding(_Model):
     severity: Severity = "advice"
     status: Status = "open"
     first_run: int
+    provisional: bool = Field(default=False, exclude_if=lambda value: not value)
     # A citation on its own does not prove the wording or quotes were replaced.
     refreshed_in: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # True when this run raised it for the first time.

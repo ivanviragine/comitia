@@ -223,7 +223,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
     }, complete);
     const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
     return h("article", { class: "stack card" },
-      h("h3", {}, item.id + " · " + item.title),
+      h("h3", {}, item.id + (item.provisional ? " · Provisional" : "") + " · " + item.title),
       h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
       h("p", {}, item.detail),
       item.turns.map(ref => inspect(
