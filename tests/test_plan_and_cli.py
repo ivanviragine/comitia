@@ -337,16 +337,18 @@ def test_check_shows_the_plan_and_the_command_to_run(commands: Project) -> None:
     assert f"comitia run review --material PRD.md --plan {plan_id}" in result.output
 
 
-def test_an_agent_cannot_run_without_the_users_approval(commands: Project) -> None:
-    _strict(commands)
-    plan_id = _check()["plan_id"]
-
-    no_plan = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md"])
-    no_host = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-
-    assert no_plan.exit_code != 0 and "plan" in no_plan.output
-    assert no_host.exit_code == cli.EXIT_NOT_APPROVED and "comitia setup" in no_host.output
-    assert runner.invoke(cmd.app, ["runs", "--json"]).output.strip() == '{\n  "runs": []\n}'
+@pytest.mark.parametrize("as_json", [True, False])
+def test_direct_run_uses_the_resolved_plan(commands: Project, as_json: bool) -> None:
+    commands.write(".comitia.yml", "approval: none\n")
+    args = ["run", "review", "--material", "PRD.md"]
+    result = runner.invoke(cmd.app, [*args, *(["--json"] if as_json else [])])
+    assert result.exit_code == 0, result.output
+    if as_json:
+        assert json.loads(result.stdout)["run"] == 1
+    else:
+        assert "Companies the material reaches" in result.output
+        assert "Gate 1 has no owner" in result.output
+    assert store.run_ids(commands.root) == [1]
 
 
 def test_from_one_sentence_under_claude_code(

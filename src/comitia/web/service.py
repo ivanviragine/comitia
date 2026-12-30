@@ -461,6 +461,11 @@ class Service:
         """The plan a run would follow. Starts no agent; remembers that it was shown."""
         paths, warnings = self._material(payload)
         plan, inputs = self._build(payload, paths)
+        return self._preview(plan, inputs, warnings)
+
+    def _preview(
+        self, plan: planning.Plan, inputs: planning.Inputs, warnings: list[str]
+    ) -> dict[str, Any]:
         if not plan.refusals:
             service.present(plan, inputs, lambda text: None)
         return {
@@ -479,22 +484,23 @@ class Service:
         }
 
     def start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Run exactly the plan the page showed, on the user's approval."""
+        """Start in one action, or return the plan for a requested confirmation."""
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
-        shown = str(payload.get("plan_id") or "")
-        plan, inputs = self._build(payload)
+        shown = payload.get("plan_id")
+        paths, warnings = self._material(payload)
+        plan, inputs = self._build(payload, paths)
         if plan.refusals:
             raise ApiError(409, "This plan is refused: " + " ".join(plan.refusals))
-        if shown != plan.plan_id:
+        if shown is None and plan.approval == "strict":
+            return {"confirmation": self._preview(plan, inputs, warnings)}
+        if shown is not None and shown != plan.plan_id:
             raise ApiError(
                 409,
                 f"The plan changed since it was shown (it is now {plan.plan_id}), so the "
                 "approval no longer holds. Look at the new plan and approve it again.",
             )
-        if not store.was_shown(self.root, shown):
-            raise ApiError(409, f"Plan {shown} was never shown in this project.")
-        folder = service.start(plan, inputs, shown, self._approved_via)
+        folder = service.start(plan, inputs, plan.plan_id, self._approved_via)
         # Even a failed launch has a durable run. Open it so the user can resume.
         control.launch_worker(folder, self._spawn)
         return {"run": folder.id}

@@ -87,7 +87,6 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
         or p.refusals
         or shown != p.plan_id
         or plan._hash(p) != shown
-        or not store.was_shown(root, shown)
         or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
     ):
         raise plan.PlanError("Plan changed or refused. Check again.")

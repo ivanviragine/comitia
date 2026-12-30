@@ -242,12 +242,24 @@ async function viewNew(mine) {
   const chips = h("div", { class: "chips" });
   const suggestion = h("p", { class: "hint" });
   const browser = h("div", { class: "browser", hidden: true });
-  const showPlan = h("button", { class: "primary", type: "button", onclick: check }, "Show the plan");
+  const showPlan = h("button", { type: "button", onclick: check }, "Show the plan");
+  const startRun = h("button", { class: "primary", type: "button", onclick: () => {
+    try {
+      const input = payload();
+      if (!input.origin) throw Error("Reload and choose an available recipe.");
+      invalidate();
+      approve(undefined, startRun, input, epoch);
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+  }}, "Run now");
 
   function invalidate() {
     ++epoch;
     planBox.replaceChildren();
     problem.hidden = true;
+    startRun.disabled = false;
     showPlan.disabled = false;
     showPlan.textContent = "Show the plan";
   }
@@ -390,6 +402,15 @@ async function viewNew(mine) {
     try {
       const started = await api("POST", "/api/runs", { ...input, plan_id: planId });
       if (mine !== view) return;
+      if (started.confirmation) {
+        starting = form.inert = false;
+        startRun.disabled = false;
+        planBox.replaceChildren(planCard(started.confirmation, {
+          origin:input.origin, onApprove:(id,b) => approve(id,b,input,ticket)
+        }));
+        planBox.scrollIntoView({behavior:"smooth", block:"nearest"});
+        return;
+      }
       refreshRecent();
       location.hash = `#/run/${started.run}`;
     } catch (error) {
@@ -478,12 +499,12 @@ async function viewNew(mine) {
     h("label",{class:"field"},h("span",{},"Parameters · JSON"),
       h("input",{value:state.params,oninput:e=>{state.params=e.target.value;invalidate();}})),
     ),
-    h("div", { class: "row" }, showPlan, h("span", { class: "hint" }, "Starts no model. You approve the plan before anything runs.")),
+    h("div", { class: "row" }, startRun, showPlan),
     problem,
   );
 
   if (!show(mine, page(
-    head("New run", "Choose a recipe and provide a goal or material. Nothing runs until you approve the plan."),
+    head("New run", "Choose a recipe and provide a goal or material. Preview the plan whenever you like."),
     warning ? h("p", { class: "notice" }, warning) : null,
     form, planBox,
   ))) return;
