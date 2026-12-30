@@ -43,16 +43,21 @@ def test_approval_binds_inputs(tmp_path):
         resolve(goal="compare", recipe=contract.parse(DIRECT + "parameters: {limit: integer}"))
 
 
-def test_check_human_and_isolated_synthesizer(tmp_path):
+def test_check_ordinary_and_explicitly_isolated_synthesizer(tmp_path):
     spec = contract.parse(
         DIRECT.replace("tool: claude", "human: true").replace(
             "responses, source: participants", "summary, source: synthesizer"
         )
-        + "synthesizer: {tool: claude}\n"
+        + "synthesizer: {tool: codex}\n"
     )
     p, i = plan.bind(tmp_path, "test", spec, [], goal="go", preflight=fake_preflight)
     r = plan.recheck(p, i, preflight=fake_preflight)
-    assert any("synthesizer" in reason for reason in r.refusals)
+    assert not r.refusals and p.seat("synthesizer").folder == "project"
+    isolated = contract.parse(
+        contract.render(spec) + "require_blocked: [reads_outside_workspace]\n"
+    )
+    p, _ = plan.bind(tmp_path, "test", isolated, [], goal="go", preflight=fake_preflight)
+    assert any("synthesizer" in reason for reason in p.refusals)
 
 
 def test_recheck_matches_fresh_turn_preflight(tmp_path):

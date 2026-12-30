@@ -467,6 +467,10 @@ def test_legacy_provider_list_and_isolated_writer_resume_with_launch_key(project
         launch_key=key,
         preflight=enforced,
     )
+    writer = p.seat("synthesizer")
+    writer.folder = "own"
+    writer.restrictions["reads_outside_workspace"] = "enforced"
+    writer.reads = "only its own folder and the inputs provided for this role"
     p.providers = ["anthropic"]
     p.approval = "host"
     p.plan_id = plan._hash(p)

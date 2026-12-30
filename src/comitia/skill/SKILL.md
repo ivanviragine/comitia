@@ -76,7 +76,7 @@ outputs:
 - If the synthesizer has no exchange evidence, explain the limitation. Never present its output as minutes of a discussion it could not see. Keep private replies private and check any revised recipe before running it.
 - For a plan or recommendation, identify which constraints the synthesizer needs. Include `goal` (also carries parameters) or `material` only when authorized. If the plan warns that either is missing, keep the approved scope and flag what needs verification. Never copy withheld content into the synthesizer’s instructions.
 
-AI synthesizers and Delphi respondents require isolated reads. The current Codex backend cannot enforce this restriction. Claude Code can on supported installations. Use preflight to verify actual capabilities. Never relax restrictions to work around a refusal. Make planned reuse explicit with `reuse_inputs`.
+Ordinary writers use the project workspace and receive their selected synthesis inputs. Delphi and recipes that request `reads_outside_workspace` require isolated reads. Use preflight to verify installed capabilities. Make planned reuse explicit with `reuse_inputs`.
 
 When Gemini leads a panel or consultation through `antigravity-cli`, ask for the answer directly in `final`. Comitia removes one duplicate wrapper if the entire field is itself a single `{"final":"answer"}` object with nonblank text. If the lead must preserve that exact JSON shape, explain the ambiguity and agree on a human or another backend before launch. For a separate typed deliverable, use a synthesizer and attribute it to the synthesizer.
 

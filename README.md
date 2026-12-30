@@ -127,7 +127,7 @@ A participant with project access whose tool cannot search receives up to 300 re
 
 When Gemini leads a panel or consultation through `antigravity-cli`, Comitia asks for a structured reply. If the entire `final` string is another `{"final":"answer"}` with nonblank text, Comitia treats it as a duplicate wrapper and removes one layer before saving the turn. Use a different field name if the answer itself should be literal JSON.
 
-AI synthesizers and AI Delphi respondents must be unable to read outside their workspace. The `message-test` recipe explicitly requires this too. The examples use Claude Code for isolated writing. The Codex backend tested here can participate in ordinary exchanges but cannot enforce this boundary. Check the installed tool's preflight before relying on it. Choose a compatible tool or a human and check the new plan if it is refused.
+Ordinary AI synthesizers use the project workspace. Comitia supplies the selected synthesis inputs and keeps private turns out of other reviewers’ prompts. Delphi and recipes that require `reads_outside_workspace` use isolated workspaces. These roles need a backend that can enforce isolated reads.
 
 ### Recovery and reuse
 
@@ -204,7 +204,7 @@ capacity_candidates:
 
 Automatic selection requires a verified model-to-pool mapping. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
-**Isolated roles.** AI synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes and Crossby can verify the signed-in Claude.ai subscription. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
+**Isolated roles.** Explicitly isolated synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes and Crossby can verify the signed-in Claude.ai subscription. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
 
 If quota verification fails, check your login and the model IDs. You can omit `capacity_candidates` to propose a fixed tool that passes isolation checks. Review the new plan before running it.
 

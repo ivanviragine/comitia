@@ -1339,10 +1339,12 @@ def bind(
                     inputs.skills[who], skills = _skills(root, participant)
                 if role.mcp:
                     inputs.mcp[who], servers = _mcp(root, participant)
+            saved = approved_plan.seat(who) if approved_plan else None
             isolated = (
-                is_synthesizer
-                or RestrictionChannel.READS_OUTSIDE_WORKSPACE in required
+                RestrictionChannel.READS_OUTSIDE_WORKSPACE in required
                 or spec.exchange.type == "delphi"
+                # Keep previously isolated writers inside their approved folder on resume.
+                or (saved is not None and saved.folder == "own" and not saved.project)
             )
             blocked = (
                 required.union({RestrictionChannel.READS_OUTSIDE_WORKSPACE})

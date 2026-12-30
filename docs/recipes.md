@@ -36,7 +36,7 @@ outputs:
   record: {type: transcript, source: exchange}
 ```
 
-Save as `recipes/advice-panel.yml` and run `comitia check advice-panel --goal "Should we expand the rollout?"`. This example uses Claude Code for the synthesizer because its workspace must block outside reads. Verify the installed tool in preflight.
+Save as `recipes/advice-panel.yml` and run `comitia check advice-panel --goal "Should we expand the rollout?"`. Choose any installed synthesizer that supports the requested access. Ordinary writers use the project workspace and receive only the selected synthesis inputs in their prompt.
 
 The moderator controls questions. Comitia records committed turns. A fresh synthesizer gets the approved goal and shared turns and returns three named sections together. The recommendation is advice. The minutes are the same synthesizer's account and may reflect its judgment. The transcript gives the caller the underlying record within their access. Markdown, HTML and JSON render those same results without new calls.
 
@@ -94,7 +94,7 @@ On Windows, copy the entire command printed by `check`, including `--windows-arg
 | `turn_timeout` | `900` | Seconds per agent attempt, 1–21,600. |
 | `attempts` | `2` | Attempts per agent call, 1–4 including the first, renewed on explicit recovery. Some failures such as rate limits stop early. |
 
-Other restriction names are `shell_commands`, `hooks`, `mcp_tools`, `connectors`, `plugins`, `web` and `reads_outside_workspace`. The last one isolates roles from the project. Comitia requires it for AI synthesizers and AI Delphi respondents. Check the actual plan before approving access.
+Other restriction names are `shell_commands`, `hooks`, `mcp_tools`, `connectors`, `plugins`, `web` and `reads_outside_workspace`. The last one isolates roles from the project. Comitia requires it for Delphi, including its synthesizer. Other exchanges can request isolation explicitly. Check the actual plan before approving access.
 
 ### Roles
 
@@ -116,7 +116,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 
 **Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
 
-An AI synthesizer or Delphi respondent must pass workspace isolation checks for every selected model. For example, this synthesizer can use either of two explicit Claude Code models for a shared discussion.
+Delphi and explicitly isolated writers must pass workspace isolation checks. For example, this synthesizer can use either of two explicit Claude Code models for a shared discussion.
 
 ```yaml
 synthesizer:

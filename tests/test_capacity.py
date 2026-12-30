@@ -359,6 +359,7 @@ def test_quota_requires_both_isolation_and_a_verified_pool(project, quota, role)
     if role == "synthesizer":
         text = f"""participants: {{reader: {{human: true}}}}
 exchange: {{type: independent}}
+require_blocked: [reads_outside_workspace]
 synthesizer: {{{chosen}, inputs: [responses]}}
 outputs: {{result: {{type: summary, source: synthesizer}}}}
 """
@@ -418,6 +419,7 @@ def test_claude_candidates_respect_isolation_and_shared_limits(project, monkeypa
     if role == "synthesizer":
         recipe = f"""participants: {{reader: {{human: true}}}}
 exchange: {{type: independent}}
+require_blocked: [reads_outside_workspace]
 synthesizer: {{{choice}, inputs: [responses]}}
 outputs: {{result: {{type: summary, source: synthesizer}}}}
 """

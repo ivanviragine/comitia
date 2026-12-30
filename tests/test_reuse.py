@@ -97,8 +97,8 @@ outputs:
     p, _ = service.check(project.root, "child", child, [], source=run.id, preflight=preflight)
     assert p.approval == "strict"
     assert {"web", "hooks"} <= set(p.require_blocked)
-    assert probes == [set(p.require_blocked) | {"reads_outside_workspace"}]
-    assert p.refusals  # The fake tool cannot isolate the synthesizer.
+    assert probes == [set(p.require_blocked)]
+    assert not p.refusals
 
 
 def test_private_panel_synthesizer(project):
