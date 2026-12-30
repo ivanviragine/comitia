@@ -89,12 +89,20 @@ def test_old_hooks_remain_callable(dialect):
 
 
 @pytest.mark.skipif(host.os.name == "nt", reason="POSIX symlink and permission bits")
-def test_keep_linked_legacy_settings_and_unrelated_permissions(project):
-    path = project.write("shared.json", '{"permissions":{"ask":["Bash(comitia run:*)"]}}')
+def test_keep_linked_legacy_settings_and_unrelated_permissions(project, monkeypatch):
+    monkeypatch.setattr(host.Path, "home", lambda: project.home)
+    path = project.write("shared.json", json.dumps({
+        "permissions": {"ask": ["Bash(comitia run:*)", "custom"]},
+        "hooks": {"beforeShellExecution": [{"command": "comitia hook cursor", "failClosed": True}]},
+    }))
     path.chmod(0o640)
     settings = project.root / ".claude/settings.json"
     settings.parent.mkdir()
     settings.symlink_to(path)
-    host.remove_rules(project.root, ["claude"], preview=False)
+    cursor = project.home / ".cursor/hooks.json"
+    cursor.parent.mkdir()
+    cursor.symlink_to(path)
+    host.remove_rules(project.root, ["claude", "cursor"], preview=False)
     assert settings.is_symlink() and path.stat().st_mode & 0o777 == 0o640
-    assert store.read_json(path)["permissions"]["ask"] == []
+    assert store.read_json(path)["permissions"]["ask"] == ["custom"]
+    assert store.read_json(path)["hooks"]["beforeShellExecution"] == []

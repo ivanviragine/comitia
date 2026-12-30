@@ -162,12 +162,13 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
         else []
     )
     if not private_turn:
-        diagnostics.extend(dict.fromkeys(
+        notices = dict.fromkeys(
             notice if plan.format == "delphi" else f"{call['role']} · {notice}"
             for call in ledger.data["calls"].values()
             for session in call.get("sessions", [])
             if (notice := session.get("route", {}).get("notice"))
-        ))
+        )
+        diagnostics.extend(sorted(notices) if plan.format == "delphi" else notices)
     if ledger.data.get("cleanup_incomplete") and not private_turn:
         diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(

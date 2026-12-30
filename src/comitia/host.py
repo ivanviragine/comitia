@@ -135,7 +135,8 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
     for target, path in paths.items():
         if target not in hosts or not path.is_file():
             continue
-        data = _read(path)
+        path = path.resolve()
+        data = json.loads(updates[path]) if path in updates else _read(path)
         original = json.dumps(data)
         if target == "claude":
             for group, key, rules in (
@@ -163,7 +164,9 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
             f'justification="only the user may approve comitia {command}")'
             for command in _ASKED
         }
-        kept = [line for line in lines if line.rstrip("\r\n") not in managed]
+        kept = [
+            line for line in lines if line.removeprefix("\ufeff").rstrip("\r\n") not in managed
+        ]
         if kept != lines:
             updates[rules_file] = "".join(kept)
     if not preview:

@@ -166,13 +166,13 @@ def _block(finding: fd.Finding) -> str:
     return f"{head}\n\n{detail}\n\n_Raised by {_credit(finding)}._" if detail else head
 
 
-def _reviewers(plan: Plan, ledger: records.Ledger, findings: list[fd.Finding]) -> str:
+def _reviewers(plan: Plan, ledger: records.Ledger, claims: list[dict[str, Any]]) -> str:
     seats = [f"{seat.id} ({seat.model or seat.tool})" for seat in plan.participants]
     observed = {ledger.reviewer_family(plan, s.id) for s in plan.participants}
     if not seats:
         # Regrouping has no reviewer seats of its own. Credit the pinned source claims.
-        seats = sorted({who for f in findings for who in f.raised_by})
-        observed = {name for f in findings for name in f.families}
+        seats = sorted({who for claim in claims for who in claim["raised_by"]})
+        observed = {name for claim in claims for name in claim.get("families", [])}
     families = ", ".join(company_name(name) for name in sorted(x for x in observed if x))
     return ", ".join(seats) + (f" · {families}" if families else "")
 
@@ -250,7 +250,7 @@ def compose(
     partial = folder.read_state()["status"] == "partial"
     label = "Assigned reviewers" if partial else "Reviewers"
     coverage = "Partial review. Some contributions or outputs are missing. " if partial else ""
-    reviewers = _reviewers(plan, ledger, chosen)
+    reviewers = _reviewers(plan, ledger, [claims[f.id] for f in chosen])
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",

@@ -61,18 +61,27 @@ def reserve(
     p: plan.Plan, inputs: plan.Inputs, required: Approval, decide: Callable[[], str]
 ) -> store.RunFolder:
     """Only the creator may dispatch. Interrupted reservations fail closed."""
-    assert p.launch_key
+    launch_key = p.launch_key
+    assert launch_key
     root = Path(p.root)
     store.prepare_project_store(root)
-    path = _path(root, p.launch_key)
+    path = _path(root, launch_key)
     path.parent.mkdir(mode=0o700, exist_ok=True)
-    with locking.exclusive(path.with_suffix(".lock")):
+    lock = path.with_suffix(".lock")
+
+    def replay() -> None:
         if path.exists():
-            previous = lookup(root, p.launch_key)
+            previous = lookup(root, launch_key)
             if not plan.matches(records.verify_plan(previous), p):
                 raise plan.PlanError("Launch key already bound to another plan")
             raise ExistingLaunchError(previous)
-        via = decide()
+    # Avoid repeating a preview on replay. A strict prompt must not hold the lock.
+    if path.exists():
+        with locking.exclusive(lock):
+            replay()
+    via = decide()
+    with locking.exclusive(lock):
+        replay()
         digest = records.digest(p.dump())
         store.write_json(path, {"plan_digest": digest})
         run = engine.prepare(root, p, inputs)
