@@ -206,7 +206,12 @@ def rank(panel: PanelCapacity) -> tuple[bool, int, float]:
 def describe(panel: PanelCapacity) -> list[str]:
     lines: list[str] = []
     if panel.exceeded:
-        lines.append("Estimated demand exceeds current quota. The selected tools will still run.")
+        scope = (
+            "The sampled assignment"
+            if panel.searched_allocations != panel.total_allocations
+            else "Estimated demand"
+        )
+        lines.append(f"{scope} exceeds current quota. The selected tools will still run.")
     if (
         panel.searched_allocations is not None
         and panel.total_allocations is not None
@@ -214,7 +219,7 @@ def describe(panel: PanelCapacity) -> list[str]:
     ):
         lines.append(
             f"Compared {panel.searched_allocations} of {panel.total_allocations} allocations. "
-            "Use fewer alternatives so every allocation can be compared."
+            "Showing the best sampled assignment."
         )
     for pool in panel.pools:
         kind = pool.unit.replace("_", " ")
@@ -351,16 +356,21 @@ def allocate(
         return exceeded, over, unavailable, unknown, pressure
 
     total = prod(len(group) for group in viable_groups)
-    if total > MAX_CAPACITY_ALLOCATIONS:
-        refusals.append(
-            f"{total} allocations exceed the exact preview limit of "
-            f"{MAX_CAPACITY_ALLOCATIONS}. Narrow the candidate lists and check again."
-        )
-        chosen = tuple(group[0] for group in viable_groups)
-        searched = 0
-    else:
+    searched = min(total, MAX_CAPACITY_ALLOCATIONS)
+
+    def assignment(index: int) -> tuple[Option, ...]:
+        # Address one point in the Cartesian product without expanding it.
+        choices = []
+        for group in reversed(viable_groups):
+            index, offset = divmod(index, len(group))
+            choices.append(group[offset])
+        return tuple(reversed(choices))
+
+    if searched == total:
         chosen = min(product(*viable_groups), key=priority)
-        searched = total
+    else:
+        sample = (assignment(i * (total - 1) // max(1, searched - 1)) for i in range(searched))
+        chosen = min(sample, key=priority)
     preview = evidence(chosen)
     preview.total_allocations = total
     preview.searched_allocations = searched

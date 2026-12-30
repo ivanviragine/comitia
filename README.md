@@ -191,7 +191,7 @@ Older runs without a recorded association remain checkout-local. Waiting entries
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort.
 
-To compare models by available quota, give an eligible AI participant, lead or synthesizer up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
+To compare models by available quota, give an eligible AI participant, lead or synthesizer a list of `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
 
 ```yaml
 tool: grok
@@ -200,7 +200,7 @@ capacity_candidates:
   - {tool: antigravity-cli, model: gemini-helium, effort: medium}
 ```
 
-`comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
+`comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. For more than 4,096 assignments, Comitia compares a deterministic sample and reports how many combinations it checked. All requested roles and attempts stay in the plan. Without alternatives, checks skip quota probes.
 
 Automatic selection prefers runnable candidates with known available quota. A missing or low reading gives a warning and still allows a configured model to run. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 

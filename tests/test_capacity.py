@@ -146,11 +146,33 @@ def test_legacy_providers_do_not_exclude_candidates(project, quota):
     assert any(t.tool is api.AIToolID.ANTIGRAVITY_CLI for t in targets)
 
 
-def test_allocation_limit_refuses_instead_of_sampling(project, quota, monkeypatch):
+def test_allocation_search_samples_without_changing_seat_count(project, quota, monkeypatch):
     monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 1)
     p, _ = check(project)
-    assert "Compared 0 of 2 allocations" in plan.render(p)
-    assert any("exceed the exact preview limit" in reason for reason in p.refusals)
+    assert "Compared 1 of 2 allocations" in plan.render(p)
+    assert not p.refusals and p.max_sessions == 14
+
+
+def test_large_assignment_is_repeatable_and_honors_explicit_counts(project, quota, monkeypatch):
+    monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 17)
+    role = (
+        "{tool: grok, model: grok-4.7, "
+        "capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}"
+    )
+    text = "participants:\n" + "".join(f"  reader{i}: {role}\n" for i in range(17))
+    text += (
+        "attempts: 5\nexchange: {type: discussion, max_rounds: 21}\n"
+        "outputs: {record: {source: exchange, type: transcript}}\n"
+    )
+    first, _ = check(project, text)
+    second, _ = check(project, text)
+    assert not first.refusals
+    assert first.capacity.total_allocations == 2**17
+    assert first.capacity.searched_allocations == 17
+    assert len(first.participants) == 17 and first.max_sessions == 17 * 21 * 5
+    assert first.plan_id == second.plan_id
+    with pytest.raises(ValueError):
+        contract.parse(text.replace("attempts: 5", "attempts: 0"))
 
 
 def test_low_quota_is_advisory_and_fixed_recipes_skip_probes(project, quota):
