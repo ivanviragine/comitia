@@ -581,11 +581,14 @@ class Runner:
             same = call.get("evidence_sha") == records.digest(evidence)
             if not call.get("evidence_sha") and call.get("prompt_sha"):
                 same = call["prompt_sha"] == records.digest(header + payload)
-            if not call.get("evidence_sha") and key == "synthesis" and self.data.get("previous"):
-                # Older ledgers kept the exact synthesis evidence in their seal.
-                old = self.ledger.snapshot(self.data["previous"])
-                visible = visibility.synthesizer_view(self.spec, old["records"])
-                same = visible == context
+            if not call.get("evidence_sha") and self.data.get("previous"):
+                # Older ledgers kept the writer and closing evidence in their seal.
+                rows = self.ledger.snapshot(self.data["previous"])["records"]
+                if key == "synthesis":
+                    same = visibility.synthesizer_view(self.spec, rows) == context
+                elif call.get("final_only") or key == "closing-lead":
+                    before = next((i for i, r in enumerate(rows) if r["id"] == key), len(rows))
+                    same = visibility.project(rows[:before], who) == context
             if same:
                 call["state"] = "committed"
         if call.get("state") == "committed":

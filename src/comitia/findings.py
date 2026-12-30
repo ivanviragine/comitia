@@ -6,8 +6,10 @@ requires verified evidence. An author can also record a manual closure.
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
+from contextlib import suppress
 from difflib import SequenceMatcher
 from itertools import count, zip_longest
 from pathlib import Path
@@ -211,12 +213,22 @@ def _passages(text: str, *, markers: bool, base: bool = False) -> dict[str, str]
         return {"": "" if base else normalise(text)}
     files: dict[str, list[str]] = {}
     lines: list[str] = []
+    path = ""
     next_line = None
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            lines = files.setdefault(line.rsplit(" b/", 1)[-1], [])
+            path = line
             next_line = None
+        elif next_line is None and line.startswith(("--- ", "+++ ")):
+            if line[4:] == "/dev/null":
+                continue
+            path = line[4:].split("\t", 1)[0]
+            if path.startswith('"') and path.endswith('"'):
+                with suppress(ValueError):
+                    path = codecs.escape_decode(path[1:-1].encode())[0].decode()
+            path = path.removeprefix("b/" if line.startswith("+++") else "a/")
         elif match := _HUNK.match(line):
+            lines = files.setdefault(path, [])
             start = int(match[1 if base else 2])
             if next_line is not None and start != next_line:
                 lines.append("\0")

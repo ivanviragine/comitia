@@ -543,3 +543,25 @@ def test_author_can_close_a_finding_without_fabricating_evidence(project):
     assert finding.status == "resolved" and finding.evidence is None
     assert finding.closure.text == "covered elsewhere"
     assert "Closed by author" in second.report_md.read_text()
+
+
+def test_pending_human_judgment_from_before_file_hints_still_matches(project):
+    from test_synthesis import reply
+
+    spec = REVIEW.replace("tool: claude", "human: true")
+    docs = [project.root / "PRD.md"]
+    first = prepare(project, spec, material=docs)
+    assert runner.execute(first)["status"] == "waiting"
+    reply(first, json.loads(CLAIM))
+    assert runner.execute(first)["status"] == "done"
+    second = prepare(project, spec, material=docs, prior=first.id)
+    assert runner.execute(second)["status"] == "waiting"
+    reply(second, [])
+    assert runner.execute(second)["status"] == "waiting"
+    ledger = records.Ledger(second)
+    pending = ledger.data["pending"]
+    assert pending["key"] == "judge-reader"
+    pending["prompt"] = pending["prompt"].replace(", file: optional source name", "")
+    ledger.save()
+    reply(second, {"F1": {"verdict": "open", "reason": "still present"}})
+    assert runner.execute(second)["status"] == "done"

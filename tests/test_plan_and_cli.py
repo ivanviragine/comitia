@@ -1126,3 +1126,13 @@ def test_unchanged_deletion_does_not_verify_distant_context():
     before = _diff("-marker\n+old\n")
     after = before + "@@ -55 +55 @@\n marker\n+extra\n"
     assert not fd.check_evidence("quote", "marker", current=after, prior=before)[0]
+
+
+def test_diff_file_identity_keeps_quotes_and_nested_path_names():
+    before = _diff("+alpha\n")
+    after = _diff("+beta\n").replace("+++ b/README.md", r'+++ "b/caf\303\251.md"')
+    assert fd.check_evidence("quote", "beta", current=after, prior=before, file="café.md")[0]
+    nested = _diff("+beta\n").replace("README.md", "test b/example.md")
+    assert fd.check_evidence(
+        "quote", "beta", current=nested, prior=before, file="test b/example.md"
+    )[0]

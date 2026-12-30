@@ -406,6 +406,15 @@ def recheck(
             },
         ]
         targets[who] = earlier
+        # Older human requests must still match the exact prompt already shown.
+        optional = ", file: optional source name"
+        pending = work.data.get("pending") or {}
+        saved = work.data["calls"].get(key, {})
+        if pending.get("key") == key:
+            if optional not in pending["prompt"].partition(visibility.EVIDENCE_HEADER)[0]:
+                optional = ""
+        elif saved.get("prompt_sha") and not saved.get("evidence_sha"):
+            optional = ""
         tasks[who] = partial(
             work.call,
             who,
@@ -414,7 +423,7 @@ def recheck(
             "Compare with the prior revision. Use original_by_finding to locate each finding's "
             "source in originals. Return JSON keyed by finding ID "
             "with {verdict: fixed or open, reason, kind: quote or deletion, "
-            "text: exact relevant evidence}."
+            f"text: exact relevant evidence{optional}}}."
             + (
                 " In each verdict add matches, a list of the 1-based numbers in fresh that "
                 "repeat this issue even if reworded. Only link your own findings. Use [] "
