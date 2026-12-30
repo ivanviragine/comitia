@@ -943,12 +943,13 @@ class Service:
         return {"material": inputs.material, "files": p.material_evidence(inputs.material)}
 
     def turn(
-        self, reference: str, turn: str, cited_by: str | None = None
+        self, reference: str, turn: str, source: str | None = None
     ) -> dict[str, Any]:
         folder = self._run(reference)
         self._require_no_pending(folder)
-        child = self._run(cited_by) if cited_by is not None else None
-        value = inspection.turns(folder, only=turn, cited_by=child).get(turn)
+        parent = self._run(source) if source is not None else folder
+        pins = inspection.generations(folder, parent.id)
+        value = inspection.turns(parent, only=turn, pins=pins).get(turn)
         if not value:
             raise ApiError(404, "Turn unavailable")
         return value

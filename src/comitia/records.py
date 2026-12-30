@@ -240,6 +240,7 @@ class Ledger:
             "phase": phase,
             "attempts": attempts + 1,
             "retry_from": call.get("retry_from", 0),
+            **({"final_only": True} if call.get("final_only") else {}),
             **{k: call[k] for k in ("provisional", "gaps", "fragment_sha") if k in call},
             "sessions": call.get("sessions", []),
             "attempt_ids": list(call.get("attempt_ids", [])) + ([attempt_id] if attempt_id else []),

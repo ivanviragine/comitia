@@ -926,7 +926,10 @@ def schedule(
                 key = f"lead-{n}"
                 slots[key] = lead
                 dispatch = seen.get(key, {}).get("value") or {}
-                if "final" in dispatch or n == rounds or exhausted(key, lead):
+                if (
+                    "final" in dispatch or seen.get(key, {}).get("final_only")
+                    or n == rounds or exhausted(key, lead)
+                ):
                     break
                 for who in dispatch.get("to", members):
                     slots[f"reply-{n}-{who}"] = who

@@ -315,7 +315,7 @@ def test_invalid_intermediate_plan_cannot_link_independent_reviews(project, dama
 def test_prior_citation_keeps_the_original_provisional_turn_after_recovery(project):
     from test_claims import CLAIM
 
-    from comitia import service
+    from comitia import records, service
 
     path = project.write("source.md", "before")
     spec = REVIEW + "attempts: 1\n"
@@ -329,6 +329,20 @@ def test_prior_citation_keeps_the_original_provisional_turn_after_recovery(proje
     assert runner.execute(child, ask=check)["status"] == "done"
     assert "replacement" not in child.report_html.read_text()
     page = web.Service(project.root, can_approve=False)
-    cited = page.turn(str(parent.id), "claims-reader", str(child.id))
+    cited = page.turn(str(child.id), "claims-reader", str(parent.id))
     assert cited["value"][0]["title"] == "risk"
     assert page.turn(str(parent.id), "claims-reader")["value"][0]["title"] == "replacement"
+
+    archive = records.Ledger(parent)
+    archive.data["pending"] = {"id": "new", "reply": "queued"}
+    archive.save()
+    cited = page.turn(str(child.id), "claims-reader", str(parent.id))
+    assert cited["value"][0]["title"] == "risk"
+    [entry] = archive.data["history"].values()
+    entry["turns"] = None
+    archive.save()
+    assert "Turn unavailable" in inspection.source_html(child, runner.report(child))
+    archive.data.update(history={}, pending=None)
+    archive.save()
+    with pytest.raises(web.ApiError, match="Turn unavailable"):
+        page.turn(str(child.id), "claims-reader", str(parent.id))

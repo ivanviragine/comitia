@@ -204,7 +204,8 @@ def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) 
             if key.startswith(("claims-", "judge-")):
                 affected.add("claims")
             elif key.startswith("response-"):
-                affected.add("responses")
+                affected.update(("responses", "claims"))
+                contributors.add(calls[key]["role"])
             elif key != "synthesis":
                 contributors.add(calls[key]["role"])
                 affected.update(visibility.expected_evidence(p.spec))
@@ -220,13 +221,17 @@ def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) 
                 ):
                     contributors.add(call["role"])
                     refresh.add(key)
-                if key.startswith("judge-"):
+                if key.startswith("judge-") and (
+                    p.format != "independent" or call["role"] in contributors
+                ):
                     refresh.add(key)
             refresh.update(f"claims-{who}" for who in contributors)
         for key in refresh:
             call = calls.get(key, {})
             if call.get("state") == "committed":
                 calls[key] = dict(call, state="refresh", retry_from=call["attempts"])
+                if key.startswith("lead-"):
+                    calls[key]["final_only"] = True
     if uncertain != "skip":
         return calls
     return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}

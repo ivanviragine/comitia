@@ -135,3 +135,36 @@ def test_retry_refreshes_panel_verdict_without_asking_again(project):
     calls = records.Ledger(run).data["calls"]
     assert calls["lead-0"]["attempts"] == 1 and calls["lead-1"]["attempts"] == 2
     assert calls["lead-1"]["value"] == {"final": "revised"}
+
+
+def test_failed_refresh_keeps_the_lead_on_its_closing_decision(project):
+    from test_routing import PANEL
+
+    run = prepare(project, PANEL + "attempts: 1\n")
+    first = ByRole(
+        lead=Responses('{"to":["a"],"question":"input?"}', '{"final":"old"}'),
+        a=unavailable,
+    )
+    assert runner.execute(run, ask=first)["status"] == "partial"
+    service.resume(run, lambda _: "retry")
+    second = ByRole(lead=unavailable, a=Responses("restored"))
+    assert runner.execute(run, ask=second)["status"] == "partial"
+    assert service.preview_resume(run)["todo"] == ["lead-1"]
+    service.resume(run, lambda _: "retry")
+    lead = Responses('{"final":"revised"}')
+    assert runner.execute(run, ask=ByRole(lead=lead))["status"] == "done"
+    assert 'or {"question"' not in lead.prompts[0]
+
+
+def test_independent_claims_refresh_only_for_the_restored_speaker(project):
+    spec = REVIEW + "  answers: {type: responses, source: participants, primary: true}\n"
+    spec += "attempts: 1\n"
+    run = prepare(project, spec)
+    replies = iter([unavailable, Responses("[]")])
+    assert runner.execute(run, ask=lambda *a, **kw: next(replies)(*a, **kw))["status"] == "partial"
+    assert service.preview_resume(run)["todo"] == ["response-reader", "claims-reader"]
+    service.resume(run, lambda _: "retry")
+    retry = Responses("restored", CLAIM)
+    assert runner.execute(run, ask=retry)["status"] == "done"
+    assert "restored" in retry.prompts[1]
+    assert findings.load(run).get("F1").title == "risk"

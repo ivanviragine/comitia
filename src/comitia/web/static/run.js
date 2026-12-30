@@ -230,7 +230,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
       h("p", {}, item.detail),
       item.turns.map(ref => inspect(
         `Run ${ref.run} · ${ref.participant} · ${ref.turn}`,
-        `/api/runs/${ref.run}/turns/${encodeURIComponent(ref.turn)}?cited_by=${data.run}`,
+        `/api/runs/${data.run}/turns/${encodeURIComponent(ref.turn)}?source=${ref.run}`,
         turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
       h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
       h("div", {class:"row"}, note, item.status === "open" ? [reason, close, dismiss] : null));

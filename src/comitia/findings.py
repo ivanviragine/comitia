@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from difflib import SequenceMatcher
-from itertools import zip_longest
+from itertools import count, zip_longest
 from pathlib import Path
 from typing import Any, Literal
 
@@ -174,6 +174,8 @@ class Outcome(_Model):
             original.notes = finding.notes
             if finding.status == "dismissed" and finding.dismissal:
                 original.status, original.dismissal = finding.status, finding.dismissal
+                original.evidence = None
+                original.closure = None
                 if not any(e.status == "dismissed" for e in original.history):
                     original.history.extend(e for e in finding.history if e.status == "dismissed")
             if finding.closure and not original.closure:
@@ -244,7 +246,13 @@ def _changed(wanted: str, before: str, after: str) -> bool:
         old.pop()
         new.pop()
     old, new = old[start:], new[start:]
-    matcher = SequenceMatcher(None, old, new)
+    # Give repeated quotes stable anchors. SequenceMatcher otherwise ignores
+    # a frequent token and mistakes an unchanged block for one large edit.
+    def anchors(tokens: list[str]) -> list[str | int]:
+        occurrences = count()
+        return [next(occurrences) if token == wanted else token for token in tokens]
+
+    matcher = SequenceMatcher(None, anchors(old), anchors(new))
     return any(
         wanted in new[start:end]
         for tag, _, _, start, end in matcher.get_opcodes()
@@ -294,7 +302,9 @@ def check_evidence(
                 # real edit on either side before treating that as a fix.
                 base = _passages(right, markers=markers, base=True).get(name, "")
                 removed = _passages(left, markers=markers, base=True).get(name, "")
-                if not (_changed(wanted, base, passage) or _changed(wanted, before, removed)):
+                restored = removed.count(wanted) - before.count(wanted)
+                remaining = base.count(wanted) - passage.count(wanted)
+                if restored <= remaining and not _changed(wanted, base, passage):
                     continue
             return True, None
     if kind == "quote":

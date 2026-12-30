@@ -84,7 +84,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
     (
         "GET",
         re.compile(r"/api/runs/(\d+)/turns/([^/]+)"),
-        lambda s, a, p: s.turn(a[0], a[1], _query(p, "cited_by")),
+        lambda s, a, p: s.turn(a[0], a[1], _query(p, "source")),
     ),
     ("POST", re.compile(r"/api/runs/(\d+)/stop"), lambda s, a, p: s.stop(a[0])),
     (

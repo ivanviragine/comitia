@@ -1113,3 +1113,16 @@ def test_moved_diff_context_is_not_an_addition_or_deletion():
     assert not fd.check_evidence("quote", "other context", current=after, prior=before)[0]
     assert fd.check_evidence("quote", "new", current=after, prior=before, file="README.md")[0]
     assert not fd.check_evidence("quote", "new", current=after, prior=before, file="other")[0]
+
+
+def test_common_unchanged_word_is_not_evidence_between_two_edits():
+    text = "x " * 400
+    assert not fd.check_evidence(
+        "quote", "x", current=f"start {text}end", prior=f"left {text}right"
+    )[0]
+
+
+def test_unchanged_deletion_does_not_verify_distant_context():
+    before = _diff("-marker\n+old\n")
+    after = before + "@@ -55 +55 @@\n marker\n+extra\n"
+    assert not fd.check_evidence("quote", "marker", current=after, prior=before)[0]

@@ -865,7 +865,7 @@ class Runner:
             # Recompute an existing verdict over the recovered inputs without
             # reopening rounds of questions the lead already closed.
             previous = self.data["calls"].get(key, {})
-            closing = number == rounds or "final" in (previous.get("value") or {})
+            closing = number == rounds or previous.get("final_only", False)
             prompt = f"{authority}. Consult {members}."
             if self.plan.seat(lead).tool == "antigravity-cli":
                 prompt += " Put the closing answer directly in final, without another JSON wrapper."
