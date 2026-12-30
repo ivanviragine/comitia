@@ -21,7 +21,7 @@ def test_concurrent_approvers(project):
         service.resume(folder, approve)
 
 
-@pytest.mark.parametrize("status", ["running", "starting", "done", "partial"])
+@pytest.mark.parametrize("status", ["running", "starting", "done"])
 def test_no_running_or_finished_resume(project, status):
     import os
 

@@ -876,6 +876,11 @@ def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
     return any(k != "synthesis" for k in turns)
 
 
+def attempts_left(call: dict[str, Any], allowance: int) -> int:
+    """The current recovery gets its own allowance, while usage counts every attempt."""
+    return allowance + int(call.get("retry_from", 0)) - int(call.get("attempts", 0))
+
+
 def schedule(
     spec: contract.Recipe,
     seats: list[PlanSeat],
@@ -893,7 +898,7 @@ def schedule(
             return False
         if call.get("state") == "started" and spec.roles[who].human:
             return False
-        return bool(call.get("skip") or call.get("attempts", 0) >= spec.attempts)
+        return bool(call.get("skip") or attempts_left(call, spec.attempts) <= 0)
 
     slots: dict[str, str] = {}
     lead, rounds = spec.lead_id, spec.exchange.max_rounds
@@ -1372,7 +1377,7 @@ def bind(
             demand: dict[str, dict[str, int]] = {}
             for key, who in slots.items():
                 call = calls_so_far.get(key, {})
-                left = spec.attempts - call.get("attempts", 0)
+                left = attempts_left(call, spec.attempts)
                 if (
                     speakers[who].human
                     or call.get("state") == "committed"

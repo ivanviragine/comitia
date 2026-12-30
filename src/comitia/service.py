@@ -180,7 +180,14 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
 
 def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) -> dict[str, Any]:
     """Quota preflight and approval must use the same remaining schedule."""
-    calls: dict[str, Any] = ledger.data["calls"]
+    calls: dict[str, Any] = dict(ledger.data["calls"])
+    writer = calls.get("synthesis", {})
+    if (
+        ledger.data["pending"] is None
+        and writer.get("state") == "failed"
+        and writer.get("failure_code") != "uncertain"
+    ):
+        calls["synthesis"] = dict(writer, skip=False, retry_from=writer["attempts"])
     if uncertain != "skip":
         return calls
     return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}
@@ -243,7 +250,7 @@ def _resume_work(
     ).items():
         call = calls.get(key, {})
         name = "private turn" if hidden else key
-        left = p.spec.attempts - call.get("attempts", 0)
+        left = plan.attempts_left(call, p.spec.attempts)
         human = p.seat(who).tool == "human"
         if call.get("state") == "committed":
             kept.append(name)
@@ -255,7 +262,7 @@ def _resume_work(
                 budget += left
     choices = []
     if lost:
-        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
+        if any(plan.attempts_left(calls[k], p.spec.attempts) > 0 for k in lost):
             choices.append("retry")
         choices.append("skip")
     if p.format == "delphi":
@@ -285,7 +292,7 @@ def preview_resume(
     p, inputs = records.verify(run)
     assert p.spec
     state = control.current_status(run.read_state())
-    if state not in {"interrupted", "waiting", "stopped", "failed"}:
+    if state not in {"interrupted", "waiting", "stopped", "failed", "partial"}:
         raise plan.PlanError("Run cannot resume")
     ledger = records.Ledger(run, require_existing=True)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
@@ -359,6 +366,7 @@ def resume(
             "waiting",
             "stopped",
             "failed",
+            "partial",
         }:
             raise plan.PlanError("Run cannot resume")
         lost = ledger.uncertain(p)
@@ -369,7 +377,8 @@ def resume(
                     "Uncertain agent calls. Check status and choose retry or skip."
                 )
             if uncertain == "retry" and all(
-                ledger.data["calls"][key]["attempts"] >= p.spec.attempts for key in lost
+                plan.attempts_left(ledger.data["calls"][key], p.spec.attempts) <= 0
+                for key in lost
             ):
                 raise plan.PlanError("No attempts left. Use --uncertain skip.")
         elif uncertain is not None:
@@ -402,6 +411,10 @@ def resume(
             raise plan.PlanError("Approval required")
         if reply is not None and pending["expires"] <= time.time():
             raise plan.PlanError("Stale or mismatched human reply")
+        projected = _project_calls(p, ledger, uncertain)
+        changed = projected != ledger.data["calls"]
+        if changed:
+            ledger.data["calls"] = projected
         for key in lost:
             ledger.data["calls"][key].update(
                 state="failed",
@@ -412,7 +425,7 @@ def resume(
             )
         if reply is not None:
             pending["reply"] = reply
-        if lost or reply is not None:
+        if changed or lost or reply is not None:
             ledger.save()
         run.update_state(
             status="starting",

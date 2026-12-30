@@ -11,7 +11,7 @@ from contextlib import contextmanager, suppress
 from typing import Any
 
 from comitia import locking, store, visibility
-from comitia.plan import Inputs, Plan, PlanError, _hash, has_contribution
+from comitia.plan import Inputs, Plan, PlanError, _hash, attempts_left, has_contribution
 from comitia.settings import Approval, effective_approval
 
 
@@ -232,13 +232,14 @@ class Ledger:
         attempts = call.get("attempts", 0)
         if call.get("state") == "started":
             raise store.StoreError(f"{key} has an uncertain outcome. No automatic replay.")
-        if call.get("state") == "committed" or attempts >= limit:
+        if call.get("state") == "committed" or attempts_left(call, limit) <= 0:
             raise store.StoreError(f"{key} cannot run again")
         # Keep observed session metadata across retries, never rejected answers.
         self.data["calls"][key] = {
             "role": role,
             "phase": phase,
             "attempts": attempts + 1,
+            "retry_from": call.get("retry_from", 0),
             "sessions": call.get("sessions", []),
             "attempt_ids": list(call.get("attempt_ids", [])) + ([attempt_id] if attempt_id else []),
             "refused_ids": list(call.get("refused_ids", [])),

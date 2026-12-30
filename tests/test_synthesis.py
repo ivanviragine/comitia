@@ -195,3 +195,26 @@ def test_damaged_writer_seal_keeps_status_without_requesting_a_reply(project):
     assert service.preview_resume(run)["refusals"]
     with pytest.raises(store.StoreError, match="exchange"):
         service.resume(run, lambda _: "terminal")
+
+
+def test_resume_retries_only_failed_synthesis_with_new_attempt_ids(project):
+    from test_delphi import build
+
+    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    assert runner.execute(run, ask=Responses("response", "{}", "{}"))["status"] == "partial"
+    assert "resume" in runner.report(run)["actions"]
+    original = records.Ledger(run)
+    sealed = original.data["sealed"]["digest"]
+    preview = service.preview_resume(run, preflight=enforced)
+    assert preview["kept"] == ["response-analyst"]
+    assert preview["todo"] == ["synthesis"] and preview["max_sessions"] == 2
+    service.resume(run, lambda _: "retry", preflight=enforced)
+    retry = Responses('{"choice":"yes","minutes":"ok","steps":"ship"}')
+    assert runner.execute(run, ask=retry)["status"] == "done"
+    assert len(retry.prompts) == 1
+    updated = records.Ledger(run)
+    assert updated.snapshot(sealed) == original.snapshot()
+    calls = updated.data["calls"]
+    assert calls["response-analyst"] == original.data["calls"]["response-analyst"]
+    assert calls["synthesis"]["attempts"] == 3
+    assert len(set(calls["synthesis"]["attempt_ids"])) == len(calls["synthesis"]["sessions"]) == 3

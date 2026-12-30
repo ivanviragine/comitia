@@ -130,11 +130,14 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
     ):
         actions.append("stop")
     recovery = None
-    if status in {"interrupted", "stopped", "failed", "waiting"}:
+    if status in {"interrupted", "stopped", "failed", "waiting"} or (
+        status == "partial" and ledger.data["calls"].get("synthesis", {}).get("state") == "failed"
+    ):
         uncertain = ledger.uncertain(plan)
         if uncertain:
             available = sum(
-                ledger.data["calls"][key]["attempts"] < plan.spec.attempts for key in uncertain
+                planning.attempts_left(ledger.data["calls"][key], plan.spec.attempts) > 0
+                for key in uncertain
             )
             names = ", ".join(uncertain) if plan.format != "delphi" else "private estimates"
             recovery = (
@@ -561,7 +564,9 @@ class Runner:
         if call.get("skip"):
             self.failures.append(key)
             return None
-        while call.get("attempts", 0) < self.spec.attempts or call.get("state") == "started":
+        while (
+            planning.attempts_left(call, self.spec.attempts) > 0 or call.get("state") == "started"
+        ):
             reminder = ""
             if not human and parse_json and call.get("failure_code") == "invalid_output":
                 # Never send rejected text or exception details back to another session.
@@ -597,7 +602,7 @@ class Runner:
                             **turn_action,
                         }
                     if call.get("failure_code") == "invalid_output":
-                        left = self.spec.attempts - call["attempts"]
+                        left = planning.attempts_left(call, self.spec.attempts)
                         self.data["pending"]["notice"] = (
                             f"The previous reply failed validation. Check the requested fields "
                             f"and allowed values. Remaining attempts: {left}."
@@ -712,7 +717,11 @@ class Runner:
                     raise PauseError("Stopped") from exc
                 if not retry:
                     break
-                if transient and call["attempts"] < self.spec.attempts and self.cancel.wait(1):
+                if (
+                    transient
+                    and planning.attempts_left(call, self.spec.attempts) > 0
+                    and self.cancel.wait(1)
+                ):
                     raise PauseError("Stopped") from exc
                 continue
             else:
