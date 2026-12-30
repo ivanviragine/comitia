@@ -136,7 +136,7 @@ def test_dismissing_and_checking_again(project: Project) -> None:
     service = make(project)
     first = service.start({**REQUEST, "plan_id": service.check(REQUEST)["plan"]["plan_id"]})["run"]
     finding = service.run(str(first))["report"]["findings"][0]["id"]
-    assert service.dismiss(str(first), finding, {"note": "by design"})["finding"]["dismissal"]
+    assert service.dismiss(str(first), finding, {})["finding"]["dismissal"]["note"] == ""
 
     again = {**REQUEST, "prior": str(first)}
     shown = service.check(again)

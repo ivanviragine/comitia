@@ -550,7 +550,7 @@ function planCard(result, { onApprove, origin }) {
       refused
         ? h("span", { class: "hint" }, "Change the recipe or the tools' setup, then show the plan again.")
         : result.can_approve
-          ? h("span", { class: "hint" }, `Runs exactly this plan: at most ${plan.max_sessions} sessions on your own accounts. If anything changes first, it asks again.`)
+          ? h("span", { class: "hint" }, `Runs exactly this plan: at most ${plan.max_sessions} sessions on your own accounts. If the inputs change, review the new plan.`)
           : h("span", { class: "hint" }, "This page is read-only."),
     ),
   );
@@ -719,7 +719,7 @@ function loadWorkspace() {
     project = data;
     document.title = `comitia · ${data.name}`;
     label.textContent = data.root;
-    note.textContent = "Start comitia ui in your terminal to approve runs and dismiss findings under this policy.";
+    note.textContent = "This page is read-only.";
     note.hidden = data.can_approve;
     return data;
   }).catch(error => {

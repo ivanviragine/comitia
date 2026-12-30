@@ -487,7 +487,7 @@ import sys
 from pathlib import Path
 from comitia import cli
 try:
-    cli._approve(Path.cwd(), "run", "Proceed?", approval="strict",
+    cli._approve("run", "Proceed?", approval="strict",
                  as_json=sys.argv[1] == "True", preview=lambda: "Checked plan")
 except cli.typer.Exit as exc:
     sys.exit(exc.exit_code)
@@ -601,23 +601,15 @@ def test_a_refused_plan_starts_nothing(commands: Project) -> None:
     assert "To run exactly this plan" not in checked.output
 
 
-def test_dismissing_needs_the_author(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(cli, "_confirm", lambda question: True)
-    runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", _check()["plan_id"]])
+def test_dismiss_without_a_reason_or_second_prompt(commands, monkeypatch):
+    _reviewed(commands, monkeypatch)
+    _strict(commands)
     monkeypatch.setattr(cli, "_interactive", lambda: False)
-
-    by_agent = runner.invoke(cmd.app, ["dismiss", "F2", "--note", "not needed"])
+    result = runner.invoke(cmd.app, ["dismiss", "F2"])
+    assert result.exit_code == 0 and _dismissals(commands) == {"F2": ""}
     noted = runner.invoke(cmd.app, ["note", "F1", "--text", "named an owner"])
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    by_author = runner.invoke(cmd.app, ["dismiss", "f2", "--note", "Panels stay."])
-    shown = runner.invoke(cmd.app, ["report"])
-
-    assert by_agent.exit_code == cli.EXIT_NOT_APPROVED
     assert noted.exit_code == 0 and "stays open until a check finds evidence" in noted.output
-    assert by_author.exit_code == 0
-    assert "Panels stay." in shown.output
-    assert "named an owner" in shown.output
+    assert "named an owner" in runner.invoke(cmd.app, ["report"]).output
 
 
 def _reviewed(commands: Project, monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -645,7 +637,7 @@ def _dismissals(commands: Project) -> dict[str, str | None]:
     }
 
 
-def test_one_approval_dismisses_several_findings_for_one_reason(
+def test_dismiss_several_findings_for_one_reason(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = _reviewed(commands, monkeypatch)
@@ -653,9 +645,7 @@ def test_one_approval_dismisses_several_findings_for_one_reason(
     result = runner.invoke(cmd.app, ["dismiss", "F1", "F2", "F3", "--note", "Out of scope."])
 
     assert result.exit_code == 0, result.output
-    [question] = asked
-    assert question.startswith("Dismiss these 3 findings?")
-    assert "F2 “Panels are out of scope”: Out of scope." in question
+    assert not asked
     assert _dismissals(commands) == dict.fromkeys(["F1", "F2", "F3"], "Out of scope.")
 
 
@@ -664,14 +654,16 @@ def test_a_file_dismisses_each_finding_with_its_own_note(
 ) -> None:
     asked = _reviewed(commands, monkeypatch)
     listed = commands.write(
-        "dismiss.txt", "# why each one goes\nF1: Owned since March.\n\nf3: Not this release.\n"
+        "dismiss.txt", "# why each one goes\nF1: Owned since March.\nF2\nf3: Not this release.\n"
     )
 
     result = runner.invoke(cmd.app, ["dismiss", "--from-file", str(listed)])
 
     assert result.exit_code == 0, result.output
-    assert len(asked) == 1
-    assert _dismissals(commands) == {"F1": "Owned since March.", "F3": "Not this release."}
+    assert not asked
+    assert _dismissals(commands) == {
+        "F1": "Owned since March.", "F2": "", "F3": "Not this release."
+    }
 
 
 @pytest.mark.parametrize(
@@ -679,7 +671,6 @@ def test_a_file_dismisses_each_finding_with_its_own_note(
     [
         (["F1", "F8", "F9", "--note", "x"], "No finding F8, F9 in run 1; nothing was changed."),
         (["F1", "f1", "--note", "x"], "F1 given more than once."),
-        (["F1"], "Give one or more finding IDs with --note TEXT, or --from-file PATH."),
     ],
 )
 def test_a_batch_with_a_problem_changes_nothing(

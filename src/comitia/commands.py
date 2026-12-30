@@ -69,7 +69,6 @@ def approve(
 ) -> service.Approve:
     def ask(policy: Approval) -> str:
         return cli._approve(
-            cli._root(),
             command,
             f"Approve {command}?",
             as_json=as_json,

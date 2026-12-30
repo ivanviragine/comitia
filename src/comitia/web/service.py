@@ -960,12 +960,6 @@ class Service:
 
     # -- sending findings out ----------------------------------------------------------
 
-    def _saved_policy(self, folder: store.RunFolder) -> Approval:
-        try:
-            return effective_approval(self._project_approval(), records.saved_approval(folder))
-        except (planning.PlanError, store.StoreError) as exc:
-            raise ApiError(409, str(exc)) from None
-
     def _composed(
         self, reference: str, payload: dict[str, Any], *, preview: bool = False
     ) -> tuple[store.RunFolder, posting.Post]:
@@ -1017,9 +1011,8 @@ class Service:
         folder, post = self._composed(reference, payload)
         if post.digest != payload.get("digest"):
             raise ApiError(409, "The post changed since it was shown. Look at it again.")
-        via = self._approved_via(self._saved_policy(folder))
         try:
-            url = posting.send(self.root, folder, post, approved_via=via)
+            url = posting.send(self.root, folder, post, approved_via="page confirmation")
         except locking.BusyError:
             raise ApiError(409, "Run is busy. Refresh the review before trying again.") from None
         except planning.PlanError as exc:
@@ -1043,7 +1036,6 @@ class Service:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
         folder = self._finished(reference)
-        self._approved_via(self._saved_policy(folder))
         try:
             updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
         except store.StoreError as exc:

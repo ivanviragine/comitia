@@ -598,7 +598,7 @@ def test_review_and_annotations(browser_page, project):
     expect(page.locator(".outcome")).to_contain_text("Checked by owner")
     page.get_by_text("Show as Markdown…").click()
     expect(page.get_by_text("Copy as Markdown")).to_be_visible()
-    page.once("dialog", lambda dialog: dialog.accept("No longer applicable"))
+    page.get_by_label("Dismissal reason for F1").fill("No longer applicable")
     page.get_by_text("Dismiss", exact=True).click()
     expect(page.locator(".outcome")).to_contain_text("No longer applicable")
     assert service.run(str(run.id))["report"]["findings"][0]["status"] == "dismissed"

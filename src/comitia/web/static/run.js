@@ -219,12 +219,12 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
   }
 
   function finding(item) {
-    function annotate(verb, key) {
-      return action(verb === "note" ? "Add note" : "Dismiss", "/findings/" + item.id + "/" + verb, () => {
-        const text = prompt(verb === "note" ? "What changed for " + item.id + "?" : "Why dismiss " + item.id + "?");
-        return text ? { [key]: text } : null;
-      }, complete && (verb === "note" || data.can_approve));
-    }
+    const reason = h("input", {placeholder:"Reason (optional)", "aria-label":"Dismissal reason for " + item.id});
+    const note = action("Add note", "/findings/" + item.id + "/note", () => {
+      const text = prompt("What changed for " + item.id + "?");
+      return text ? {text} : null;
+    }, complete);
+    const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
     return h("article", { class: "stack card" },
       h("h3", {}, item.id + " · " + item.title),
       h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
@@ -234,7 +234,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
         `/api/runs/${ref.run}/turns/${encodeURIComponent(ref.turn)}`,
         turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
       h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
-      h("div", {class:"row"}, annotate("note","text"), item.status === "open" ? annotate("dismiss","note") : null));
+      h("div", {class:"row"}, note, item.status === "open" ? [reason, dismiss] : null));
   }
   const state = data.recovery ? data.status + " · Choose how to recover"
     : data.turn_state === "queued" ? resumable ? "Reply queued · " + data.status + " · Resume to continue" : "Reply queued · waiting for the worker"

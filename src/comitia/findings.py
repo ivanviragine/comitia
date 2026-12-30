@@ -329,7 +329,7 @@ def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
         handle.write(line)
 
 
-def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
+def dismiss(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
     return dismiss_many(run, [(finding_id, note)])[0]
 
@@ -344,8 +344,6 @@ def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Fin
             raise FindingError("Choose one or more distinct findings.")
         entries = []
         for finding_id, note in pairs:
-            if not note.strip():
-                raise FindingError("A dismissal needs a note saying why.")
             finding = current.get(finding_id)
             if finding.status != "open":
                 raise FindingError(
