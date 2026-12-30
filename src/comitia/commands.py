@@ -40,6 +40,7 @@ app.command()(cli.runs)
 app.command()(cli.stop)
 app.command()(cli.note)
 app.command()(cli.dismiss)
+app.command()(cli.close)
 app.command()(cli.post)
 app.add_typer(cli.recipe_app, name="recipe")
 

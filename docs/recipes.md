@@ -92,7 +92,7 @@ On Windows, copy the entire command printed by `check`, including `--windows-arg
 | `providers` | Legacy | Ignored. The plan shows observed companies. An unknown or changed provider produces a notice and the tool still runs. |
 | `require_blocked` | `[]` | Additional restrictions beyond `file_edits` and `shell_writes`. Check that every tool can enforce them. |
 | `turn_timeout` | `900` | Seconds per agent attempt, 1–21,600. |
-| `attempts` | `2` | Total attempts per agent call, 1–4 including the first. Some failures such as rate limits stop early. |
+| `attempts` | `2` | Attempts per agent call, 1–4 including the first, renewed on explicit recovery. Some failures such as rate limits stop early. |
 
 Other restriction names are `shell_commands`, `hooks`, `mcp_tools`, `connectors`, `plugins`, `web` and `reads_outside_workspace`. The last one isolates roles from the project. Comitia requires it for AI synthesizers and AI Delphi respondents. Check the actual plan before approving access.
 
@@ -183,6 +183,14 @@ Use the original sealed run as the source. Ungrouped synthesis uses the original
 
 For a different grouping, request grouped findings from an eligible review that allows reuse of `claims`. For extraction from a discussion without findings, keep the original roles, lead and exchange and request only ungrouped findings. Use [`--prior`](../README.md#recovery-and-reuse) for a review of revised material.
 
+## Recover a partial panel
+
+Use `comitia resume RUN --check --json` for an optional preview of the remaining work. Once a tool is available again, use `comitia resume RUN` to retry known failures. Comitia keeps accepted turns, author decisions, attempt history and the sealed evidence used by earlier child runs. Only affected summaries refresh. Uncertain dispatches still offer a retry or skip choice.
+
+Resume uses the captured material and checks only unfinished seats. Installed version changes appear in the report. A pending reply stays valid until answered or superseded. The worker waits while a reader holds the handoff lock.
+
+For a new review with `--prior RUN` or `--prior last`, keep the role IDs, purpose, authority and exchange. The tool, model, effort and capacity candidates can change. Quote or deletion evidence may be short or repeated if it overlaps an edit in the same file or draft. Use `comitia close F3 --run RUN` or Close in the report to record an author resolution, separate from a verified vote.
+
 ## Rules that instructions cannot enforce
 
 1. Identify roles independently of model names. A lead can have its own seat or explicitly use a participant. Count that person once, exclude them from the other seats and never infer authority from ordering. Even when a participant and the synthesizer use the same model, synthesis starts a fresh session with its own instructions and permitted inputs.
@@ -190,7 +198,7 @@ For a different grouping, request grouped findings from an eligible review that 
 3. Resolve who can read each input and where it may flow. Limit prompts, workspaces, files, tools, extraction, retries, rendered results and saved-run reuse to the approved evidence. Carry restrictions through derived text. Shared turns may contain information relayed by a lead. Visibility controls delivery and cannot promise semantic secrecy or human forgetfulness.
 4. Show roles, access, provider exposure, session bounds, retries, human waits, outputs and data flows in the plan. Bind approval to that plan. If isolation cannot be enforced, refuse the configuration. An instruction to ignore sensitive material provides no isolation.
 5. Commit direct records before optional synthesis. Keep the source run, turn IDs, actual author, input references, policy, attempt and validation outcome for every result. Check references and structure programmatically. Neutrality, correctness and faithful paraphrase still require judgment.
-6. Treat the authored set as one unit. An invalid section invalidates the attempted set. Keep attempts restricted and never mix sections from different retries. Stop when the budget is exhausted. Reuse committed exchange records on retry. Changing the synthesizer, view or instructions requires a new plan.
+6. Check each claim and named section independently. Keep valid fragments provisional if a repair fails. The report names the gaps. A complete repair replaces provisional data. Direct records remain available.
 7. When grouping and prose are requested together, propose groups by claim reference in the same response. Comitia rejects missing, repeated or unknown claims and incorrect severity. The original findings remain in the ledger even when grouping fails. Prose may cite stable claim references. It cannot assign finding IDs or resolve findings.
 
 ## Why one synthesizer, and where it stops working

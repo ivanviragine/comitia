@@ -326,6 +326,23 @@ FROM_FILE = typer.Option(
 )
 
 
+def close(
+    finding: str,
+    note: str = typer.Option("", "--note", help="Optional explanation."),
+    run_ref: str = RUN_OPTION,
+    as_json: bool = JSON,
+) -> None:
+    """Mark a finding resolved by the author."""
+    try:
+        folder = store.find_run(_root(), run_ref)
+        _targets(folder, [(finding, note)], as_json=as_json, optional=True)
+        updated = fd.close(folder, finding, note)
+    except (fd.FindingError, store.StoreError) as exc:
+        _fail(str(exc), as_json=as_json)
+    runner.write(folder)
+    _out(as_json, updated.model_dump(mode="json"), f"{updated.id} closed by author.")
+
+
 def dismiss(
     findings: list[str] | None = FINDINGS,
     note: str | None = typer.Option(None, "--note", help="Optional reason for dismissal."),

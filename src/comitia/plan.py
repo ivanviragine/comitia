@@ -1361,7 +1361,9 @@ def bind(
                 variants = list(dict.fromkeys(choices))
                 # Never change the approved occupant on resume, or attribute a
                 # recheck or extracted finding to a different reviewer.
-                fixed = approved_plan or (parent if who != contract.SYNTHESIZER_ID else None)
+                fixed = approved_plan or (
+                    parent if prior is None and who != contract.SYNTHESIZER_ID else None
+                )
                 if fixed:
                     pinned = fixed.seat(who)
                     variants = [

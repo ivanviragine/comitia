@@ -1032,12 +1032,15 @@ class Service:
             raise ApiError(409, "Wait until the run finishes to annotate findings.")
         return folder
 
-    def dismiss(self, reference: str, finding: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def dismiss(
+        self, reference: str, finding: str, payload: dict[str, Any], *, close: bool = False
+    ) -> dict[str, Any]:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
         folder = self._finished(reference)
         try:
-            updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
+            decide = fd.close if close else fd.dismiss
+            updated = decide(folder, finding, str(payload.get("note") or ""))
         except store.StoreError as exc:
             raise ApiError(409, str(exc)) from None
         except fd.FindingError as exc:

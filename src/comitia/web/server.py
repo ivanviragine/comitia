@@ -99,6 +99,11 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
     ),
     (
         "POST",
+        re.compile(r"/api/runs/(\d+)/findings/([^/]+)/close"),
+        lambda s, a, p: s.dismiss(a[0], a[1], p, close=True),
+    ),
+    (
+        "POST",
         re.compile(r"/api/runs/(\d+)/findings/([^/]+)/note"),
         lambda s, a, p: s.note(a[0], a[1], p),
     ),

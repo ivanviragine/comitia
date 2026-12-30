@@ -336,6 +336,16 @@ outputs:
     )
     assert not next_plan.refusals
     assert sum(pool.sessions for pool in next_plan.capacity.pools) == 1
+    changed = contract.parse(spec.model_dump_json().replace('"grok-4.7"', '"custom"'))
+    changed.participants["reader"] = changed.participants["reader"].model_copy(
+        update={"tool": "codex", "capacity_candidates": ()}
+    )
+    for ref in ("last", first.id):
+        fresh, _ = plan.bind(
+            project.root, "panel", changed, material, prior=ref, preflight=enforced
+        )
+        assert not fresh.refusals and fresh.seat("reader").tool == "codex"
+
 
 
 @pytest.mark.parametrize("role", ["synthesizer", "delphi"])

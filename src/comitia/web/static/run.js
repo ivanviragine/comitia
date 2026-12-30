@@ -222,16 +222,18 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
       return text ? {text} : null;
     }, complete);
     const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
+    const close = action("Close", "/findings/" + item.id + "/close", () => ({note: reason.value}), complete && data.can_approve);
     return h("article", { class: "stack card" },
       h("h3", {}, item.id + (item.provisional ? " · Provisional" : "") + " · " + item.title),
       h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
+      item.closure ? h("p", {}, "Closed by author", item.closure.text ? " · " + item.closure.text : "") : null,
       h("p", {}, item.detail),
       item.turns.map(ref => inspect(
         `Run ${ref.run} · ${ref.participant} · ${ref.turn}`,
         `/api/runs/${ref.run}/turns/${encodeURIComponent(ref.turn)}`,
         turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
       h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
-      h("div", {class:"row"}, note, item.status === "open" ? [reason, dismiss] : null));
+      h("div", {class:"row"}, note, item.status === "open" ? [reason, close, dismiss] : null));
   }
   const state = data.recovery ? data.status + " · Choose how to recover"
     : data.turn_state === "queued" ? resumable ? "Reply queued · " + data.status + " · Resume to continue" : "Reply queued · waiting for the worker"

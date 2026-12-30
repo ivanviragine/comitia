@@ -600,7 +600,8 @@ def test_live_feed_preserves_rows(browser_page, project):
     assert first.evaluate("node => node.isConnected")
 
 
-def test_review_and_annotations(browser_page, project):
+@pytest.mark.parametrize("action", ["Dismiss", "Close"])
+def test_review_and_annotations(browser_page, project, action):
     from test_claims import CLAIM, REVIEW
     from test_runner import prepare
 
@@ -616,9 +617,10 @@ def test_review_and_annotations(browser_page, project):
     page.get_by_text("Show as Markdown…").click()
     expect(page.get_by_text("Copy as Markdown")).to_be_visible()
     page.get_by_label("Dismissal reason for F1").fill("No longer applicable")
-    page.get_by_text("Dismiss", exact=True).click()
+    page.get_by_text(action, exact=True).click()
     expect(page.locator(".outcome")).to_contain_text("No longer applicable")
-    assert service.run(str(run.id))["report"]["findings"][0]["status"] == "dismissed"
+    expected = "dismissed" if action == "Dismiss" else "resolved"
+    assert service.run(str(run.id))["report"]["findings"][0]["status"] == expected
 
 
 @pytest.mark.parametrize("publish", [False, True])

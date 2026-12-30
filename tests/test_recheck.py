@@ -507,3 +507,39 @@ def test_prior_last_matches_a_pre_upgrade_explicit_uppercase_path(project):
         preflight=fake_preflight,
     )
     assert current.prior == earlier.id
+
+
+@pytest.mark.parametrize("prior", ["last", "id"])
+def test_new_tool_rechecks_repeated_short_evidence_and_records_file(project, prior):
+    paths = [project.write("first.md", "x"), project.write("second.md", "y")]
+    first = prepare(project, REVIEW, material=paths)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    paths[1].write_text("x")
+    updated = REVIEW.replace("tool: claude", "tool: codex")
+    ref = first.id if prior == "id" else prior
+    second = prepare(project, updated, material=paths, prior=ref)
+    assert records.verify_plan(second).seat("reader").tool == "codex"
+    vote = {"F1": {"verdict": "fixed", "reason": "changed", "text": "x"}}
+    assert runner.execute(second, ask=Responses("[]", json.dumps(vote)))["status"] == "done"
+    finding = fd.load(second).get("F1")
+    assert finding.status == "resolved" and finding.evidence.file == "second.md"
+    assert finding.evidence.turn.participant == "reader"
+
+
+def test_author_can_close_a_finding_without_fabricating_evidence(project):
+    from typer.testing import CliRunner
+
+    from comitia import commands
+
+    path, first = original(project)
+    result = CliRunner().invoke(
+        commands.app, ["close", "F1", "--note", "covered elsewhere", "--run", str(first.id)]
+    )
+    assert result.exit_code == 0, result.output
+    assert fd.load(first).get("F1").closure.text == "covered elsewhere"
+    second = prepare(project, REVIEW, material=[path], prior="last")
+    assert runner.execute(second, ask=Responses("[]"))["status"] == "done"
+    finding = fd.load(second).get("F1")
+    assert finding.status == "resolved" and finding.evidence is None
+    assert finding.closure.text == "covered elsewhere"
+    assert "Closed by author" in second.report_md.read_text()

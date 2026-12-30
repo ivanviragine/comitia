@@ -155,7 +155,7 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
     if status in {"done", "partial"} and ledger.reusable and plan.source is None:
         actions.append("reuse")
     if status in {"done", "partial"} and "findings" in plan.spec.kinds and run.findings.is_file():
-        actions.extend(["note", "dismiss"])
+        actions.extend(["note", "dismiss", "close"])
         if plan.format == "independent" or plan.visibility == "shared":
             actions.append("export")
             if plan.destination:
@@ -241,6 +241,8 @@ def _finding_text(items: list[Row]) -> str:
         lines.extend(f"> {quote}" for quote in item["quotes"])
         if evidence := item["evidence"]:
             lines.append(f"Evidence ({evidence['kind']}) · {evidence['text']}")
+        if closure := item.get("closure"):
+            lines.append("Closed by author" + (f" · {closure['text']}" if closure["text"] else ""))
         if dismissal := item["dismissal"]:
             lines.append(f"Dismissed · {dismissal['note']}" if dismissal["note"] else "Dismissed")
         lines.extend(f"Note · {note['text']}" for note in item["notes"])
@@ -1227,7 +1229,7 @@ def execute(
         reason = None
         try:
             runner.execute()
-            review.carry_dismissals(runner)
+            review.carry_decisions(runner)
             primary = runner.spec.primary
             if (
                 not runner.failures

@@ -194,7 +194,7 @@ def test_evidence_is_checked_against_both_copies() -> None:
         check("quote", "Gate 1 ships")[1] == "the quoted text was already in the earlier material"
     )
     assert check("deletion", "Gate 1 ships")[0] is False
-    assert check("quote", "1 March")[0] is False  # too short to be evidence
+    assert check("quote", "1 March")[0] is True
     assert fd.check_evidence("quote", current, current=current, prior=current)[0] is False
     assert fd.check_evidence("quote", current, current=current, prior=None)[0] is False
 
@@ -1087,3 +1087,18 @@ def test_a_file_comitia_may_not_use_is_named_with_what_to_do(
         assert "/home/me/.comitia/projects/p" in said and "outside the sandbox" in said
         assert "Traceback" not in said
     assert json.loads(said)["error"].startswith("comitia was not allowed")
+
+
+def test_repeated_quotes_and_deletions_only_match_a_changed_passage():
+    before = "left x right x"
+    after = "left x right y"
+    assert fd.check_evidence("deletion", "x", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "x", current=before, prior=after)[0]
+    assert not fd.check_evidence("quote", "x", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "left", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "", current=after, prior=before)[0]
+
+
+def test_contiguous_diff_hunks_can_verify_one_quote():
+    after = _diff("+one\n", "+two\n").replace("@@ -1 +1 @@\n+two", "@@ -2 +2 @@\n+two")
+    assert fd.check_evidence("quote", "one two", current=after, prior=_diff("+one\n"))[0]
