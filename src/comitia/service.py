@@ -152,7 +152,7 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     p, inputs = records.verify(run)
     assert p.spec
     latest = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
-    if latest != run.read_state().get("approval"):
+    if latest != effective_approval(run.read_state()["approval"], None):
         raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
     ledger = records.Ledger(run, require_existing=True)

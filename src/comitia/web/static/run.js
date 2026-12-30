@@ -276,7 +276,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
     h("p", {class:"muted", role:"status"}, state),
     data.reason ? h("p", { class: "notice" }, data.reason) : null,
     data.diagnostics.map(message => h("p", {class:"notice"}, message)),
-    !data.can_approve && !complete ? h("p", {class:"notice"}, "Approval unavailable. Open comitia ui from your terminal.") : null,
+    !data.can_approve && !complete ? h("p", {class:"notice"}, "This page is read-only.") : null,
     !complete ? h("div", {class:"live-turns","aria-live":"polite"}) : null,
     controls,
     data.termination ? h("p", { class: "hint" }, data.termination) : null,

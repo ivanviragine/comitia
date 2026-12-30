@@ -82,7 +82,7 @@ export function policy(spec,project,paint) {
     h("p",{class:"hint"},"Requested access only. The checked plan applies project policy, earlier restrictions and tool capabilities."),
     h("div",{class:"grid g2"},number("Turn timeout in seconds",spec,"turn_timeout",900,1,21600),
       number("Attempts per turn",spec,"attempts",2,1,4),
-      choose("Approval",["","host","strict","none"],spec.approval||"",v=>{if(v)spec.approval=v;else delete spec.approval;},v=>v||"Project default"),
+      choose("Approval",["","strict","none"],spec.approval==="host"?"none":spec.approval||"",v=>{if(v)spec.approval=v;else delete spec.approval;},v=>v||"Project default"),
       choose("Provider access",["default","limit"],limit?"limit":"default",v=>{
         if(v==="limit")spec.providers=[];else delete spec.providers;paint();
       },v=>v==="limit"?"Only selected providers":"No additional restriction")),

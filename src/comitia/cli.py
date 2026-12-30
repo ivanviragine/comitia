@@ -46,8 +46,9 @@ def _fail(message: str, *, code: int = EXIT_ERROR, as_json: bool = False) -> NoR
 
 
 def _interactive() -> bool:
-    """Whether the user is at this terminal. One a coding agent may have made does not count."""
-    return host.interactive_terminal()
+    return sys.stdin is not None and sys.stdin.isatty() and (
+        _prompt_stderr() or (sys.stdout is not None and sys.stdout.isatty())
+    )
 
 
 def _prompt_stderr() -> bool:
@@ -87,17 +88,9 @@ def _approve(
     approval: Approval,
     preview: Callable[[], str] | None = None,
 ) -> str:
-    """Get approval as the policy says, or refuse; returns how it was given.
-
-    ``none``: nobody is asked. ``host``: the user's terminal asks; under a coding agent,
-    the host's own permission flow already decided, in whatever mode the user set.
-    ``strict``: only the user's own prompt counts, this terminal or a host's explicit
-    ``ask`` rule, and everything that could get around that rule is refused.
-    """
-    if approval == "none":
-        return "approval: none (.comitia.yml)"
-    if reason := host.grok_approval_refusal(command):
-        _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
+    """Ask once only when requested by the project or recipe."""
+    if approval != "strict":
+        return f"direct {command} command"
     if _interactive():
         if as_json and not _prompt_stderr():
             _fail(
@@ -110,29 +103,11 @@ def _approve(
         if not _confirm(question):
             _fail("Not approved; nothing ran.", code=EXIT_NOT_APPROVED, as_json=as_json)
         return "the terminal"
-    if approval == "host":
-        if host.under_agent():
-            # An unreadable parent also makes under_agent() return True.
-            agent = host.agent_name()
-            if agent is None:
-                _fail(
-                    "Cannot verify host approval. "
-                    "Use a terminal with readable process information or a recognized host.",
-                    code=EXIT_NOT_APPROVED,
-                    as_json=as_json,
-                )
-            return f"the host's own permission flow ({agent})"
-        _fail(
-            f"Nobody here can approve `comitia {command}`: no terminal and no coding agent. "
-            "Set `approval: none` in .comitia.yml to run unattended.",
-            code=EXIT_NOT_APPROVED,
-            as_json=as_json,
-        )
-    # The command as given, so a host's rules judge exactly what is about to run.
-    reason = host.refusal(root, command, invocation=[host.COMMAND, *sys.argv[1:]])
-    if reason is None:
-        return host.approved_via()
-    _fail(reason, code=EXIT_NOT_APPROVED, as_json=as_json)
+    _fail(
+        f"Strict approval requires a terminal for comitia {command}. You can also use comitia ui.",
+        code=EXIT_NOT_APPROVED,
+        as_json=as_json,
+    )
 
 
 def _material(
@@ -557,107 +532,45 @@ def note(
 def setup(
     as_json: bool = JSON,
     preview: bool = typer.Option(False, "--preview", help="Show planned changes without writing."),
-    skill_only: bool = typer.Option(False, "--skill-only", help="Write only the discussion skill."),
+    skill_only: bool = typer.Option(False, "--skill-only", hidden=True),
+    remove_rules: bool = typer.Option(
+        False, "--remove-rules", help="Remove legacy Comitia rules and hooks."
+    ),
     target_host: str = typer.Option(
         "all", "--host",
         help="Target claude, codex, antigravity (antigravity-cli / agy), cursor, grok, or all."
     ),
     force: bool = typer.Option(
-        False, "--force", help="Replace a differing skill with --skill-only."
+        False, "--force", help="Replace a differing skill."
     ),
 ) -> None:
-    """Install the discuss skill and optionally configure host approvals."""
+    """Install the discuss skill, or remove rules from older versions."""
     root = _root()
-    if target_host == "antigravity-cli":
+    if target_host in ("antigravity-cli", "agy"):
         target_host = "antigravity"
-    installers = {
-        "claude": host.setup_claude,
-        "codex": host.setup_codex,
-        "antigravity": host.setup_antigravity,
-        "cursor": host.setup_cursor,
-        "grok": host.setup_grok,
-    }
-    if target_host != "all" and target_host not in installers:
-        _fail(
-            f"Unknown host {target_host!r}. Choose from: {', '.join(installers)}, all.",
-            as_json=as_json,
-        )
-    targets = list(installers) if target_host == "all" else [target_host]
-    if skill_only:
-        try:
-            changes = host.setup_skills(root, targets, force=force, preview=preview)
-        except host.HostError as exc:
-            _fail(str(exc), as_json=as_json)
-        text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
-        info = {"project": str(root), "changes": changes, "skill_only": True}
-        if preview:
-            info["preview"] = True
-            text = "Preview only. No files written.\n" + text
-        _out(as_json, info, text)
-        return
-    if force:
-        _fail("--force requires --skill-only.", as_json=as_json)
-
-    approval = _approval_policy(root, as_json=as_json)
-    strict = approval == "strict"
+    if target_host != "all" and target_host not in host.HOSTS:
+        _fail(f"Unknown host {target_host!r}. Choose from: {', '.join(host.HOSTS)}, all.",
+              as_json=as_json)
+    targets = host.HOSTS if target_host == "all" else (target_host,)
     try:
-        changes = [
-            change for target in targets
-            for change in installers[target](root, strict=strict, preview=preview)
-        ]
-    except PermissionError as exc:
-        _fail(_not_permitted(exc), as_json=as_json)
+        if remove_rules:
+            changes = host.remove_rules(root, targets, preview=preview)
+        else:
+            changes = host.setup_skills(root, targets, force=force, preview=preview)
     except (host.HostError, OSError, RuntimeError) as exc:
         _fail(str(exc), as_json=as_json)
     text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
-    # Only under `strict` does a run need the plain command a host's rule asks about.
-    warning = host.path_warning() if strict else None
-    if warning:
-        text += f"\n! {warning}"
-    note = None if strict else _setup_note(approval)
-    if target_host == "grok":
-        note = "For required approvals, use a terminal or the Comitia page with Grok Build."
-    if note:
-        text += f"\n{note}"
-    data: dict[str, Any] = {
-        "project": str(root),
-        "changes": changes,
-        "warnings": [warning] if warning else [],
-        "approval": approval,
-        "note": note,
-    }
     if preview:
-        data["preview"] = True
         text = "Preview only. No files written.\n" + text
-    _out(as_json, data, text)
+    _out(as_json, {"project": str(root), "changes": changes, "preview": preview,
+                   "skill_only": not remove_rules}, text)
 
 
-def _setup_note(approval: Approval) -> str:
-    """What `setup` says when it installs no approval rules or hooks."""
-    if approval == "none":
-        return (
-            "approval is `none`. Comitia permits unattended runs unless a recipe or saved "
-            "input requires approval. Existing host rules still apply."
-        )
-    return (
-        f"approval is `{approval}`: comitia follows your host's own permission settings. "
-        "For a prompt before every run, add a rule in your host, or set `approval: strict` "
-        "in .comitia.yml and run `comitia setup` again."
-    )
-
-
-def hook(
-    dialect: str = typer.Argument(
-        "", help="The host's hook dialect, past Claude Code's: antigravity or cursor."
-    ),
-) -> None:
-    """The host's hook before a tool runs, installed by `setup`: refuses a wrapped comitia
-    command (and, under Antigravity or Cursor, asks about the plain one)."""
-    if dialect and dialect not in host.DIALECTS:
-        _fail(f"Unknown hook dialect `{dialect}`: use {', '.join(host.DIALECTS)}.")
-    decision = host.hook_decision(sys.stdin.read(), dialect or None)
-    if decision is not None:
-        typer.echo(json.dumps(decision))
+def hook(dialect: str = typer.Argument("", help="Legacy host hook dialect.")) -> None:
+    """Compatibility for old installations. Remove with comitia setup --remove-rules."""
+    sys.stdin.read()
+    if dialect == "cursor":
+        typer.echo("{}")
 
 
 def ui(
@@ -667,33 +580,13 @@ def ui(
     """Open the page: start reviews, watch them, read reports, edit recipes."""
     from comitia import web
 
-    # The UI prints its approval-capable URL to stdout. Keep requiring that
-    # stream to be a terminal even when CLI prompts can go to stderr.
     interactive = sys.stdout is not None and sys.stdout.isatty() and _interactive()
-    root = _root()
-    # Under `host` and `none` the host let `comitia ui` start, as it lets any command.
-    policy = _approval_policy(root, as_json=False)
-    can_approve = (
-        interactive
-        or policy == "none"
-        or (
-            policy == "host"
-            and host.agent_name() is not None
-            and not host.grok_approval_refusal("ui")
-        )
-    )
-    service = web.Service(root, can_approve=can_approve, from_terminal=interactive)
+    service = web.Service(_root(), can_approve=True)
     try:
         server = web.serve(service, port=port)
     except OSError as exc:
         _fail(f"Could not listen on port {port}: {exc}")
     typer.echo(f"comitia for {service.root}\n  {server.url()}\nCtrl+C stops it.")
-    if not can_approve:
-        typer.echo(
-            "Started without a terminal of yours (by an agent, say): the page shows "
-            "everything, but cannot start a run or dismiss a finding.",
-            err=True,
-        )
     if interactive and not no_open:
         import webbrowser
 

@@ -223,6 +223,7 @@ def test_terminal_displays_locked_work_before_approval(project, monkeypatch):
     ledger.finish("response-reader", value="PRIVATE")
     ledger.begin("response-peer", "peer", "response", 2)
     run.update_state(status="stopped")
+    project.write(".comitia.yml", "approval: strict")
     monkeypatch.setattr(cli, "_interactive", lambda: True)
 
     def decline(question):
@@ -253,6 +254,7 @@ def test_interactive_resume_does_not_reveal_private_schedule(project, monkeypatc
 
     run = prepare(project, BUNDLE)
     assert runner.execute(run, ask=Responses("PRIVATE"))["status"] == "waiting"
+    project.write(".comitia.yml", "approval: strict")
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
@@ -270,6 +272,7 @@ def test_terminal_skip_prunes_unreachable_chair_dispatches(project, monkeypatch)
     ledger = records.Ledger(run)
     ledger.begin("lead-0", "lead", "dispatch", 2)
     run.update_state(status="stopped")
+    project.write(".comitia.yml", "approval: strict")
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_confirm", lambda _: False)
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--uncertain", "skip"])

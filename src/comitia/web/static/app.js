@@ -551,7 +551,7 @@ function planCard(result, { onApprove, origin }) {
         ? h("span", { class: "hint" }, "Change the recipe or the tools' setup, then show the plan again.")
         : result.can_approve
           ? h("span", { class: "hint" }, `Runs exactly this plan: at most ${plan.max_sessions} sessions on your own accounts. If anything changes first, it asks again.`)
-          : h("span", { class: "hint" }, "This plan requires approval from a terminal. Start comitia ui in your terminal."),
+          : h("span", { class: "hint" }, "This page is read-only."),
     ),
   );
 }
@@ -601,7 +601,7 @@ async function viewSetup(mine) {
   if (mine !== view) return;
   const host = project.host;
   const strict = project.approval === "strict";
-  const configured = host.skill_installed && (!strict || host.asks_before_runs);
+  const configured = host.skill_installed;
   const mark = (ok, yes, no) => h("p", { class: "row" }, h("span", { class: `dot ${ok ? "done" : "failed"}` }), ok ? yes : no);
   const result = h("div", {});
   const button = h("button", { class: configured ? "" : "primary", type: "button" },
@@ -633,23 +633,14 @@ async function viewSetup(mine) {
       h("h3", {}, "Use it from Claude Code"),
       h("p", { class: "muted" }, "Ask Claude Code to review a document or convene a panel. Check the plan before starting."),
       mark(host.skill_installed, "The current discuss skill is installed.", "Install or update the discuss skill in this project."),
-      strict ? mark(host.asks_before_runs, "Claude Code prompts for approval and blocks wrapped commands.",
-        "Set up the approval rules and hook before using strict mode from Claude Code.")
-        : h("p", { class: "small" }, project.approval === "none"
-          ? "This project allows unattended runs. Existing host rules still apply."
-          : "Claude Code uses its own permission settings. A recipe can require strict approval."),
+      h("p", { class: "small" }, strict ? "Confirm once before starting a run." : "Runs start directly unless the recipe requests confirmation."),
       mark(host.on_path, "Comitia is on PATH.", host.install_help),
       h("div", {}, button),
       result,
-      h("p", { class: "hint" }, "Claude Code applies a project's rules only after you accept its trust dialog there, so open it in this project once."),
     ),
     h("section", { class: "card stack" },
       h("h3", {}, "This page"),
-      mark(project.can_approve,
-        project.from_terminal
-          ? "You started this page in a terminal and can approve runs here."
-          : "You can approve runs here unless the plan requires strict approval. Start comitia ui in your terminal for strict plans.",
-        "Start comitia ui in your terminal to approve actions under the current policy."),
+      mark(project.can_approve, "You can start runs here.", "This page is read-only."),
       h("dl", { class: "kv" },
         h("dt", {}, "Project"), h("dd", {}, h("code", {}, project.root)),
         h("dt", {}, "Runs are kept in"), h("dd", {}, h("code", {}, project.store)),

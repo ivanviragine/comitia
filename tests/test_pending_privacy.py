@@ -457,7 +457,7 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     from test_scenarios import _installed_version
     from typer.testing import CliRunner
 
-    from comitia import cli, commands, host, plan
+    from comitia import cli, commands, plan
 
     text = DIRECT.replace("reader:", "hidden_role:").replace(
         "exchange:", "  other: {human: true}\nexchange:"
@@ -469,14 +469,14 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     monkeypatch.setattr(cli, "_interactive", lambda: not hosted)
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: not hosted)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
-    monkeypatch.setattr(host, "under_agent", lambda env=None: hosted)
+    project.write(".comitia.yml", "approval: strict")
     if hosted:
         monkeypatch.setenv("CODEX_THREAD_ID", "test")
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
     assert result.exit_code == cli.EXIT_NOT_APPROVED
     combined = result.stdout + result.stderr
-    assert "1.0.2" in combined and "hidden_role" not in combined
-    assert ("--confirm-versions" in combined) == hosted
+    assert "hidden_role" not in combined
+    assert ("requires a terminal" if hosted else "1.0.2") in combined
     assert runner.report(run)["pending"] == pending
 
     def unavailable(request):

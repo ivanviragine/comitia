@@ -620,9 +620,9 @@ def _preview(text: str, limit: int = 100) -> str:
 
 
 _APPROVAL_MEANS: dict[str, str] = {
-    "host": "the host's own permission flow decides",
+    "host": "legacy host setting",
     "none": "runs without asking",
-    "strict": "only your own prompt counts",
+    "strict": "confirm once on the terminal or page",
 }
 
 
