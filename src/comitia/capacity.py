@@ -8,6 +8,7 @@ from datetime import datetime
 from itertools import product
 from math import prod
 from pathlib import Path
+from random import Random
 from typing import TYPE_CHECKING, Literal
 
 from crossby import api
@@ -77,10 +78,16 @@ def observations(
             api.CapacityPreview(target=target, status="unknown", reason="Quota probe failed.")
             for target in targets
         ]
-    return dict(zip(targets, readings, strict=True))
+    known = {reading.target: reading for reading in readings}
+    for target in targets:
+        if target not in known:
+            known[target] = api.CapacityPreview(
+                target=target, status="unknown", reason="Quota reading unavailable."
+            )
+    return known
 
 
-def eligible(reading: api.CapacityPreview | None) -> bool:
+def has_headroom(reading: api.CapacityPreview | None) -> bool:
     return (
         reading is not None
         and reading.status == "available"
@@ -199,6 +206,13 @@ def rank(panel: PanelCapacity) -> tuple[bool, int, float]:
 
 def describe(panel: PanelCapacity) -> list[str]:
     lines: list[str] = []
+    if panel.exceeded:
+        scope = (
+            "The sampled assignment"
+            if panel.searched_allocations != panel.total_allocations
+            else "Estimated demand"
+        )
+        lines.append(f"{scope} exceeds current quota. The selected tools will still run.")
     if (
         panel.searched_allocations is not None
         and panel.total_allocations is not None
@@ -206,7 +220,7 @@ def describe(panel: PanelCapacity) -> list[str]:
     ):
         lines.append(
             f"Compared {panel.searched_allocations} of {panel.total_allocations} allocations. "
-            "Use fewer alternatives so every allocation can be compared."
+            "Showing the best sampled assignment."
         )
     for pool in panel.pools:
         kind = pool.unit.replace("_", " ")
@@ -281,8 +295,6 @@ def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
     current = target(seat, path, kind)
     probe = Load(seat=seat.id, target=current, sessions=1)
     reading = observations([probe], estimate_runs=False)[current]
-    if not eligible(reading):
-        raise LaunchRefusedError("Quota unavailable for the approved binding. Check again.")
     return reading
 
 
@@ -315,90 +327,76 @@ class Option:
 
 def allocate(
     groups: list[list[Option]],
-    required: set[str],
     demand: dict[str, dict[str, int]],
     refusals: list[str],
-    *,
-    pinned: bool,
 ) -> tuple[tuple[Option, ...], PanelCapacity]:
     """Compare complete assignments so seats on the same account compete for headroom."""
     for group in groups:
         for option in group:
             option.prepare(demand.get(option.seat.id, {}))
     readings = observations([load for group in groups for option in group for load in option.loads])
-    unavailable: list[str] = []
     viable_groups = []
     for group in groups:
-        who = group[0].seat.id
-        viable = [
-            option
-            for option in group
-            if not option.refusals
-            and (
-                who not in required
-                or all(load.target and eligible(readings[load.target]) for load in option.loads)
-            )
-        ]
+        viable = [option for option in group if not option.refusals]
         if not viable:
             refusals.extend(dict.fromkeys(reason for o in group for reason in o.refusals))
-            if who in required:
-                for option in group:
-                    for load in option.loads:
-                        if load.target is None or eligible(readings[load.target]):
-                            continue
-                        reading = readings[load.target]
-                        detail = reading.reason or "No verified remaining quota."
-                        unavailable.append(
-                            f"{who} · {option.seat.tool} · {option.seat.model} · {detail}"
-                        )
-                if (
-                    demand.get(who)
-                    and all(o.seat.folder == "own" and not o.seat.project for o in group)
-                    and not any(
-                        load.target and readings[load.target].windows
-                        for o in group
-                        for load in o.loads
-                    )
-                ):
-                    refusals.append(
-                        f"{who}: no candidate combines workspace isolation with verified quota. "
-                        "For Claude Code, check the Claude.ai login and use explicit "
-                        "Sonnet or Opus model IDs. "
-                        "Remove capacity_candidates to use a fixed tool that enforces "
-                        "isolation. Check the new plan."
-                    )
-                    viable_groups.append(group[:1])
-                    continue
-                refusals.append(
-                    f"{who}: approved binding lacks verified headroom. Check again."
-                    if pinned
-                    else f"{who}: no candidate passed preflight with verified headroom."
-                )
             viable = group[:1]
         viable_groups.append(viable)
 
     def evidence(options: tuple[Option, ...]) -> PanelCapacity:
         return assess([load for choice in options for load in choice.loads], readings)
 
-    total = prod(len(group) for group in viable_groups)
-    if total > MAX_CAPACITY_ALLOCATIONS:
-        refusals.append(
-            f"{total} allocations exceed the exact preview limit of "
-            f"{MAX_CAPACITY_ALLOCATIONS}. Narrow the candidate lists and check again."
+    def priority(options: tuple[Option, ...]) -> tuple[bool, float, int, int, float]:
+        panel = evidence(options)
+        exceeded, unknown, pressure = rank(panel)
+        unavailable = sum(
+            not has_headroom(readings[load.target])
+            for option in options for load in option.loads if load.target
         )
-        chosen = tuple(group[0] for group in viable_groups)
-        searched = 0
+        # Compare the estimated uncovered sessions, not the size of the pool.
+        shortfalls: dict[tuple[str, ...], float] = {}
+        for pool in panel.exceeded:
+            # The same sessions may draw on both weekly and hourly windows.
+            seats = tuple(pool.seats)
+            missing = (
+                pool.sessions * (pool.demand - (pool.remaining or 0)) / pool.demand
+                if pool.demand else pool.sessions
+            )
+            shortfalls[seats] = max(shortfalls.get(seats, 0), missing)
+        return exceeded, sum(shortfalls.values()), unavailable, unknown, pressure
+
+    total = prod(len(group) for group in viable_groups)
+    searched = min(total, MAX_CAPACITY_ALLOCATIONS)
+
+    def assignment(index: int) -> tuple[Option, ...]:
+        # Address one point in the Cartesian product without expanding it.
+        choices = []
+        for group in reversed(viable_groups):
+            index, offset = divmod(index, len(group))
+            choices.append(group[offset])
+        return tuple(reversed(choices))
+
+    if searched == total:
+        chosen = min(product(*viable_groups), key=priority)
     else:
-        chosen = min(product(*viable_groups), key=lambda options: rank(evidence(options)))
-        searched = total
+        # Seed the sample with locally available choices. Preserve the
+        # configured order when availability is tied or unknown.
+        for group in viable_groups:
+            group.sort(key=lambda option: any(
+                load.target is None or not has_headroom(readings[load.target])
+                for load in option.loads
+            ))
+        rng = Random(0)
+
+        def sampled(i: int) -> int:
+            if i == 0:
+                return 0
+            if i == searched - 1:
+                return total - 1
+            return rng.randrange(i * total // searched, (i + 1) * total // searched)
+
+        chosen = min((assignment(sampled(i)) for i in range(searched)), key=priority)
     preview = evidence(chosen)
-    preview.unknown.extend(dict.fromkeys(unavailable))
     preview.total_allocations = total
     preview.searched_allocations = searched
-    if preview.exceeded:
-        refusals.append(
-            "The approved plan exceeds current quota. Check again."
-            if pinned
-            else "No allocation within the estimated headroom was found."
-        )
     return chosen, preview

@@ -159,18 +159,16 @@ def delphi(work: Runner) -> None:
 
 def discuss(work: Runner) -> None:
     lead = work.spec.lead_id
-    phases = (
-        ["opening", "rebuttal", "closing"]
-        if work.plan.format == "debate"
-        else ["discussion"] * work.spec.exchange.max_rounds
-    )
-    for n, phase in enumerate(phases, 1):
+    phases = ("opening", "rebuttal", "closing")
+    total = work.spec.exchange.max_rounds
+    for n in range(1, total + 1):
+        phase = phases[n - 1] if work.plan.format == "debate" else "discussion"
         prior = work.rows.copy()
         for who, role in work.spec.roles.items():
             if who == lead:
                 continue
             key = f"round-{n}-{who}"
-            prompt = f"Round {n}/{len(phases)}. Give your {phase} contribution."
+            prompt = f"Round {n}/{total}. Give your {phase} contribution."
             if role.stance:
                 prompt += f" Defend this stance: {role.stance}"
             answer = work.call(
@@ -188,5 +186,5 @@ def discuss(work: Runner) -> None:
                 work.rows.append(
                     visibility.row(key, who, "shared_turns", answer, audience=audience)
                 )
-    work.data["termination"] = f"Completed {len(phases)} scheduled rounds"
+    work.data["termination"] = f"Completed {total} scheduled rounds"
     close(work)

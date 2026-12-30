@@ -205,7 +205,8 @@ def test_owned_workspace_cleanup_cannot_discard_a_reply(project, monkeypatch):
 
     from comitia import records, runner
 
-    run = build(project, BUNDLE.replace("human: true", "tool: claude"))
+    spec = BUNDLE.replace("human: true", "tool: claude")
+    run = build(project, spec + "require_blocked: [reads_outside_workspace]\n")
     script = Responses("first", '{"choice":"Go","steps":"Check","minutes":"Agreed"}')
 
     def blocked(workspace):

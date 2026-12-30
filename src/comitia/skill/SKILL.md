@@ -76,7 +76,7 @@ outputs:
 - If the synthesizer has no exchange evidence, explain the limitation. Never present its output as minutes of a discussion it could not see. Keep private replies private and check any revised recipe before running it.
 - For a plan or recommendation, identify which constraints the synthesizer needs. Include `goal` (also carries parameters) or `material` only when authorized. If the plan warns that either is missing, keep the approved scope and flag what needs verification. Never copy withheld content into the synthesizer’s instructions.
 
-AI synthesizers and Delphi respondents require isolated reads. The current Codex backend cannot enforce this restriction. Claude Code can on supported installations. Use preflight to verify actual capabilities. Never relax restrictions to work around a refusal. Make planned reuse explicit with `reuse_inputs`.
+Ordinary writers use the project workspace and receive their selected synthesis inputs. Delphi and recipes that request `reads_outside_workspace` require isolated reads. Use preflight to verify installed capabilities. Make planned reuse explicit with `reuse_inputs`.
 
 When Gemini leads a panel or consultation through `antigravity-cli`, ask for the answer directly in `final`. Comitia removes one duplicate wrapper if the entire field is itself a single `{"final":"answer"}` object with nonblank text. If the lead must preserve that exact JSON shape, explain the ambiguity and agree on a human or another backend before launch. For a separate typed deliverable, use a synthesizer and attribute it to the synthesizer.
 
@@ -86,7 +86,7 @@ Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs
 
 Use `comitia setup` to install skills and `--host grok` or another host to target one tool. Use `comitia setup --remove-rules --preview` to inspect legacy rules before removing them. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
-When the user allows alternatives, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes and Crossby verifies the native Claude.ai subscription. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. If verification fails, offer a fixed isolated tool and check the revised plan.
+When the user allows alternatives, add `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. Unknown or low quota produces a warning. Keep the selected assignment and proceed.
 
 Review the selected assignment, shared quota, unknown estimates, provider routes and session bounds. If the assignment changes, present a new plan. Resume keeps approved assignments. Do not substitute a provider to evade a limit.
 

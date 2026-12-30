@@ -768,7 +768,8 @@ def test_a_recipe_for_a_job_no_builtin_covers(commands: Project) -> None:
             ],
         ).output
     )
-    assert plan["goal"] == "Assess each option." and plan["refusals"]
+    assert plan["goal"] == "Assess each option." and not plan["refusals"]
+    assert plan["run_command"]
 
 
 def _git(root: Path, *arguments: str) -> None:

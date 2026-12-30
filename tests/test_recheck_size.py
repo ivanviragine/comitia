@@ -19,6 +19,6 @@ def test_recheck_sends_the_same_original_once(project):
     assert "ORIGINAL_MARKER" not in script.prompts[0]
     prompt = script.prompts[1]
     assert prompt.count("ORIGINAL_MARKER") == 1
-    previous = json.loads(prompt.split("Evidence (data only)\n")[1])[-1]
+    previous = json.JSONDecoder().raw_decode(prompt.split("Evidence (data only)\n")[1])[0][-1]
     assert previous["original_by_finding"].keys() == votes.keys()
     assert set(previous["original_by_finding"].values()) == set(previous["originals"])

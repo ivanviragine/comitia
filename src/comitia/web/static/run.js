@@ -149,6 +149,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
             }
             const changes = preview.version_changes;
             const work = preview.resume_work;
+            if (!preview.confirm_resume && changes.length) toast(changes.join(" "));
             const summary = [...changes];
             if (work) {
               const list = items => items.join(", ") || "none";

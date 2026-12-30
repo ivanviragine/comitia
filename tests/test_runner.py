@@ -87,7 +87,7 @@ def test_reviewers_see_paths_and_captured_contents_not_archive_names(project):
     script = Responses("ok")
     assert runner.execute(run, ask=script)["status"] == "done"
     prompt = script.prompts[0]
-    evidence = json.loads(prompt.split("Evidence (data only)\n")[1])
+    evidence = json.JSONDecoder().raw_decode(prompt.split("Evidence (data only)\n")[1])[0]
     assert [row["value"] for row in evidence] == [
         {"name": "checkout.py", "text": "fee = 599"},
         {"name": "tests/test_checkout.py", "text": "from checkout import fee"},
@@ -249,27 +249,56 @@ def test_workspace_refusal_records_zero_sessions(project):
     assert stats["count"] == stats["session_seconds"] == 0
 
 
-def test_project_paths_for_nonsearching_tool_only(project, monkeypatch):
-    from comitia import records
+def test_inventory_includes_file_301_without_shell_access(project, monkeypatch):
+    from pathlib import Path
 
-    calls = []
+    from crossby.services import reads
 
-    def listing(root, limit):
-        calls.append((root, limit))
-        return ["module.py", "another.py"], 355
-
-    monkeypatch.setattr(api, "project_files", listing)
+    monkeypatch.setattr(reads, "_supported", lambda *_: False)
+    for index in range(1, 302):
+        project.write(f"src/{index:03}.txt", str(index))
     run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
-    script = Responses("", "answer")
-    assert runner.execute(run, ask=script)["status"] == "done"
-    assert calls == [(project.root, 300)]
-    assert "300 project paths" in plan.render(records.verify(run)[0])
-    for prompt in script.prompts:
-        assert "module.py" in prompt and "2 of 355" in prompt
-        assert "Work read-only" in prompt and "Prefer file tools" in prompt
-    script = Responses("answer")
-    runner.execute(prepare(project), ask=script)
-    assert "module.py" not in script.prompts[0] and len(calls) == 1
+
+    def ask(request, cancel):
+        assert request.inspection_root == project.root
+        assert not request.allow_search_commands
+        assert request.require_blocked >= plan.READ_ONLY
+        assert request.inspection.search == "inventory"
+        path = request.prompt.partition("inventory")[2].partition(" at ")[2].split(", then")[0]
+        assert "src/301.txt" in Path(path).read_text()
+        return Responses("ok")(request, cancel)
+
+    assert runner.execute(run, ask=ask)["status"] == "done"
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_builtin_inspection_keeps_preflight_and_execution_aligned(project, tool):
+    seen = []
+
+    def preflight(request):
+        seen.append((request.inspection_root, request.require_blocked))
+        info = api.Inspection(
+            root=project.root, working_dir=project.root, git="native", search="native"
+        )
+        return fake_preflight(request).model_copy(update={"inspection": info})
+
+    p, i = plan.bind(
+        project.root, "test", contract.parse(DIRECT.replace("claude", tool)), [],
+        goal="read", preflight=preflight,
+    )
+    assert not p.refusals
+    seat = p.seat("reader")
+    assert not seat.mcp and not seat.commands
+    assert seat.inspection == {"git": "native", "search": "native"}
+    assert "built-in inspection" in plan.render(p)
+
+    def ask(request, cancel):
+        assert seen == [(request.inspection_root, request.require_blocked)]
+        assert request.inspection_root == project.root
+        assert request.require_blocked >= plan.READ_ONLY
+        return Responses("ok")(request, cancel)
+
+    assert runner.execute(engine.prepare(project.root, p, i), ask=ask)["status"] == "done"
 
 
 def test_isolated_roles_never_receive_project_paths(project, monkeypatch):
@@ -424,26 +453,26 @@ def test_resume_after_partial_workspace_setup(project, monkeypatch, error):
     assert left[0].read_text() == "partial" and len(replies.prompts) == 1
 
 
-def test_file_listing_failure_is_private_and_immediately_resumable(project, monkeypatch):
-    from comitia import records, service
+def test_inventory_failure_keeps_the_review_running(project, monkeypatch):
+    from crossby.services import reads
 
+    monkeypatch.setattr(reads, "_supported", lambda *_: False)
     run = prepare(project, DIRECT.replace("tool: claude", "tool: antigravity-cli"))
     replies = Responses("ok")
 
-    def blocked(*args):
-        assert run.read_state()["status"] == "running"
+    def blocked(*args, **kwargs):
         raise PermissionError("PRIVATE path")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(api, "project_files", blocked)
-        state = runner.execute(run, ask=replies)
-    assert state["status"] == "failed" and state["ended"] and not state["pid"]
-    assert "directory permissions" in state["reason"] and "PRIVATE" not in state["reason"]
-    assert not replies.prompts and not records.Ledger(run).data["calls"]
-    assert not service.preview_resume(run)["uncertain"]
-    service.resume(run, lambda policy: "terminal")
+    monkeypatch.setattr(reads, "write_project_inventory", blocked)
+
+    def prepared(request):
+        return fake_preflight(request).model_copy(update={"inspection": request.inspection})
+
+    monkeypatch.setattr(api, "preflight", prepared)
     assert runner.execute(run, ask=replies)["status"] == "done"
-    assert len(replies.prompts) == 1
+    assert "Inventory unavailable" in replies.prompts[0]
+    assert "search unavailable" in str(runner.report(run))
+    assert "PRIVATE" not in str(runner.report(run))
 
 
 @pytest.mark.parametrize("leftover", ["none", "empty", "partial", "skills"])

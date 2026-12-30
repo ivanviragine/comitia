@@ -123,11 +123,11 @@ Pass `--material` once per file. Participants see project-relative paths such as
 
 `comitia consult` checks a panel or consultation and prints a run command. Every executable plan lists providers, required blocks and the maximum session count. Comitia ignores legacy `providers` lists. Unknown or changed routes produce a notice. Your tool’s configuration selects the actual destination. `require_blocked` adds restrictions such as `web` or `reads_outside_workspace` to the default file edit and shell write blocks.
 
-A participant with project access whose tool cannot search receives up to 300 relative project paths for navigation. Isolated roles never receive this list.
+Reviewers with project access get read-only Git and search through Crossby. When native or built-in tools are unavailable, Crossby supplies a Git snapshot or a path to the full file inventory. Isolated roles receive no project access.
 
 When Gemini leads a panel or consultation through `antigravity-cli`, Comitia asks for a structured reply. If the entire `final` string is another `{"final":"answer"}` with nonblank text, Comitia treats it as a duplicate wrapper and removes one layer before saving the turn. Use a different field name if the answer itself should be literal JSON.
 
-AI synthesizers and AI Delphi respondents must be unable to read outside their workspace. The `message-test` recipe explicitly requires this too. The examples use Claude Code for isolated writing. The Codex backend tested here can participate in ordinary exchanges but cannot enforce this boundary. Check the installed tool's preflight before relying on it. Choose a compatible tool or a human and check the new plan if it is refused.
+Ordinary AI synthesizers use the project workspace. Comitia supplies the selected synthesis inputs and keeps private turns out of other reviewers’ prompts. Delphi and recipes that require `reads_outside_workspace` use isolated workspaces. These roles need a backend that can enforce isolated reads.
 
 ### Recovery and reuse
 
@@ -138,7 +138,7 @@ Use `comitia resume RUN --check` (optionally `--json`) to repeat preflight, see 
 - Append `--background` to a checked run or resume command to return immediately. Ctrl+C stops the UI without cancelling its background runs. Use `comitia runs` to find IDs and `comitia stop RUN` to request cancellation. Inspect `status`, `actions` and `pending` before resuming. Resume reuses committed turns and asks once under strict approval. Resume uses the saved material, instructions and skills, even if the original files or PR changed. Only remaining seats need to be installed. A pending request keeps its ID until answered or superseded. A dependent review keeps the findings snapshot approved for its prompts. If you dismiss an inherited open finding while the review is paused, the published findings honor that dismissal without forwarding the new note. To include new notes in the prompts, check a new plan against the annotated run. Stricter approval required at start or resume stays with the run and any future use of its evidence.
 - Resume needs the run’s saved call history. If `records.json` is missing, restore it from the same run before resuming. Starting over can repeat paid calls.
 - Comitia records each installed CLI version and continues through updates. Resume checks the capabilities and MCP settings of the remaining seats. Embedded callers can use `show_changes` to see changed versions.
-- If the worker cannot list project files, restore directory access and resume the failed run. No provider attempt was used. If workspace setup left files behind, check the participants folder named in the diagnostic.
+- If file listing fails, the reviewer receives a notice and continues with the available context. If workspace setup left files behind, check the participants folder named in the diagnostic.
 - If an agent call was interrupted before its outcome was recorded, read `comitia status RUN`. Choose `comitia resume RUN --uncertain retry` to retry uncertain calls with attempts left, or `--uncertain skip` to keep them missing. A retry could duplicate work. Completed turns stay committed and exhausted calls stay missing.
 - Comitia retries invalid replies and unclassified session failures within the approved attempt limit. A transient preflight refusal gets a short delay before retry. Use `comitia resume RUN` to retry known failures such as a timeout or rate limit with a fresh attempt allowance. Successful calls keep their IDs and billing history. Only summaries whose inputs changed run again. A human reply continues its turn without retrying unrelated failures.
 - If the lead closes before asking a question and participant responses are the primary output, the run is partial. The report marks the responses missing.
@@ -191,7 +191,7 @@ Older runs without a recorded association remain checkout-local. Waiting entries
 
 Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Choose an explicit Grok model before selecting effort.
 
-To compare models by available quota, give an eligible AI participant, lead or synthesizer up to six `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
+To compare models by available quota, give an eligible AI participant, lead or synthesizer a list of `capacity_candidates` in YAML. For example, a reviewer can use the following settings.
 
 ```yaml
 tool: grok
@@ -200,13 +200,13 @@ capacity_candidates:
   - {tool: antigravity-cli, model: gemini-helium, effort: medium}
 ```
 
-`comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. Narrow the alternatives if more than 4,096 assignments qualify. Without alternatives, checks skip quota probes.
+`comitia check` preflights eligible models and compares assignments across the whole recipe. The estimate counts fixed roles, rounds and potential retries against shared pools. Human replies use no quota. Unknown consumption is shown separately. For more than 4,096 assignments, Comitia compares a deterministic sample and reports how many combinations it checked. All requested roles and attempts stay in the plan. Without alternatives, checks skip quota probes.
 
-Automatic selection requires a verified model-to-pool mapping. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
+Automatic selection prefers runnable candidates with known available quota. A missing or low reading gives a warning and still allows a configured model to run. Crossby supports specific Grok Build, Antigravity CLI and Claude Code models. Check each candidate with `crossby usage --tool TOOL --model MODEL`. Fixed roles can still run when their estimates are unknown.
 
-**Isolated roles.** AI synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes and Crossby can verify the signed-in Claude.ai subscription. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
+**Isolated roles.** Explicitly isolated synthesizers and Delphi respondents can compare explicit Claude Code Sonnet and Opus models when workspace isolation passes. See the [recipe example](docs/recipes.md#roles). The five-hour and weekly limits are shared. Switching models can help with a model-specific cap only while both shared limits have room. Claude reports current headroom without an estimate of how many runs remain.
 
-If quota verification fails, check your login and the model IDs. You can omit `capacity_candidates` to propose a fixed tool that passes isolation checks. Review the new plan before running it.
+If the provider rejects a real call, resume the same panel when quota returns.
 
 A private recheck budgets judgments only for eligible authors. In a shared review, all reviewers may be asked about open findings. The session limit remains a conservative ceiling.
 
