@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import threading
-import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -64,6 +63,8 @@ def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
             # Old records only stored Crossby's human-readable status.
             code = "rate_limited"
         message = _MESSAGES.get(str(code), _MESSAGES["failed"])
+        if gaps := call.get("gaps"):
+            message += " " + ", ".join(f"{name} ({reason})" for name, reason in gaps.items())
         messages.append(message if anonymous else f"{key} · {message}")
     return list(dict.fromkeys(messages))
 
@@ -130,11 +131,14 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
     ):
         actions.append("stop")
     recovery = None
-    if status in {"interrupted", "stopped", "failed", "waiting"}:
+    if status in {"interrupted", "stopped", "failed", "waiting"} or (
+        status == "partial" and ledger.retryable
+    ):
         uncertain = ledger.uncertain(plan)
         if uncertain:
             available = sum(
-                ledger.data["calls"][key]["attempts"] < plan.spec.attempts for key in uncertain
+                planning.attempts_left(ledger.data["calls"][key], plan.spec.attempts) > 0
+                for key in uncertain
             )
             names = ", ".join(uncertain) if plan.format != "delphi" else "private estimates"
             recovery = (
@@ -151,7 +155,7 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
     if status in {"done", "partial"} and ledger.reusable and plan.source is None:
         actions.append("reuse")
     if status in {"done", "partial"} and "findings" in plan.spec.kinds and run.findings.is_file():
-        actions.extend(["note", "dismiss"])
+        actions.extend(["note", "dismiss", "close"])
         if plan.format == "independent" or plan.visibility == "shared":
             actions.append("export")
             if plan.destination:
@@ -169,6 +173,17 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             if (notice := session.get("route", {}).get("notice"))
         )
         diagnostics.extend(sorted(notices) if plan.format == "delphi" else notices)
+    if not private_turn and plan.format != "delphi":
+        seats = {s.id: s for s in plan.seats}
+        for call in ledger.data["calls"].values():
+            if not (seat := seats.get(call["role"])):
+                continue
+            for session in call.get("sessions", []):
+                current = session.get("installed_version")
+                if current and current != seat.version:
+                    notice = f"{seat.id} · {seat.tool} updated from {seat.version} to {current}."
+                    if notice not in diagnostics:
+                        diagnostics.append(notice)
     if ledger.data.get("cleanup_incomplete") and not private_turn:
         diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(
@@ -214,9 +229,10 @@ def _finding_text(items: list[Row]) -> str:
     lines = []
     for item in items:
         authors = ", ".join(item["raised_by"])
+        label = " · Provisional" if item.get("provisional") else ""
         lines.extend(
             [
-                f"### {item['id']} · {item['title']}",
+                f"### {item['id']}{label} · {item['title']}",
                 f"{item['severity']} · {item['status']} · {authors}",
             ]
         )
@@ -225,6 +241,8 @@ def _finding_text(items: list[Row]) -> str:
         lines.extend(f"> {quote}" for quote in item["quotes"])
         if evidence := item["evidence"]:
             lines.append(f"Evidence ({evidence['kind']}) · {evidence['text']}")
+        if closure := item.get("closure"):
+            lines.append("Closed by author" + (f" · {closure['text']}" if closure["text"] else ""))
         if dismissal := item["dismissal"]:
             lines.append(f"Dismissed · {dismissal['note']}" if dismissal["note"] else "Dismissed")
         lines.extend(f"Note · {note['text']}" for note in item["notes"])
@@ -391,7 +409,6 @@ class Runner:
         self.spec = self.plan.spec
         self.ledger = records.Ledger(run, cancel=cancel, require_existing=True)
         self.data = self.ledger.data
-        self.approved_versions = run.read_state().get("approved_versions", {})
         self.ask = ask
         self.cancel = cancel
         self.rows: list[Row] = []
@@ -453,18 +470,16 @@ class Runner:
         before = None
         if who in self.plan.capacity_seats:
             before = capacity.before_launch(seat, workspace.path, workflow)
-        # Each turn starts a fresh process. A native tool can update while a
-        # different participant is working. Check the approved build again.
+        # A native tool may have updated. Record the installed build on every attempt.
         try:
-            version = api.preflight(request).provenance.installed_version
+            report = api.preflight(request)
+            version = report.provenance.installed_version
         except (api.AskError, api.WorkspaceError, ValueError, OSError) as exc:
             raise capacity.LaunchRefusedError(
-                "Cannot verify tool version. Check and resume."
+                f"Cannot start {seat.tool}. Check the installation and resume."
             ) from exc
         if self.cancel.is_set():
             raise capacity.LaunchRefusedError("Stopped")
-        if version != self.approved_versions.get(who, seat.version):
-            raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
         route = capacity.check_route(seat, workspace.path)
         if self.cancel.is_set():
@@ -482,6 +497,7 @@ class Runner:
             call.setdefault("sessions", []).append(
                 {
                     "attempt": call["attempts"],
+                    "installed_version": version,
                     "attempt_id": attempt_id,
                     "route": route,
                     "status": result.status.value,
@@ -555,13 +571,34 @@ class Runner:
         if parse_json is not None and not human and not native_dispatch:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
         evidence = visibility.prompt_evidence(self.spec, who, context)
+        header = f"Role {who} · {phase}\n{instruction}"
+        payload = visibility.EVIDENCE_HEADER + evidence
         call = self.data["calls"].get(key, {})
+        if "fragment_sha" in call and call["fragment_sha"] != records.digest(evidence):
+            call.pop("provisional", None)
+            call.pop("gaps", None)
+        if call.get("state") == "refresh":
+            same = call.get("evidence_sha") == records.digest(evidence)
+            if not call.get("evidence_sha") and call.get("prompt_sha"):
+                same = call["prompt_sha"] == records.digest(header + payload)
+            if not call.get("evidence_sha") and self.data.get("previous"):
+                # Older ledgers kept the writer and closing evidence in their seal.
+                rows = self.ledger.snapshot(self.data["previous"])["records"]
+                if key == "synthesis":
+                    same = visibility.synthesizer_view(self.spec, rows) == context
+                elif call.get("final_only") or key == "closing-lead":
+                    before = next((i for i, r in enumerate(rows) if r["id"] == key), len(rows))
+                    same = visibility.project(rows[:before], who) == context
+            if same:
+                call["state"] = "committed"
         if call.get("state") == "committed":
             return call["value"]
         if call.get("skip"):
             self.failures.append(key)
             return None
-        while call.get("attempts", 0) < self.spec.attempts or call.get("state") == "started":
+        while (
+            planning.attempts_left(call, self.spec.attempts) > 0 or call.get("state") == "started"
+        ):
             reminder = ""
             if not human and parse_json and call.get("failure_code") == "invalid_output":
                 # Never send rejected text or exception details back to another session.
@@ -571,19 +608,15 @@ class Runner:
                 )
                 if not native_dispatch:
                     reminder += " Return one complete JSON value matching the instructions."
-            prompt = (
-                f"Role {who} · {phase}\n{instruction}{reminder}"
-                f"{visibility.EVIDENCE_HEADER}{evidence}"
-            )
+            prompt = header + reminder + payload
             pending: Any = self.data.get("pending")
             if human and (not pending or "reply" not in pending):
-                if not pending or pending["expires"] <= time.time():
+                if not pending or pending.get("obsolete"):
                     self.data["pending"] = dict(
                         id=secrets.token_hex(16),
                         role=who,
                         key=key,
                         phase=phase,
-                        expires=time.time() + 86400,
                         prompt=prompt,
                         instructions=self.inputs.instructions.get(who),
                     )
@@ -597,7 +630,7 @@ class Runner:
                             **turn_action,
                         }
                     if call.get("failure_code") == "invalid_output":
-                        left = self.spec.attempts - call["attempts"]
+                        left = planning.attempts_left(call, self.spec.attempts)
                         self.data["pending"]["notice"] = (
                             f"The previous reply failed validation. Check the requested fields "
                             f"and allowed values. Remaining attempts: {left}."
@@ -620,7 +653,6 @@ class Runner:
                     pending.pop("reply")
                     pending.update(
                         id=secrets.token_hex(16),
-                        expires=time.time() + 86400,
                         notice=(
                             "Invalid reply. Follow the requested JSON format and allowed values."
                             if parse_json
@@ -699,6 +731,14 @@ class Runner:
                         for session in call["sessions"]:
                             if session.get("attempt_id") == call["attempt_ids"][-1]:
                                 session["validation"] = code
+                    if isinstance(exc, review.IncompleteError):
+                        call["fragment_sha"] = records.digest(evidence)
+                        if exc.valid:
+                            if phase == "synthesis":
+                                call.setdefault("provisional", {}).update(exc.valid)
+                            else:
+                                call["provisional"] = exc.valid
+                        call["gaps"] = exc.errors
                     self.ledger.finish(
                         key,
                         undispatched=call.get("undispatched", 0) + int(refused),
@@ -712,7 +752,11 @@ class Runner:
                     raise PauseError("Stopped") from exc
                 if not retry:
                     break
-                if transient and call["attempts"] < self.spec.attempts and self.cancel.wait(1):
+                if (
+                    transient
+                    and planning.attempts_left(call, self.spec.attempts) > 0
+                    and self.cancel.wait(1)
+                ):
                     raise PauseError("Stopped") from exc
                 continue
             else:
@@ -722,6 +766,7 @@ class Runner:
                         value=value,
                         inputs=[r["id"] for r in context],
                         prompt_sha=records.digest(prompt),
+                        evidence_sha=records.digest(evidence),
                     )
                 return value
             finally:
@@ -820,17 +865,21 @@ class Runner:
         rounds = self.spec.exchange.max_rounds
         for number in range(rounds + 1):
             key = f"lead-{number}"
+            # Recompute an existing verdict over the recovered inputs without
+            # reopening rounds of questions the lead already closed.
+            previous = self.data["calls"].get(key, {})
+            closing = number == rounds or previous.get("final_only", False)
             prompt = f"{authority}. Consult {members}."
             if self.plan.seat(lead).tool == "antigravity-cli":
                 prompt += " Put the closing answer directly in final, without another JSON wrapper."
-                if number < rounds:
+                if not closing:
                     prompt += " To consult instead, supply question and a list of members in to."
             else:
                 prompt += ' Return JSON only. {"final":"closing answer"}'
-                if number < rounds:
+                if not closing:
                     prompt += ' or {"question":"...","to":["member-id"]}.'
 
-            def parse(text: str, at_limit: bool = number == rounds) -> Row:
+            def parse(text: str, at_limit: bool = closing) -> Row:
                 data = dispatch(text)
                 if at_limit and "final" not in data:
                     raise ValueError("round limit reached")
@@ -844,7 +893,7 @@ class Runner:
                     "additionalProperties": False,
                 }
             ]
-            if number < rounds:
+            if not closing:
                 options.append(
                     {
                         "type": "object",
@@ -871,9 +920,9 @@ class Runner:
                     history.append(entry)
                 action = dict(
                     kind="chair" if self.plan.format == "panel" else "consult",
-                    actions=["ask", "close"] if number < rounds else ["close"],
+                    actions=["ask", "close"] if not closing else ["close"],
                     members=members,
-                    recipients=members if number < rounds else [],
+                    recipients=members if not closing else [],
                     remaining=rounds - number,
                     authority=self.spec.lead.authority,
                     visibility=self.plan.visibility,
@@ -956,7 +1005,9 @@ class Runner:
             if contributed:
                 reason = "Synthesis skipped because no selected inputs were available."
                 self.failures.append("synthesis")
-            if self.data["calls"].get("synthesis", {}).get("state") == "committed":
+            writer = self.data["calls"].get("synthesis", {})
+            if writer.get("state") in {"committed", "refresh"}:
+                writer["state"] = "committed"
                 reason += " An unsupported reply was retained in the ledger."
             if grouped:
                 self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
@@ -984,13 +1035,32 @@ class Runner:
 
         def validate(text: str) -> Row:
             obj = json.loads(text)
-            if not isinstance(obj, dict) or obj.keys() != schema.keys():
-                raise ValueError("return exactly the named sections")
+            if not isinstance(obj, dict):
+                raise ValueError("Expected an object with named sections")
+            valid = {}
+            gaps = {}
             for name, out in requested.items():
-                out.validate_value(obj[name])
+                if name not in obj:
+                    gaps[name] = "missing section"
+                    continue
+                try:
+                    out.validate_value(obj[name])
+                    if not store.exportable(obj[name]):
+                        raise ValueError("invalid text")
+                except ValueError:
+                    gaps[name] = "invalid section"
+                else:
+                    valid[name] = obj[name]
             if grouped:
-                obj[grouped] = review.groups(context, obj[grouped])
-            return obj
+                try:
+                    valid[grouped] = review.groups(context, obj.get(grouped))
+                except ValueError:
+                    gaps[grouped] = "invalid grouping"
+            if obj.keys() - schema.keys():
+                gaps["response"] = "unexpected sections"
+            if gaps:
+                raise review.IncompleteError(valid, gaps)
+            return valid
 
         instruction = (
             "Base factual claims on the supplied evidence. Preserve stated constraints across "
@@ -1002,34 +1072,42 @@ class Runner:
             "The following map gives the required names and their purposes: " + json.dumps(schema)
         )
         value = self.call(SYNTHESIZER_ID, "synthesis", "synthesis", instruction, context, validate)
+        partial = value is None
+        if partial:
+            value = self.data["calls"]["synthesis"].get("provisional", {})
         if grouped:
             out_data = self.data["outputs"][grouped]
-            out_data["groups"] = value[grouped] if value else []
-            if not value:
+            out_data["groups"] = value.get(grouped, [])
+            if grouped not in value:
                 out_data["status"] = "partial"
                 out_data["diagnostic"] = "Grouping failed. Showing original claims."
+            elif partial:
+                out_data["diagnostic"] = "Provisional grouping. Other sections are incomplete."
         warning = visibility.synthesizer_warning(self.spec, {r["kind"] for r in self.rows})
         visible = {r["kind"] for r in context}
         if empty_claims:
             visible.add("claims")
         exchange_warning = visibility.exchange_warning(self.spec, visible)
         for name, out in requested.items():
+            present = "provisional" if partial else "available"
             self.data["outputs"][name] = {
                 "type": out.type,
                 "source": "synthesizer",
-                "status": "available" if value else "missing",
+                "status": present if name in value else "missing",
                 "refs": [r["id"] for r in context],
-                "value": value[name] if value else None,
+                "value": value.get(name),
             }
             notices = [exchange_warning, warning if out.type in visibility.ADVICE_TYPES else None]
-            if value and any(notices):
+            if name in value and any(notices):
                 self.data["outputs"][name]["diagnostic"] = " ".join(n for n in notices if n)
         self.ledger.save()
 
     def execute(self) -> None:
         # Git can list tracked files that the worker cannot stat. Do this
         # after startup, inside the failure boundary and before any dispatch.
-        if any(seat.needs_file_list for seat in self.plan.seats):
+        remaining = planning.unfinished(self.plan, self.inputs, self.data["calls"])
+        self.inputs.mcp = planning.load_mcp(self.run.root, self.plan, remaining)
+        if any(seat.needs_file_list and seat.id in remaining for seat in self.plan.seats):
             try:
                 paths, total = api.project_files(self.run.root, planning.FILE_LIST_LIMIT)
             except OSError as exc:
@@ -1054,13 +1132,17 @@ class Runner:
         if self.plan.source is not None:
             folder = store.find_run(self.run.root, self.plan.source)
             source = records.Ledger(folder)
-            parent = source.snapshot(self.plan.source_digest)
-            if not source.reusable:
-                raise planning.PlanError("Source has no completed contributions to reuse")
-            if source.incomplete:
+            # A private handoff in a new generation cannot change this child's archive.
+            if (
+                source.data["pending"] is not None
+                and self.plan.source_digest not in source.data.get("history", {})
+            ):
+                raise planning.PlanError("Cannot reuse a source during a private turn.")
+            parent, reviewed, incomplete = source.generation(self.plan.source_digest)
+            if incomplete:
                 self.failures.append("source contributions")
             self.rows = parent["records"]
-            empty_claims = source.reviewed and not any(r["kind"] == "claims" for r in self.rows)
+            empty_claims = reviewed and not any(r["kind"] == "claims" for r in self.rows)
             if empty_claims:
                 origin, _ = records.verify(folder)
                 empty_claims = origin.format == "independent" or origin.visibility == "shared"
@@ -1158,9 +1240,8 @@ def execute(
             return _stop_at_handoff(run)
         reason = None
         try:
-            runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
             runner.execute()
-            review.carry_dismissals(runner)
+            review.carry_decisions(runner)
             primary = runner.spec.primary
             if (
                 not runner.failures

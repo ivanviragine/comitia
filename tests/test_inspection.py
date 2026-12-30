@@ -310,3 +310,39 @@ def test_invalid_intermediate_plan_cannot_link_independent_reviews(project, dama
     assert runs[0]["status"] == runs[2]["status"] == "done"
     comparison = page.compare("1", "3")
     assert not comparison["related"] and comparison["rows"] == []
+
+
+def test_prior_citation_keeps_the_original_provisional_turn_after_recovery(project):
+    from test_claims import CLAIM
+
+    from comitia import records, service
+
+    path = project.write("source.md", "before")
+    spec = REVIEW + "attempts: 1\n"
+    parent = prepare(project, spec, material=[path])
+    assert runner.execute(parent, ask=Responses(CLAIM[:-1] + ",{}]"))["status"] == "partial"
+    child = prepare(project, spec, material=[path], prior=parent.id)
+    service.resume(parent, lambda _: "retry")
+    revised = Responses(CLAIM.replace("risk", "replacement"))
+    assert runner.execute(parent, ask=revised)["status"] == "done"
+    check = Responses("[]", '{"F1":{"verdict":"open","reason":"still here"}}')
+    assert runner.execute(child, ask=check)["status"] == "done"
+    assert "replacement" not in child.report_html.read_text()
+    page = web.Service(project.root, can_approve=False)
+    cited = page.turn(str(child.id), "claims-reader", str(parent.id))
+    assert cited["value"][0]["title"] == "risk"
+    assert page.turn(str(parent.id), "claims-reader")["value"][0]["title"] == "replacement"
+
+    archive = records.Ledger(parent)
+    archive.data["pending"] = {"id": "new", "reply": "queued"}
+    archive.save()
+    cited = page.turn(str(child.id), "claims-reader", str(parent.id))
+    assert cited["value"][0]["title"] == "risk"
+    [entry] = archive.data["history"].values()
+    entry["turns"] = None
+    archive.save()
+    assert "Turn unavailable" in inspection.source_html(child, runner.report(child))
+    archive.data.update(history={}, pending=None)
+    archive.save()
+    with pytest.raises(web.ApiError, match="Turn unavailable"):
+        page.turn(str(child.id), "claims-reader", str(parent.id))

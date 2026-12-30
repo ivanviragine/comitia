@@ -258,7 +258,7 @@ def test_shared_samples_do_not_serialize_other_providers(project, quota):
     assert list(answers) == ["first", "second", "third"] and len(seen) == 2
 
 
-def test_exhausted_speaker_releases_synthesis_quota(project, quota):
+def test_retry_accounts_for_speaker_and_synthesis_quota(project, quota):
     from comitia import service
 
     text = """participants:
@@ -282,10 +282,11 @@ outputs:
     run.update_state(status="stopped")
     quota.update({"grok": 0, "antigravity-cli": 0})
     dry = service.preview_resume(run, preflight=enforced)
-    assert dry["todo"] == [] and dry["max_sessions"] == 0 and not dry["refusals"], dry
+    assert dry["todo"] == ["response-analyst", "synthesis"] and dry["max_sessions"] == 2
+    assert dry["refusals"]
+    quota.update({"grok": 100, "antigravity-cli": 100})
     service.resume(run, lambda _: "terminal", preflight=enforced)
-    assert runner.execute(run, ask=Responses())["status"] == "partial"
-    assert runner.report(run)["outputs"]["summary"]["status"] == "missing"
+    assert runner.execute(run, ask=Responses("new", '{"summary":"ok"}'))["status"] == "done"
 
 
 def test_capacity_excludes_a_writer_with_no_selected_material(project, quota):
@@ -335,6 +336,16 @@ outputs:
     )
     assert not next_plan.refusals
     assert sum(pool.sessions for pool in next_plan.capacity.pools) == 1
+    changed = contract.parse(spec.model_dump_json().replace('"grok-4.7"', '"custom"'))
+    changed.participants["reader"] = changed.participants["reader"].model_copy(
+        update={"tool": "codex", "capacity_candidates": ()}
+    )
+    for ref in ("last", first.id):
+        fresh, _ = plan.bind(
+            project.root, "panel", changed, material, prior=ref, preflight=enforced
+        )
+        assert not fresh.refusals and fresh.seat("reader").tool == "codex"
+
 
 
 @pytest.mark.parametrize("role", ["synthesizer", "delphi"])

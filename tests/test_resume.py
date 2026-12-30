@@ -21,7 +21,7 @@ def test_concurrent_approvers(project):
         service.resume(folder, approve)
 
 
-@pytest.mark.parametrize("status", ["running", "starting", "done", "partial"])
+@pytest.mark.parametrize("status", ["running", "starting", "done"])
 def test_no_running_or_finished_resume(project, status):
     import os
 
@@ -176,77 +176,74 @@ def test_recovery_hides_delphi_respondents(project):
     assert "secret" not in data["recovery"] and "retry_uncertain" not in data["actions"]
 
 
-def test_resume_reapproves_version_only_change(project):
-    from conftest import fake_preflight
+def test_finished_reader_no_longer_needs_to_be_installed(project):
     from test_synthesis import BUNDLE
 
     run = prepare(project, BUNDLE)
     assert runner.execute(run, ask=Responses("paid turn"))["status"] == "waiting"
     request = runner.report(run)["pending"]
 
-    def updated(req):
-        report = fake_preflight(req)
-        return report.model_copy(
-            update={
-                "provenance": report.provenance.model_copy(update={"installed_version": "1.0.1"})
-            }
-        )
+    def removed(_):
+        pytest.fail("preflight of a completed seat")
 
-    def changed_access(req):
-        return updated(req).model_copy(update={"restrictions": ()})
-
-    answer = dict(
+    assert not service.preview_resume(run, preflight=removed)["refusals"]
+    service.resume(
+        run,
+        lambda _: "user",
+        preflight=removed,
         role=request["role"],
         request_id=request["id"],
         reply='{"choice":"a","steps":"b","minutes":"c"}',
     )
-    from comitia import web
-
-    preview = service.preview_resume(run, preflight=changed_access)
-    assert "Check a new plan" in preview["refusals"][0]
-    page = web.Service(project.root, can_approve=True, preflight=changed_access)
-    with pytest.raises(web.ApiError, match="Check a new plan"):
-        page.resumption(str(run.id))
-    with pytest.raises(web.ApiError, match="Check a new plan"):
-        page.resume(str(run.id), answer)
-    with pytest.raises(plan.PlanError, match="routes changed"):
-        service.resume(
-            run, lambda _: pytest.fail("changed access"), preflight=changed_access, **answer
-        )
-    with pytest.raises(plan.PlanError, match=r"1\.0\.1"):
-        service.resume(run, lambda _: pytest.fail("unseen"), preflight=updated, **answer)
-    assert runner.report(run)["pending"] == request
-    shown = []
-    service.resume(
-        run,
-        lambda _: "user" if shown else "",
-        preflight=updated,
-        show_changes=shown.extend,
-        **answer,
-    )
-    assert shown[0] == "claude changed from 1.0.0 to 1.0.1"
-    assert shown[1].startswith("Version confirmation ID ") and "analyst" not in str(shown)
-    with pytest.raises(plan.PlanError, match="after approval"):
-        service.revalidate(run, fake_preflight)
-    service.revalidate(run, updated)
+    service.revalidate(run, removed)
     assert runner.execute(run, ask=Responses())["status"] == "done"
 
 
-def test_expiry_during_approval_does_not_queue_a_reply(project, monkeypatch):
-    from types import SimpleNamespace
+def test_resume_checks_required_capabilities_but_accepts_a_new_build(project):
+    from conftest import fake_preflight
+
+    run = prepare(project)
+    run.update_state(status="stopped")
+
+    def updated(req):
+        report = fake_preflight(req)
+        version = report.provenance.model_copy(update={"installed_version": "1.0.1"})
+        return report.model_copy(update={"provenance": version})
+
+    def changed_access(req):
+        return updated(req).model_copy(update={"restrictions": ()})
+
+    def removed(_):
+        raise OSError("tool uninstalled")
+
+    assert service.preview_resume(run, preflight=changed_access)["refusals"]
+    assert service.preview_resume(run, preflight=removed)["refusals"]
+    shown = []
+    service.resume(run, lambda _: "user", preflight=updated, show_changes=shown.extend)
+    assert shown == ["reader (claude) changed from 1.0.0 to 1.0.1"]
+    service.revalidate(run, fake_preflight)
+    assert runner.execute(run, ask=Responses("paid turn"))["status"] == "done"
+
+
+def test_late_reply_keeps_its_id_through_approval(project, monkeypatch):
+    import time
 
     run = prepare(project, DIRECT.replace("tool: claude", "human: true"))
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
     pending = runner.report(run)["pending"]
+    assert "expires" not in pending
+    ledger = records.Ledger(run)
+    ledger.data["pending"]["expires"] = time.time() - 86400
+    ledger.save()
 
     def approve(_):
-        monkeypatch.setattr(service, "time", SimpleNamespace(time=lambda: pending["expires"]))
+        later = time.time() + 86400
+        monkeypatch.setattr(time, "time", lambda: later)
         return "user"
 
-    with pytest.raises(plan.PlanError, match="Stale"):
-        service.resume(run, approve, role="reader", request_id=pending["id"], reply="too late")
-    assert run.read_state()["status"] == "waiting"
-    assert "reply" not in records.Ledger(run).data["pending"]
+    service.resume(run, approve, role="reader", request_id=pending["id"], reply="late")
+    assert runner.execute(run, ask=Responses())["status"] == "done"
+    assert "late" in run.report_md.read_text()
 
 
 def test_competing_worker_cannot_record_a_startup_failure(project, monkeypatch):
@@ -303,12 +300,12 @@ def test_unreadable_capture_becomes_a_resumable_startup_failure(project):
     assert not service.preview_resume(run)["refusals"]
 
 
-def test_later_turn_refuses_changed_build_before_spending_an_attempt(project, monkeypatch):
+def test_later_turn_records_new_build_and_continues(project, monkeypatch):
     from test_delphi import build, enforced
     from test_synthesis import BUNDLE
 
     run = build(project, BUNDLE.replace("human: true", "tool: claude"))
-    replies = Responses("advice")
+    replies = Responses("advice", '{"choice":"yes","steps":"try","minutes":"done"}')
 
     def changed(request):
         report = enforced(request)
@@ -324,13 +321,9 @@ def test_later_turn_refuses_changed_build_before_spending_an_attempt(project, mo
 
     monkeypatch.setattr(service.api, "preflight", changed)
     state = runner.execute(run, ask=replies)
-    assert state["status"] == "failed" and "reapprove" in state["reason"]
-    assert len(replies.prompts) == 1
-    assert "synthesis" not in records.Ledger(run).data["calls"]
-    service.resume(run, lambda _: "terminal", preflight=changed, show_changes=lambda _: None)
-    final = Responses('{"choice":"yes","steps":"try","minutes":"done"}')
-    assert runner.execute(run, ask=final)["status"] == "done"
-    assert len(final.prompts) == 1
+    assert state["status"] == "done" and len(replies.prompts) == 2
+    session = records.Ledger(run).data["calls"]["synthesis"]["sessions"][0]
+    assert session["installed_version"] == "1.1.0"
 
 
 def test_worker_preflight_keeps_its_lease_visible_past_the_grace_period(project):
@@ -452,3 +445,45 @@ def test_lost_ledger_cannot_repeat_paid_work(project):
     with pytest.raises(plan.PlanError, match=r"records\.json"):
         runner.execute(run, ask=calls)
     assert len(calls.prompts) == 1 and not ledger.exists()
+
+
+def test_legacy_provider_list_and_isolated_writer_resume_with_launch_key(project):
+    from uuid import uuid4
+
+    from test_delphi import enforced
+    from test_synthesis import BUNDLE
+
+    from comitia import contract, integration
+
+    key = uuid4().hex
+    spec = contract.parse(BUNDLE.replace("human: true", "tool: claude"))
+    p, inputs = plan.bind(
+        project.root,
+        "sample",
+        spec,
+        [project.root / "PRD.md"],
+        goal="go",
+        origin="example",
+        launch_key=key,
+        preflight=enforced,
+    )
+    p.providers = ["anthropic"]
+    p.approval = "host"
+    p.plan_id = plan._hash(p)
+    run = service.start(p, inputs, p.plan_id, lambda _: "terminal")
+    ledger = records.Ledger(run)
+    ledger.begin("response-analyst", "analyst", "response", 2)
+    ledger.finish("response-analyst", value="captured advice")
+    run.update_state(status="stopped")
+    probes = []
+
+    def probe(req):
+        probes.append(req)
+        return enforced(req)
+
+    assert integration.lookup(project.root, key).id == run.id
+    service.resume(run, lambda _: "terminal", preflight=probe)
+    assert len(probes) == 1 and records.verify_plan(run).plan_id == p.plan_id
+    final = Responses('{"choice":"yes","steps":"try","minutes":"done"}')
+    assert runner.execute(run, ask=final)["status"] == "done"
+    assert len(final.prompts) == 1 and "captured advice" in final.prompts[0]

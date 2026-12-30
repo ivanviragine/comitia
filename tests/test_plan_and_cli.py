@@ -194,7 +194,7 @@ def test_evidence_is_checked_against_both_copies() -> None:
         check("quote", "Gate 1 ships")[1] == "the quoted text was already in the earlier material"
     )
     assert check("deletion", "Gate 1 ships")[0] is False
-    assert check("quote", "1 March")[0] is False  # too short to be evidence
+    assert check("quote", "1 March")[0] is True
     assert fd.check_evidence("quote", current, current=current, prior=current)[0] is False
     assert fd.check_evidence("quote", current, current=current, prior=None)[0] is False
 
@@ -1087,3 +1087,52 @@ def test_a_file_comitia_may_not_use_is_named_with_what_to_do(
         assert "/home/me/.comitia/projects/p" in said and "outside the sandbox" in said
         assert "Traceback" not in said
     assert json.loads(said)["error"].startswith("comitia was not allowed")
+
+
+def test_repeated_quotes_and_deletions_only_match_a_changed_passage():
+    before = "left x right x"
+    after = "left x right y"
+    assert fd.check_evidence("deletion", "x", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "x", current=before, prior=after)[0]
+    assert not fd.check_evidence("quote", "x", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "left", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "x", current="x2", prior="x1")[0]
+    assert not fd.check_evidence("deletion", "x", current="x2", prior="x1")[0]
+
+
+def test_contiguous_diff_hunks_can_verify_one_quote():
+    after = _diff("+one\n", "+two\n").replace("@@ -1 +1 @@\n+two", "@@ -2 +2 @@\n+two")
+    assert fd.check_evidence("quote", "one two", current=after, prior=_diff("+one\n"))[0]
+
+
+def test_moved_diff_context_is_not_an_addition_or_deletion():
+    before = _diff(" still here\n+old\n")
+    after = _diff(" other context\n+new\n")
+    assert not fd.check_evidence("deletion", "still here", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "other context", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "new", current=after, prior=before, file="README.md")[0]
+    assert not fd.check_evidence("quote", "new", current=after, prior=before, file="other")[0]
+
+
+def test_common_unchanged_word_is_not_evidence_between_two_edits():
+    text = "x " * 400
+    assert not fd.check_evidence(
+        "quote", "x", current=f"start {text}end", prior=f"left {text}right"
+    )[0]
+
+
+def test_unchanged_deletion_does_not_verify_distant_context():
+    before = _diff("-marker\n+old\n")
+    after = before + "@@ -55 +55 @@\n marker\n+extra\n"
+    assert not fd.check_evidence("quote", "marker", current=after, prior=before)[0]
+
+
+def test_diff_file_identity_keeps_quotes_and_nested_path_names():
+    before = _diff("+alpha\n")
+    after = _diff("+beta\n").replace("+++ b/README.md", r'+++ "b/caf\303\251.md"')
+    assert fd.check_evidence("quote", "beta", current=after, prior=before, file="café.md")[0]
+    nested = _diff("+beta\n").replace("README.md", "test b/example.md")
+    assert fd.check_evidence(
+        "quote", "beta", current=nested, prior=before, file="test b/example.md"
+    )[0]

@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import hmac
 import secrets
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from crossby import api
 
-from comitia import contract, control, engine, plan, recipe, records, runner, store
+from comitia import (
+    contract,
+    control,
+    engine,
+    inspection,
+    plan,
+    recipe,
+    records,
+    runner,
+    store,
+    visibility,
+)
 from comitia.settings import Approval, effective_approval, load_settings
 
 Approve = Callable[[Approval], str]
@@ -19,7 +29,7 @@ Approve = Callable[[Approval], str]
 _PREVIEW_KEY = secrets.token_bytes(32)
 _PRIVATE_REFUSAL = (
     "Preflight refused for private run. Ask the owner to check the approved "
-    "inputs, provider routes, access and installed tools."
+    "inputs, access and installed tools."
 )
 
 
@@ -121,7 +131,7 @@ class FreshPlanRequiredError(PreflightRefusedError):
     """Fixed recovery guidance safe for a private handoff."""
 
     def __init__(self) -> None:
-        super().__init__("Approved inputs or routes changed. Check a new plan.")
+        super().__init__("Approved inputs changed. Check a new plan.")
 
 
 def _checked_versions(
@@ -164,23 +174,64 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != effective_approval(state.get("approval", p.approval), None):
         raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     ledger = records.Ledger(run, require_existing=True)
-    versions = _checked_versions(
+    _checked_versions(
         p,
         inputs,
         preflight,
         approved=latest,
         resuming=bool(state.get("resuming")),
-        calls=ledger.data["calls"] if p.capacity_seats else None,
+        calls=ledger.data["calls"],
         private=ledger.data["pending"] is not None or p.format == "delphi",
     )
-    if versions != state.get("approved_versions", {}):
-        raise PreflightRefusedError("Tool versions changed after approval. Resume to reapprove.")
     return p
 
 
 def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) -> dict[str, Any]:
     """Quota preflight and approval must use the same remaining schedule."""
-    calls: dict[str, Any] = ledger.data["calls"]
+    calls: dict[str, Any] = dict(ledger.data["calls"])
+    assert p.spec
+    retry = ledger.retryable
+    for key in retry:
+        call = calls[key]
+        if call.get("skip") or plan.attempts_left(call, p.spec.attempts) <= 0:
+            calls[key] = dict(call, skip=False, retry_from=call["attempts"])
+    # Allow for dependent generation in preview and quota demand. The worker
+    # checks actual visible evidence before spending another session.
+    if retry - {"synthesis"}:
+        affected = set()
+        contributors = set()
+        for key in retry:
+            if key.startswith(("claims-", "judge-")):
+                affected.add("claims")
+            elif key.startswith("response-"):
+                affected.update(("responses", "claims"))
+                contributors.add(calls[key]["role"])
+            elif key != "synthesis":
+                contributors.add(calls[key]["role"])
+                affected.update(visibility.expected_evidence(p.spec))
+        refresh = set()
+        if p.spec.synthesizer and affected.intersection(p.spec.synthesizer.inputs):
+            refresh.add("synthesis")
+        if contributors:
+            # Keep the original questions and paid independent answers. A
+            # closing decision must consider any newly recovered replies.
+            for key, call in calls.items():
+                if key == "closing-lead" or (
+                    key.startswith("lead-") and "final" in (call.get("value") or {})
+                ):
+                    contributors.add(call["role"])
+                    refresh.add(key)
+                if key.startswith("judge-") and (
+                    p.format != "independent" or call["role"] in contributors
+                ):
+                    refresh.add(key)
+            refresh.update(f"claims-{who}" for who in contributors)
+        for key in refresh:
+            call = calls.get(key, {})
+            if call.get("state") == "committed":
+                calls[key] = dict(call, state="refresh", retry_from=call["attempts"])
+                if key.startswith("lead-"):
+                    calls[key]["final_only"] = True
     if uncertain != "skip":
         return calls
     return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}
@@ -203,19 +254,16 @@ def resume_versions(
         preflight,
         approved=required,
         resuming=True,
-        calls=_project_calls(p, ledger, uncertain) if p.capacity_seats else None,
+        calls=_project_calls(p, ledger, uncertain),
         private=private,
     )
+    if versions and p.format == "delphi":
+        return versions, ["The installed tool version changed. The run can continue."]
     changes = []
     for who, version in versions.items():
         seat = p.seat(who)
         label = seat.tool if private else f"{who} ({seat.tool})"
         changes.append(f"{label} changed from {seat.version} to {version}")
-    if private and changes:
-        # Different seats can share the same tool and versions. Bind the
-        # redacted CLI and browser confirmations to the exact preflight.
-        revision = records.digest([str(run.path), p.plan_id, versions])[:16]
-        changes.append(f"Version confirmation ID {revision}")
     return versions, changes
 
 
@@ -243,7 +291,7 @@ def _resume_work(
     ).items():
         call = calls.get(key, {})
         name = "private turn" if hidden else key
-        left = p.spec.attempts - call.get("attempts", 0)
+        left = plan.attempts_left(call, p.spec.attempts)
         human = p.seat(who).tool == "human"
         if call.get("state") == "committed":
             kept.append(name)
@@ -255,7 +303,7 @@ def _resume_work(
                 budget += left
     choices = []
     if lost:
-        if any(calls[k]["attempts"] < p.spec.attempts for k in lost):
+        if any(plan.attempts_left(calls[k], p.spec.attempts) > 0 for k in lost):
             choices.append("retry")
         choices.append("skip")
     if p.format == "delphi":
@@ -285,7 +333,7 @@ def preview_resume(
     p, inputs = records.verify(run)
     assert p.spec
     state = control.current_status(run.read_state())
-    if state not in {"interrupted", "waiting", "stopped", "failed"}:
+    if state not in {"interrupted", "waiting", "stopped", "failed", "partial"}:
         raise plan.PlanError("Run cannot resume")
     ledger = records.Ledger(run, require_existing=True)
     hidden = p.format == "delphi" or ledger.data["pending"] is not None or state == "waiting"
@@ -312,7 +360,7 @@ def preview_resume(
     request = ledger.pending_request
     if request and request.get("blocked"):
         refusals.append(records.WRITER_DAMAGED)
-    awaiting_reply = request is not None and request["expires"] > time.time()
+    awaiting_reply = bool(request and not request.get("obsolete") and not request.get("blocked"))
     return dict(
         **work,
         awaiting_reply=awaiting_reply,
@@ -349,7 +397,7 @@ def resume(
             not pending
             or role != pending["role"]
             or request_id != pending["id"]
-            or pending["expires"] <= time.time()
+            or pending.get("blocked") or pending.get("obsolete")
             or "reply" in pending
         ):
             raise plan.PlanError("Stale or mismatched human reply")
@@ -359,6 +407,7 @@ def resume(
             "waiting",
             "stopped",
             "failed",
+            "partial",
         }:
             raise plan.PlanError("Run cannot resume")
         lost = ledger.uncertain(p)
@@ -369,7 +418,8 @@ def resume(
                     "Uncertain agent calls. Check status and choose retry or skip."
                 )
             if uncertain == "retry" and all(
-                ledger.data["calls"][key]["attempts"] >= p.spec.attempts for key in lost
+                plan.attempts_left(ledger.data["calls"][key], p.spec.attempts) <= 0
+                for key in lost
             ):
                 raise plan.PlanError("No attempts left. Use --uncertain skip.")
         elif uncertain is not None:
@@ -379,13 +429,11 @@ def resume(
         )
         private = pending is not None or state == "waiting" or p.format == "delphi"
         hidden = private or hide_roles
-        versions, changes = resume_versions(
+        _, changes = resume_versions(
             run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
         )
         if show_changes is not None:
             show_changes(changes)
-        elif changes:
-            raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
         if show_work is not None:
             show_work(
                 _resume_work(
@@ -400,8 +448,12 @@ def resume(
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")
-        if reply is not None and pending["expires"] <= time.time():
-            raise plan.PlanError("Stale or mismatched human reply")
+        projected = _project_calls(p, ledger, uncertain)
+        changed = projected != ledger.data["calls"]
+        if changed:
+            if ledger.retryable - {"synthesis"}:
+                ledger.reopen(inspection.turns(run))
+            ledger.data["calls"] = projected
         for key in lost:
             ledger.data["calls"][key].update(
                 state="failed",
@@ -412,7 +464,7 @@ def resume(
             )
         if reply is not None:
             pending["reply"] = reply
-        if lost or reply is not None:
+        if changed or lost or reply is not None:
             ledger.save()
         run.update_state(
             status="starting",
@@ -423,7 +475,6 @@ def resume(
             approval=required,
             resumed_at=store.now(),
             resuming=True,
-            approved_versions=versions,
         )
 
 

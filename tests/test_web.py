@@ -571,7 +571,7 @@ def test_anonymous_comparisons_on_either_side(server, project):
                 assert all(set(o) == {"type", "status"} for o in side["outputs"])
 
 
-def test_version_preview_required_before_resuming(project):
+def test_version_preview_optional_before_resuming(project):
     run = prepare(project)
     run.update_state(status="stopped")
 
@@ -585,15 +585,13 @@ def test_version_preview_required_before_resuming(project):
 
     page = web.Service(project.root, can_approve=True, preflight=updated, spawn=lambda folder: None)
     ref = str(run.id)
-    with pytest.raises(web.ApiError, match="versions changed"):
-        page.resume(ref, {})
     changes = page.resumption(ref)["version_changes"]
     assert changes and "1.0.2" in changes[0]
     work = page.resumption(ref)["resume_work"]
     with pytest.raises(web.ApiError, match="Remaining work changed"):
         page.resume(ref, {"version_changes": changes, "resume_work": dict(work, max_sessions=10)})
-    page.resume(ref, {"version_changes": changes, "resume_work": work})
-    assert run.read_state()["approved_versions"] == {"reader": "1.0.2"}
+    page.resume(ref, {"resume_work": work})
+    assert run.read_state()["status"] == "starting"
 
 
 def test_changed_chair_shortcut_cannot_start_a_different_recipe(project):

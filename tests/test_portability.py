@@ -186,7 +186,7 @@ def test_windows_writer_waits_beyond_crt_limit_and_lease_fails_fast(tmp_path, mo
     patch = SimpleNamespace(LK_NBLCK=2, locking=busy)
     monkeypatch.setattr(locking, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setitem(sys.modules, "msvcrt", patch)
-    monkeypatch.setattr(locking, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(locking, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: 0))
     path = tmp_path / "lock"
     with (
         pytest.raises(store.StoreError, match="already owned"),
@@ -297,34 +297,6 @@ def test_stop_releases_worker_while_a_reader_blocks_handoff(project):
             assert records.Ledger(run).data["pending"] is None
     run.update_state(status="starting")
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
-
-
-def test_windows_version_argument_is_one_shell_word(monkeypatch, tmp_path):
-    import re
-    import shlex
-
-    from comitia import commands
-
-    changes = ["reader (claude) changed from 1.0.0 to 1.0.2", "other changed from %v% to 1.2+ü!"]
-    with monkeypatch.context() as m:
-        m.setattr(commands.sys, "platform", "win32")
-        value = commands._version_confirmation(2, "a10", changes)
-    assert re.fullmatch("[a-zA-Z0-9_.+-]+", value)
-    assert "1.2+" in value
-    assert all(word in value for word in ("reader", "claude", "1.0.0", "1.0.2"))
-    assert shlex.quote(value) == value
-    if sys.platform == "win32":
-        script = tmp_path / "echo_args.py"
-        script.write_text("import sys\nprint(repr(sys.argv[1:]))\n")
-        result = subprocess.run(
-            f'"{sys.executable}" echo_args.py --confirm-versions {value}',
-            cwd=tmp_path,
-            shell=True,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert result.stdout.strip() == repr(["--confirm-versions", value])
 
 
 @pytest.mark.parametrize("shell", ["cmd", "pwsh"] if sys.platform == "win32" else ["split"])
@@ -459,36 +431,34 @@ def test_explicit_uppercase_recipe_extension_keeps_catalog_identity(project):
         assert Path(recipe.catalog_identity(project.root, "Sample")[1]) == Path("Sample.YML")
 
 
-def test_blocked_reader_times_out_without_losing_a_completed_turn(project, monkeypatch):
-    from test_runner import Responses, prepare
-    from test_synthesis import BUNDLE
+@pytest.mark.parametrize("queued", [False, True])
+def test_worker_waits_for_reader_without_losing_a_turn(project, monkeypatch, queued):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
-    from comitia import locking, records, runner, service
-
-    run = prepare(project, BUNDLE)
-    monkeypatch.setattr(locking, "HANDOFF_TIMEOUT_SECONDS", 0.1)
-    with locking.publication(run.path / ".handoff"):
-        state = runner.execute(run, ask=Responses("paid answer"))
-        assert state["status"] == "stopped" and "reader" in state["reason"]
-        assert records.Ledger(run).data["pending"] is None
-    service.resume(run, lambda _: "terminal")
-    assert runner.execute(run, ask=Responses())["status"] == "waiting"
-    assert "paid answer" in runner.report(run)["pending"]["prompt"]
-
-
-def test_reader_timeout_explains_why_a_queued_reply_is_stopped(project, monkeypatch):
     from test_runner import Responses, prepare
     from test_synthesis import BUNDLE, reply
 
-    from comitia import locking, runner
+    from comitia import locking, records, runner
 
     run = prepare(project, BUNDLE)
-    assert runner.execute(run, ask=Responses("private answer"))["status"] == "waiting"
-    reply(run, {"choice": "private decision", "minutes": "new", "steps": "done"})
-    monkeypatch.setattr(locking, "HANDOFF_TIMEOUT_SECONDS", 0.1)
-    with locking.publication(run.path / ".handoff"):
-        assert runner.execute(run, ask=Responses())["status"] == "stopped"
-    data = runner.report(run)
-    assert data["reason"] == locking.HANDOFF_BLOCKED
-    assert "private decision" not in str(data)
-    assert "private answer" not in str(data)
+    ask = Responses("paid answer")
+    if queued:
+        assert runner.execute(run, ask=ask)["status"] == "waiting"
+        reply(run, {"choice": "decision", "minutes": "new", "steps": "done"})
+    monkeypatch.setattr(locking, "HANDOFF_NOTICE_SECONDS", 0)
+    waiting = threading.Event()
+    log = locking.logging.getLogger(locking.__name__)
+    monkeypatch.setattr(log, "info", lambda _: waiting.set())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with locking.publication(run.path / ".handoff"):
+            future = pool.submit(runner.execute, run, ask=ask)
+            assert waiting.wait(5) and not future.done()
+            if queued:
+                assert "decision" in records.Ledger(run).data["pending"]["reply"]
+        assert future.result(timeout=5)["status"] == ("done" if queued else "waiting")
+    assert len(ask.prompts) == 1
+    if queued:
+        assert "decision" in run.report_md.read_text()
+    else:
+        assert "paid answer" in runner.report(run)["pending"]["prompt"]

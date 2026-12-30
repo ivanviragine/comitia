@@ -602,7 +602,7 @@ class Service:
             for folder, side in zip((older, newer), sides, strict=True):
                 if folder is newer and older.id == newer.id:
                     continue
-                if side["status"] not in {"done", "partial"}:
+                if side["status"] != "done":
                     gates.enter_context(locking.publication(folder.path / ".handoff"))
             self._require_no_pending(older)
             self._require_no_pending(newer)
@@ -622,7 +622,9 @@ class Service:
             _, data["version_changes"] = service.resume_versions(
                 folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
-            if before[0] == "owner" and data["status"] in {"interrupted", "stopped", "failed"}:
+            if before[0] == "owner" and data["status"] in {
+                "interrupted", "stopped", "failed", "partial"
+            }:
                 approved, inputs = records.verify(folder)
                 work = service._resume_work(
                     folder,
@@ -663,13 +665,9 @@ class Service:
         if "reply" in payload and not isinstance(payload["reply"], str):
             raise ApiError(400, "A human reply must be text.")
 
-        def confirm_versions(changes: list[str]) -> None:
+        def confirm_work(work: dict[str, Any]) -> None:
             if control.turn_state(folder) != before:
                 raise ApiError(409, "The active request changed. Refresh the run.")
-            if changes != payload.get("version_changes", []):
-                raise ApiError(409, "Tool versions changed. Review them before approval.")
-
-        def confirm_work(work: dict[str, Any]) -> None:
             if before[0] == "owner" and work != payload.get("resume_work"):
                 raise ApiError(409, "Remaining work changed. Review the run before resuming.")
 
@@ -690,7 +688,6 @@ class Service:
                 reply=payload.get("reply"),
                 uncertain=payload.get("uncertain"),
                 preflight=self._preflight,
-                show_changes=confirm_versions,
                 show_work=confirm_work,
                 hide_roles=private,
             )
@@ -945,10 +942,14 @@ class Service:
         self._require_no_pending(folder)
         return {"material": inputs.material, "files": p.material_evidence(inputs.material)}
 
-    def turn(self, reference: str, turn: str) -> dict[str, Any]:
+    def turn(
+        self, reference: str, turn: str, source: str | None = None
+    ) -> dict[str, Any]:
         folder = self._run(reference)
         self._require_no_pending(folder)
-        value = inspection.turns(folder, only=turn).get(turn)
+        parent = self._run(source) if source is not None else folder
+        pins = inspection.generations(folder, parent.id)
+        value = inspection.turns(parent, only=turn, pins=pins).get(turn)
         if not value:
             raise ApiError(404, "Turn unavailable")
         return value
@@ -1035,12 +1036,15 @@ class Service:
             raise ApiError(409, "Wait until the run finishes to annotate findings.")
         return folder
 
-    def dismiss(self, reference: str, finding: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def dismiss(
+        self, reference: str, finding: str, payload: dict[str, Any], *, close: bool = False
+    ) -> dict[str, Any]:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
         folder = self._finished(reference)
         try:
-            updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
+            decide = fd.close if close else fd.dismiss
+            updated = decide(folder, finding, str(payload.get("note") or ""))
         except store.StoreError as exc:
             raise ApiError(409, str(exc)) from None
         except fd.FindingError as exc:

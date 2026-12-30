@@ -82,8 +82,8 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
       if (disposed || ticket !== revision) return;
       failures = 0;
       const draft = draftFor(project,data,ui);
-      const expired = data.pending?.expires <= Date.now()/1000;
-      const key = JSON.stringify([{...data, seats:undefined, turns:undefined},expired]);
+      const obsolete = data.pending?.obsolete || data.pending?.blocked;
+      const key = JSON.stringify([{...data, seats:undefined, turns:undefined},obsolete]);
       if (rendered?.key === key && !(manual instanceof Event && data.turn_state === "owner" && data.actions.includes("export"))) {
         stage.querySelector(".progress").replaceChildren(...seatProgress(data));
         stage.querySelector(".progress-card").hidden = !!data.pending || !data.seats?.length;
@@ -91,13 +91,13 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
       } else {
         const old = rendered;
         const token = {key, status:data.status,
-          audience:JSON.stringify([data.turn_state,data.pending?.id,data.pending?.role,data.pending?.expires,data.pending?.turn_action?.kind]),
-          recover:data.turn_state === "actionable" && data.can_approve && !expired && data.format !== "delphi" &&
+          audience:JSON.stringify([data.turn_state,data.pending?.id,data.pending?.role,data.pending?.obsolete,data.pending?.turn_action?.kind]),
+          recover:data.turn_state === "actionable" && data.can_approve && !obsolete && data.format !== "delphi" &&
             !chairAction(data.pending, data.run)};
         const current = () => !disposed && rendered === token;
         clear(!old || old.audience !== token.audience || old.status !== token.status);
         rendered = token;
-        stage.append(runPage(data, ui, load, current, navigate, mutate, draft, expired));
+        stage.append(runPage(data, ui, load, current, navigate, mutate, draft, obsolete));
         if (!restore(token) && data.pending) stage.querySelector(".compose textarea, .compose input[type=number]")?.focus();
       }
       const feed = JSON.stringify(data.turns);
@@ -126,7 +126,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
   return () => { disposed = true; clearTimeout(timer); };
 }
 
-function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
+function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
   const base = "/api/runs/" + data.run;
   const complete = ["partial", "done"].includes(data.status);
   function action(label, path, body, enabled = true) {
@@ -138,9 +138,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
       button.disabled = true;
       try {
         const payload = body();
-        if (payload === null && current() && data.pending?.expires <= Date.now()/1000) {
-          await reload(true);
-        } else if (payload !== null && current()) {
+        if (payload !== null && current()) {
           if (path === "/resume") {
             const choice = payload.uncertain ? "?uncertain=" + encodeURIComponent(payload.uncertain) : "";
             const preview = await api("GET", base + path + choice);
@@ -163,7 +161,6 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
               payload.resume_work = work;
             }
             if (preview.confirm_resume && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
-            payload.version_changes = changes;
           }
           if (current()) await mutate(path, payload, draft.accepted);
         }
@@ -194,7 +191,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
       h("details", {class:"card",open:!chair || !!pending.instructions},
         h("summary", {}, data.format === "delphi" ? "Private instructions" : "Request for " + pending.role),
         h("pre", {class:"material"}, pending.instructions, "\n", pending.prompt)),
-      expired ? action("Refresh expired request", "/resume", () => ({}), data.can_approve)
+      obsolete ? action("Continue without a reply", "/resume", () => ({}), data.can_approve)
         : chair ? composer(data,pending,chair,draft,action)
         : responseForm(data,pending,action))
     : resumable && data.turn_state !== "actionable"
@@ -225,20 +222,22 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
       return text ? {text} : null;
     }, complete);
     const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
+    const close = action("Close", "/findings/" + item.id + "/close", () => ({note: reason.value}), complete && data.can_approve);
     return h("article", { class: "stack card" },
-      h("h3", {}, item.id + " · " + item.title),
+      h("h3", {}, item.id + (item.provisional ? " · Provisional" : "") + " · " + item.title),
       h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
+      item.closure ? h("p", {}, "Closed by author", item.closure.text ? " · " + item.closure.text : "") : null,
       h("p", {}, item.detail),
       item.turns.map(ref => inspect(
         `Run ${ref.run} · ${ref.participant} · ${ref.turn}`,
-        `/api/runs/${ref.run}/turns/${encodeURIComponent(ref.turn)}`,
+        `/api/runs/${data.run}/turns/${encodeURIComponent(ref.turn)}?source=${ref.run}`,
         turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
       h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
-      h("div", {class:"row"}, note, item.status === "open" ? [reason, dismiss] : null));
+      h("div", {class:"row"}, note, item.status === "open" ? [reason, close, dismiss] : null));
   }
   const state = data.recovery ? data.status + " · Choose how to recover"
     : data.turn_state === "queued" ? resumable ? "Reply queued · " + data.status + " · Resume to continue" : "Reply queued · waiting for the worker"
-    : pending ? expired ? "Request expired" : data.format === "delphi" ? "Private request" : "Waiting for " + pending.role
+    : pending ? obsolete ? "Request obsolete" : data.format === "delphi" ? "Private request" : "Waiting for " + pending.role
     : data.turn_state === "restricted" ? "Run unavailable · refresh to check again"
     : data.status === "running" ? "Observing the exchange" : data.status;
   const inspector = h("details", {class:"inspector card stack",open:ui.details,ontoggle:e => {ui.details=e.target.open;}},

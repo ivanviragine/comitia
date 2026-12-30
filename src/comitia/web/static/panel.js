@@ -49,7 +49,7 @@ export function draftFor(project, data, memory) {
   // Consultation edits survive a failed request in this view only.
   const persistent = action?.kind === "chair" && action.allow_client_draft === true;
   const allowed = (persistent || action?.kind === "consult") && data.turn_state === "actionable"
-    && data.can_approve && request.expires > Date.now()/1000;
+    && data.can_approve && !request.obsolete && !request.blocked;
   const identity = allowed ? JSON.stringify([project,data.run,request.role,request.id,action.kind,
     action.recipients,action.remaining,action.authority,action.actions,action.visibility]) : null;
   let value;
@@ -78,7 +78,7 @@ export function draftFor(project, data, memory) {
     } catch { /* Nothing readable to restore. */ }
   }
   return {value, discard, accepted, save(fields) {
-    if (!allowed || request.expires <= Date.now()/1000) return;
+    if (!allowed) return;
     if (!fields.text && !fields.other && !fields.to.length && (!fields.closing || !action.remaining)) return discard();
     memory.draft = {...fields,identity};
     if (!persistent) return;
@@ -104,10 +104,6 @@ export function composer(data, request, a, draft, action) {
     field.focus();
   }});
   const send = action("", "/resume", () => {
-    if (request.expires <= Date.now()/1000) {
-      draft.discard();
-      return null;
-    }
     if (!valid()) return null;
     const value = closing ? {final:field.value} : {question:field.value,to:[...targets]};
     return {role:request.role, request_id:request.id, reply:JSON.stringify(value)};
@@ -120,7 +116,7 @@ export function composer(data, request, a, draft, action) {
   }}, "Discard");
   const prefix = () => solo || closing ? undefined : field.value.match(/^@([^\s]*)$/)?.[1];
   function valid() {
-    return data.can_approve && request.expires > Date.now()/1000 && field.value.trim() &&
+    return data.can_approve && !request.obsolete && !request.blocked && field.value.trim() &&
       (closing || (targets.size && prefix() === undefined));
   }
   function toggle(id, index) {

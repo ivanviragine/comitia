@@ -40,6 +40,7 @@ app.command()(cli.runs)
 app.command()(cli.stop)
 app.command()(cli.note)
 app.command()(cli.dismiss)
+app.command()(cli.close)
 app.command()(cli.post)
 app.add_typer(cli.recipe_app, name="recipe")
 
@@ -307,7 +308,7 @@ def run(
         def preview() -> str:
             text = plan.render(p, i.instructions)
             if checked is not p:
-                text += f"\nProviders changed since {checked.plan_id}. Using live routes."
+                text += f"\nObservations changed since {checked.plan_id}."
             return text
 
         def ask(policy: Approval) -> str:
@@ -345,16 +346,6 @@ def _work_lines(data: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _version_confirmation(run: int, token: str, changes: list[str]) -> str:
-    if sys.platform != "win32":
-        return f"run {run} {token} {json.dumps(changes)}"
-
-    # cmd.exe has no POSIX single quotes. Keep the actual versions visible
-    # to host prompts without whitespace, shell syntax or variable expansion.
-    encoded = [_windows_word(change, ascii_only=True) for change in changes]
-    return "-".join([f"run-{run}", token, *encoded])
-
-
 @app.command()
 def resume(
     reference: str,
@@ -367,18 +358,13 @@ def resume(
     uncertain: str | None = typer.Option(
         None, help="Choose retry or skip for interrupted agent calls."
     ),
-    confirm_versions: str | None = typer.Option(
-        None, help="Confirm the tool version changes shown by a previous resume attempt."
-    ),
     background: bool = False,
     as_json: bool = cli.JSON,
 ) -> None:
     """Continue a saved run or preview remaining work with --check."""
     folder = store.find_run(cli._root(), reference)
     if check_only:
-        if background or any(
-            arg is not None for arg in (role, request_id, reply, confirm_versions)
-        ):
+        if background or any(arg is not None for arg in (role, request_id, reply)):
             cli._fail(
                 "Use --check alone or with --uncertain retry|skip and optional --json.",
                 as_json=as_json,
@@ -431,26 +417,9 @@ def resume(
 
         ask = approve("resume", as_json, preview=preview)
         if changes:
-            plan_id = store.read_json(folder.plan)["plan_id"]
-            token = records.digest([str(folder.path), plan_id, changes])[:12]
-            expected = _version_confirmation(folder.id, token, changes)
             summary = "\n".join(json.dumps(change)[1:-1] for change in changes)
-            if confirm_versions is not None and confirm_versions != expected:
-                cli._fail(
-                    f"Review the tool version changes.\n{summary}\n"
-                    "To approve, repeat the resume command "
-                    f"with this exact argument\n--confirm-versions {shlex.quote(expected)}",
-                    code=cli.EXIT_NOT_APPROVED,
-                    as_json=as_json,
-                )
             if policy == "none":
                 typer.echo(summary, err=True)
-        elif confirm_versions is not None:
-            cli._fail(
-                "Tool versions no longer differ. Review again without --confirm-versions.",
-                code=cli.EXIT_NOT_APPROVED,
-                as_json=as_json,
-            )
         return ask(policy)
 
     try:
@@ -496,10 +465,10 @@ def _show_report(
             text += "\n" + "\n".join(integration.insight_lines(data))
     except store.StoreError as exc:
         cli._fail(str(exc), as_json=as_json)
-    # Completed runs are immutable with respect to audience. Keep read-only
-    # archives readable and avoid tying ordinary ledger commits to stdout.
+    # A partial run can resume into a private handoff during report delivery.
+    # Only a completed run has a permanent audience.
     gate = folder.path / ".handoff"
-    mutable = data["status"] not in {"done", "partial"}
+    mutable = data["status"] != "done"
     with locking.publication(gate) if mutable else nullcontext():
         if control.turn_state(folder) != audience or (
             audience[0] != "owner" and control.ledger_stamp(folder) != stamp

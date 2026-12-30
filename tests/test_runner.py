@@ -207,6 +207,11 @@ def test_provider_failure_not_repeated_on_human_resume(project, status, reason):
     service.resume(run, lambda p: "terminal", role="peer", request_id=pending["id"], reply="reply")
     assert runner.execute(run, ask=ask)["status"] == "partial"
     assert len(calls) == 1 and runner.report(run)["failures"] == ["response-reader"]
+    service.resume(run, lambda _: "retry")
+    retry = Responses("recovered")
+    assert runner.execute(run, ask=retry)["status"] == "done"
+    assert len(retry.prompts) == 1
+    assert "reply" in run.report_md.read_text()
 
 
 @pytest.mark.parametrize("retryable", [False, True])
