@@ -22,7 +22,6 @@ from comitia import (
     cli,
     control,
     findings,
-    host,
     integration,
     locking,
     plan,
@@ -70,7 +69,6 @@ def approve(
 ) -> service.Approve:
     def ask(policy: Approval) -> str:
         return cli._approve(
-            cli._root(),
             command,
             f"Approve {command}?",
             as_json=as_json,
@@ -200,10 +198,6 @@ def check(
             raise typer.Exit(cli.EXIT_REFUSED)
         if length > 8191:
             command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
-    warning = host.check_warning(cli._root(), as_json=as_json) if p.approval == "strict" else None
-    if p.approval == "host":
-        warning = host.grok_approval_refusal("run")
-
     def show(description: str) -> None:
         cli._out(
             as_json,
@@ -212,10 +206,9 @@ def check(
                 **(integration.binding(p) if p.launch_key else {}),
                 "run_command": command,
                 **({"command_warning": command_warning} if command_warning else {}),
-                "host_warning": warning,
+                "host_warning": None,
             },
             description
-            + ("\n! " + warning if warning else "")
             + ("\n! " + command_warning if command_warning else "")
             + "\nTo run exactly this plan\n"
             + command,
@@ -271,7 +264,7 @@ def launch(
 @app.command()
 def run(
     recipe: str,
-    plan_id: str = typer.Option(..., "--plan"),
+    plan_id: str | None = typer.Option(None, "--plan", help="Run this exact checked plan."),
     material: list[Path] | None = cli.MATERIAL,
     diff: str | None = cli.DIFF,
     pr: int | None = cli.PR,
@@ -285,7 +278,7 @@ def run(
     launch_key: str | None = None,
     windows_args: bool = typer.Option(False, "--windows-args", hidden=True),
 ) -> None:
-    """Execute the plan shown by check."""
+    """Run a recipe directly. Use --plan to match an earlier check."""
     if windows_args:
         # Decode values only, never options. Rebind and verify the same
         # displayed plan before asking for approval, as for literal inputs.
@@ -303,15 +296,26 @@ def run(
     )
     if p.refusals:
         cli._fail(plan.render(p, i.instructions), code=cli.EXIT_REFUSED, as_json=as_json)
-    if plan_id != p.plan_id or not store.was_shown(cli._root(), plan_id):
+    checked = plan.checked_plan(p, plan_id) if plan_id is not None else p
+    if checked is None:
         cli._fail(
-            "The plan changed since it was shown or was never shown. Repeat comitia check.",
+            "The plan changed since it was shown. Repeat comitia check.",
             code=cli.EXIT_NOT_APPROVED,
             as_json=as_json,
         )
     try:
-        ask = approve("run", as_json, preview=lambda: plan.render(p, i.instructions))
-        folder = service.start(p, i, plan_id, ask)
+        def preview() -> str:
+            text = plan.render(p, i.instructions)
+            if checked is not p:
+                text += f"\nProviders changed since {checked.plan_id}. Using live routes."
+            return text
+
+        def ask(policy: Approval) -> str:
+            if not as_json and policy == "none":
+                typer.echo(preview())
+            return approve("run", as_json, preview=preview)(policy)
+
+        folder = service.start(checked, i, checked.plan_id, ask)
     except integration.ExistingLaunchError as previous:
         _show_report(previous.run, as_json)
         return
@@ -426,19 +430,12 @@ def resume(
             return "\n".join(lines)
 
         ask = approve("resume", as_json, preview=preview)
-        via = None
         if changes:
-            # Check the host's existing approval path before suggesting a retry.
-            # A terminal instead asks after presenting the changes below.
-            if policy != "none" and not cli._interactive():
-                via = ask(policy)
             plan_id = store.read_json(folder.plan)["plan_id"]
             token = records.digest([str(folder.path), plan_id, changes])[:12]
-            # The prompt the host shows is the command itself. Include the readable
-            # changes there and require the complete argument to match exactly.
             expected = _version_confirmation(folder.id, token, changes)
             summary = "\n".join(json.dumps(change)[1:-1] for change in changes)
-            if (via is not None or confirm_versions is not None) and confirm_versions != expected:
+            if confirm_versions is not None and confirm_versions != expected:
                 cli._fail(
                     f"Review the tool version changes.\n{summary}\n"
                     "To approve, repeat the resume command "
@@ -446,7 +443,7 @@ def resume(
                     code=cli.EXIT_NOT_APPROVED,
                     as_json=as_json,
                 )
-            if via is not None or policy == "none":
+            if policy == "none":
                 typer.echo(summary, err=True)
         elif confirm_versions is not None:
             cli._fail(
@@ -454,7 +451,7 @@ def resume(
                 code=cli.EXIT_NOT_APPROVED,
                 as_json=as_json,
             )
-        return via if via is not None else ask(policy)
+        return ask(policy)
 
     try:
         service.resume(

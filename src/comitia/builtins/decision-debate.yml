@@ -17,10 +17,6 @@ exchange:
   type: debate
   visibility: shared
   max_rounds: 3
-providers:
-- anthropic
-- google
-- openai
 turn_timeout: 900
 lead:
   participant: claude

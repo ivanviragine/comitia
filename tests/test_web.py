@@ -39,7 +39,7 @@ def example(project):
 
 
 def make(
-    project: Project, *, can_approve: bool = True, from_terminal: bool | None = None
+    project: Project, *, can_approve: bool = True
 ) -> web.Service:
     def run_now(folder: store.RunFolder) -> None:
         runner.execute(
@@ -49,7 +49,6 @@ def make(
     return web.Service(
         project.root,
         can_approve=can_approve,
-        from_terminal=from_terminal,
         preflight=fake_preflight,
         spawn=run_now,
         home=project.home,
@@ -94,6 +93,15 @@ def test_same_plan_and_report(project):
     assert "Gate 1" in str(page.material(ref))
 
 
+def test_direct_start_with_optional_confirmation(project: Project) -> None:
+    page = make(project)
+    assert page.start(REQUEST) == {"run": 1}
+    project.write(".comitia.yml", "approval: strict\n")
+    shown = page.start(REQUEST)["confirmation"]
+    assert store.run_ids(project.root) == [1]
+    assert page.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]}) == {"run": 2}
+
+
 def test_only_the_plan_that_was_shown_runs(project: Project) -> None:
     service = make(project)
     plan_id = service.check(REQUEST)["plan"]["plan_id"]
@@ -107,7 +115,7 @@ def test_only_the_plan_that_was_shown_runs(project: Project) -> None:
     assert service.runs()["runs"] == []
 
 
-def test_a_page_not_started_from_a_terminal_approves_nothing(project: Project) -> None:
+def test_read_only_page_cannot_start_or_dismiss(project: Project) -> None:
     reader = make(project, can_approve=False)
     plan_id = reader.check(REQUEST)["plan"]["plan_id"]
     with pytest.raises(web.ApiError) as refused:
@@ -128,7 +136,7 @@ def test_dismissing_and_checking_again(project: Project) -> None:
     service = make(project)
     first = service.start({**REQUEST, "plan_id": service.check(REQUEST)["plan"]["plan_id"]})["run"]
     finding = service.run(str(first))["report"]["findings"][0]["id"]
-    assert service.dismiss(str(first), finding, {"note": "by design"})["finding"]["dismissal"]
+    assert service.dismiss(str(first), finding, {})["finding"]["dismissal"]["note"] == ""
 
     again = {**REQUEST, "prior": str(first)}
     shown = service.check(again)
@@ -165,24 +173,21 @@ def test_setup_from_the_page(project: Project) -> None:
     assert service.project()["host"] == {
         "name": "Claude Code",
         "skill_installed": False,
-        "asks_before_runs": False,
         "on_path": True,
         "install": host.INSTALL,
         "install_help": host.INSTALL_HELP,
     }
-    # Under `host`, the default, only the skill: Claude Code's own settings decide.
     assert service.setup()["changes"]
     state = service.project()["host"]
-    assert state["skill_installed"] and not state["asks_before_runs"]
+    assert state["skill_installed"]
     project.write(".claude/skills/discuss/SKILL.md", "old version")
     assert not service.project()["host"]["skill_installed"]
     assert service.setup()["changes"]
     assert not service.project()["host"]["skill_installed"]
     assert (project.root / ".claude/skills/discuss/SKILL.md").read_text() == "old version"
-    # Under `strict`, the rules that make Claude Code ask before every run.
     project.write(".comitia.yml", "approval: strict\n")
     assert service.setup()["changes"]
-    assert service.project()["host"]["asks_before_runs"]
+    assert not (project.root / ".claude/settings.json").exists()
 
 
 # -- the server ------------------------------------------------------------------
@@ -484,63 +489,31 @@ def _ui_started_by_an_agent(monkeypatch: pytest.MonkeyPatch) -> list[web.Service
     return served
 
 
-def test_under_host_a_page_an_agent_started_can_approve(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize("policy", ["host", "strict", "none"])
+def test_agent_started_page_can_confirm_once(project, monkeypatch, policy):
+    project.write(".comitia.yml", f"approval: {policy}\n")
     [served] = _ui_started_by_an_agent(monkeypatch)
-    assert served.can_approve and not served.from_terminal
-
-    service = make(project, can_approve=True, from_terminal=False)
-    shown = service.check(REQUEST)
-    run = service.run(str(service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})["run"]))
-    assert run["approved_via"] == "the page (approval: host)"
-
-
-def test_under_strict_a_page_an_agent_started_approves_nothing(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project.write(".comitia.yml", "approval: strict\n")
-
-    [served] = _ui_started_by_an_agent(monkeypatch)
-
-    assert not served.can_approve and not served.from_terminal
+    assert served.can_approve
+    service = make(project)
+    result = service.start(REQUEST)
+    if policy == "strict":
+        assert not store.run_ids(project.root)
+        shown = result["confirmation"]["plan"]["plan_id"]
+        result = service.start({**REQUEST, "plan_id": shown})
+    run = service.run(str(result["run"]))
+    via = "the comitia page" if policy == "strict" else "direct page action"
+    assert run["approved_via"] == via
+    assert store.run_ids(project.root) == [1]
 
 
-def test_a_recipe_that_tightens_to_strict_is_refused_from_a_page_an_agent_started(
-    project: Project,
-) -> None:
+def test_recipe_can_ask_for_confirmation(project):
     text = (project.root / "recipes/review.yml").read_text()
     project.write("recipes/review.yml", text + "approval: strict\n")
-    service = make(project, can_approve=True, from_terminal=False)
-    shown = service.check(REQUEST)
+    service = make(project)
+    shown = service.start(REQUEST)["confirmation"]
     assert shown["plan"]["approval"] == "strict"
-    assert not shown["can_approve"]
-    assert service.project()["approval"] == "host"
-    assert not service.project()["from_terminal"]
-
-    with pytest.raises(web.ApiError) as refused:
-        service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})
-
-    assert refused.value.status == 403 and "not started from a terminal" in str(refused.value)
-    assert store.run_ids(project.root) == []
-    # Started from the user's own terminal, the same plan runs, approved as before.
-    terminal = make(project, can_approve=True, from_terminal=True)
-    started = terminal.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})
-    assert terminal.run(str(started["run"]))["approved_via"] == "the comitia page"
-
-
-def test_under_strict_a_page_an_agent_started_cannot_dismiss(project: Project) -> None:
-    project.write(".comitia.yml", "approval: strict\n")
-    terminal = make(project, can_approve=True, from_terminal=True)
-    shown = terminal.check(REQUEST)
-    run = str(terminal.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})["run"])
-    agents = make(project, can_approve=True, from_terminal=False)
-
-    with pytest.raises(web.ApiError) as refused:
-        agents.dismiss(run, "F1", {"note": "Not now."})
-
-    assert refused.value.status == 403
-    assert terminal.dismiss(run, "F1", {"note": "Not now."})["finding"]["status"] == "dismissed"
+    assert shown["can_approve"] and not store.run_ids(project.root)
+    assert service.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]})["run"] == 1
 
 
 def test_queued_delphi_reply_is_private(server, project):
@@ -671,20 +644,6 @@ def test_only_bundled_assets_are_served(server, tmp_path, monkeypatch):
     link.symlink_to(http.STATIC_ROOT / "app.js")
     monkeypatch.setitem(http._STATIC_ASSETS, "app.js", (link, "text/javascript"))
     assert call(server, "/assets/app.js")[0] == 404
-
-
-def test_unreadable_parent_cannot_approve_through_browser(project, monkeypatch):
-    from comitia import host
-
-    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
-    served = []
-    monkeypatch.setattr(web, "serve", lambda service, port: served.append(service) or _Server())
-    result = CliRunner().invoke(commands.app, ["ui", "--no-open"])
-    assert result.exit_code == 0, result.output
-    assert not served[0].can_approve
-    assert not served[0].check(REQUEST)["can_approve"]
-    # A recipe can require host approval even on an otherwise unattended page.
-    assert not make(project, can_approve=True, from_terminal=False)._can_approve("host")
 
 
 @pytest.mark.parametrize("path", ["/api/runs/{id}", "/api/runs/{id}/material", "/api/runs"])

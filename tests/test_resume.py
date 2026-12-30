@@ -81,13 +81,13 @@ def test_strict_resume_survives_a_later_change_to_host(project):
     token = api.present(p, inputs, lambda text: None)
     run = api.start(p, inputs, token, lambda policy: policy)
     assert api.execute(run)["status"] == "waiting"
-    assert p.approval == "host"
+    assert p.approval == "none"
     project.write(".comitia.yml", "approval: strict")
     api.resume(run, lambda policy: policy)
     assert api.execute(run)["status"] == "waiting"
     project.write(".comitia.yml", "approval: host")
-    page = web.Service(project.root, can_approve=True, from_terminal=False)
-    assert not page.run(str(run.id))["can_approve"]
+    page = web.Service(project.root, can_approve=True)
+    assert page.run(str(run.id))["can_approve"]
     pending = api.report(run)["pending"]
     api.resume(
         run,
@@ -98,8 +98,6 @@ def test_strict_resume_survives_a_later_change_to_host(project):
     )
     assert api.execute(run)["status"] == "done"
     assert api.report(run)["approval"] == "strict"
-    with pytest.raises(web.ApiError, match="terminal"):
-        page.dismiss(str(run.id), "F1", {"note": "accepted"})
     child, _ = api.check(project.root, "review", spec, [path], prior=run.id)
     assert child.approval == "strict"
 
@@ -416,7 +414,7 @@ def test_stop_during_final_route_check_keeps_unused_attempt(project, monkeypatch
 
     run = prepare(project)
     cancel = threading.Event()
-    monkeypatch.setattr(capacity, "verify_launch", lambda *_: cancel.set())
+    monkeypatch.setattr(capacity, "check_route", lambda *_: cancel.set())
     ask = Responses("must not dispatch")
     assert runner.execute(run, ask=ask, cancel=cancel)["status"] == "stopped"
     assert not ask.prompts and not records.Ledger(run).data["calls"]

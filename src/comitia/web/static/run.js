@@ -162,7 +162,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
               if (payload.uncertain === "skip") summary.push("Skipped calls will stay missing.");
               payload.resume_work = work;
             }
-            if (summary.length && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
+            if (preview.confirm_resume && !confirm(summary.join("\n") + "\nApprove and resume?")) return;
             payload.version_changes = changes;
           }
           if (current()) await mutate(path, payload, draft.accepted);
@@ -198,7 +198,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
         : chair ? composer(data,pending,chair,draft,action)
         : responseForm(data,pending,action))
     : resumable && data.turn_state !== "actionable"
-      ? action("Approve and resume", "/resume", () => ({}), data.can_approve)
+      ? action("Resume", "/resume", () => ({}), data.can_approve)
       : data.actions.includes("stop") ? action("Stop", "/stop", () => ({})) : null;
   function inspect(label, url, render) {
     const body = h("div", {class:"stack"});
@@ -219,12 +219,12 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
   }
 
   function finding(item) {
-    function annotate(verb, key) {
-      return action(verb === "note" ? "Add note" : "Dismiss", "/findings/" + item.id + "/" + verb, () => {
-        const text = prompt(verb === "note" ? "What changed for " + item.id + "?" : "Why dismiss " + item.id + "?");
-        return text ? { [key]: text } : null;
-      }, complete && (verb === "note" || data.can_approve));
-    }
+    const reason = h("input", {placeholder:"Reason (optional)", "aria-label":"Dismissal reason for " + item.id});
+    const note = action("Add note", "/findings/" + item.id + "/note", () => {
+      const text = prompt("What changed for " + item.id + "?");
+      return text ? {text} : null;
+    }, complete);
+    const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
     return h("article", { class: "stack card" },
       h("h3", {}, item.id + " · " + item.title),
       h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
@@ -234,7 +234,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
         `/api/runs/${ref.run}/turns/${encodeURIComponent(ref.turn)}`,
         turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
       h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
-      h("div", {class:"row"}, annotate("note","text"), item.status === "open" ? annotate("dismiss","note") : null));
+      h("div", {class:"row"}, note, item.status === "open" ? [reason, dismiss] : null));
   }
   const state = data.recovery ? data.status + " · Choose how to recover"
     : data.turn_state === "queued" ? resumable ? "Reply queued · " + data.status + " · Resume to continue" : "Reply queued · waiting for the worker"
@@ -276,7 +276,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, expired) {
     h("p", {class:"muted", role:"status"}, state),
     data.reason ? h("p", { class: "notice" }, data.reason) : null,
     data.diagnostics.map(message => h("p", {class:"notice"}, message)),
-    !data.can_approve && !complete ? h("p", {class:"notice"}, "Approval unavailable. Open comitia ui from your terminal.") : null,
+    !data.can_approve && !complete ? h("p", {class:"notice"}, "This page is read-only.") : null,
     !complete ? h("div", {class:"live-turns","aria-live":"polite"}) : null,
     controls,
     data.termination ? h("p", { class: "hint" }, data.termination) : null,
@@ -371,7 +371,7 @@ function postSection(data, reload, current) {
         shown.pr
           ? h("span", { class: "hint" }, shown.can_approve
               ? "Posts a comment review under your GitHub login. It never approves or requests changes."
-              : "This page was not started from a terminal, so it cannot post. Run `comitia ui` in your own terminal.")
+              : "Posting is unavailable from this page.")
           : h("span", { class: "hint" }, "Local Markdown only. Posting is unavailable.")),
     ).childNodes);
   }

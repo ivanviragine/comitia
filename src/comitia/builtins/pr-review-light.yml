@@ -42,10 +42,6 @@ participants:
       Rules: Raise only in-scope problems. Quote the changed lines and give a failing example for each blocker. Verify missing files in the workspace. Return an empty list if there are no issues. Respect prior dismissal notes.
 exchange:
   type: independent
-providers:
-- openai
-- anthropic
-- google
 turn_timeout: 1200
 synthesizer:
   tool: claude

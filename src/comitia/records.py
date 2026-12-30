@@ -217,6 +217,14 @@ class Ledger:
             if call["state"] == "started" and plan.seat(call["role"]).tool != "human"
         ]
 
+    def reviewer_family(self, plan: Plan, who: str) -> str | None:
+        """Prefer the actual claim session, including an unknown custom model."""
+        sessions = self.data["calls"].get(f"claims-{who}", {}).get("sessions")
+        if sessions and "route" in sessions[-1]:
+            family: str | None = sessions[-1]["route"]["family"]
+            return family
+        return plan.seat(who).family
+
     def begin(
         self, key: str, role: str, phase: str, limit: int, *, attempt_id: str | None = None
     ) -> None:

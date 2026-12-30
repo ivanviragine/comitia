@@ -69,7 +69,7 @@ The moderator controls questions. Comitia records committed turns. A fresh synth
 
 ## YAML reference
 
-Save a recipe as `recipes/NAME.yml`. A project recipe with a built-in name takes precedence. Run `comitia check NAME --goal "Question"` to inspect the resolved plan. A new exchange needs a goal, material or both. Supply files with repeated `--material FILE`, a pull request with `--pr NUMBER` or a Git range with `--diff RANGE`.
+Save a recipe as `recipes/NAME.yml`. A project recipe with a built-in name takes precedence. Run `comitia run NAME --goal "Question"` directly. Use `comitia check` with the same arguments for an optional preview. A new exchange needs a goal, material or both. Supply files with repeated `--material FILE`, a pull request with `--pr NUMBER` or a Git range with `--diff RANGE`.
 
 Use unique string keys. Quote names that YAML would read as booleans, such as `"on"`. Participant IDs, parameter names and output names start with a lowercase letter and contain up to 32 lowercase letters, digits, underscores or hyphens. Participant IDs `lead`, `synthesizer` and `all` are reserved.
 
@@ -88,8 +88,8 @@ On Windows, copy the entire command printed by `check`, including `--windows-arg
 | `outputs` | Required | Nonempty mapping of names to [output definitions](#outputs). |
 | `parameters` | `{}` | Mapping from names to `string`, `integer`, `number` or `boolean`. Supply exactly those keys and types. Supply `--params` with the goal or material. |
 | `reuse_inputs` | `[responses, shared_turns, aggregate, verdict]` | Evidence a later synthesizer can request. [Reuse](#reuse) also checks the original audience. |
-| `approval` | Project policy | `none`, `host` or `strict`, in increasing order. The stricter policy wins. See [host setup](hosts.md). |
-| `providers` | No allowlist | Company IDs, for example `[anthropic, openai]`. Every company on a route must be allowed. Unknown routes are refused with an allowlist. |
+| `approval` | Project policy | `none` runs directly. If either project or recipe selects `strict`, confirm once on the terminal or page. Legacy `host` means `none`. See [setup](hosts.md). |
+| `providers` | Legacy | Ignored. The plan shows observed companies. An unknown or changed provider produces a notice and the tool still runs. |
 | `require_blocked` | `[]` | Additional restrictions beyond `file_edits` and `shell_writes`. Check that every tool can enforce them. |
 | `turn_timeout` | `900` | Seconds per agent attempt, 1–21,600. |
 | `attempts` | `2` | Total attempts per agent call, 1–4 including the first. Some failures such as rate limits stop early. |

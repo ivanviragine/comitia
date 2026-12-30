@@ -150,7 +150,7 @@ def collect(work: Runner) -> None:
                 fd.TurnRef(run=work.plan.source or work.run.id, turn=k, participant=who)
                 for k in item["turns"]
             ] + [fd.TurnRef(run=work.run.id, turn=key, participant=who)]
-            family = work.plan.seat(who).family
+            family = work.ledger.reviewer_family(work.plan, who)
             finding = fd.Finding(
                 id=f"F{sequence + 1}",
                 title=item["title"],

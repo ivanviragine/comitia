@@ -161,6 +161,14 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
         if status in {"failed", "partial"}
         else []
     )
+    if not private_turn:
+        notices = dict.fromkeys(
+            notice if plan.format == "delphi" else f"{call['role']} · {notice}"
+            for call in ledger.data["calls"].values()
+            for session in call.get("sessions", [])
+            if (notice := session.get("route", {}).get("notice"))
+        )
+        diagnostics.extend(sorted(notices) if plan.format == "delphi" else notices)
     if ledger.data.get("cleanup_incomplete") and not private_turn:
         diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(
@@ -218,7 +226,7 @@ def _finding_text(items: list[Row]) -> str:
         if evidence := item["evidence"]:
             lines.append(f"Evidence ({evidence['kind']}) · {evidence['text']}")
         if dismissal := item["dismissal"]:
-            lines.append(f"Dismissed · {dismissal['note']}")
+            lines.append(f"Dismissed · {dismissal['note']}" if dismissal["note"] else "Dismissed")
         lines.extend(f"Note · {note['text']}" for note in item["notes"])
         lines.extend(f"Objection from {o['participant']} · {o['text']}" for o in item["objections"])
         lines.extend(item["remarks"])
@@ -458,7 +466,7 @@ class Runner:
         if version != self.approved_versions.get(who, seat.version):
             raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
-        capacity.verify_launch(seat, workspace.path)
+        route = capacity.check_route(seat, workspace.path)
         if self.cancel.is_set():
             raise capacity.LaunchRefusedError("Stopped")
         if "usage_details" in AskRequest.model_fields:
@@ -475,6 +483,7 @@ class Runner:
                 {
                     "attempt": call["attempts"],
                     "attempt_id": attempt_id,
+                    "route": route,
                     "status": result.status.value,
                     "duration_seconds": result.duration_seconds,
                     "provenance": result.provenance.model_dump(mode="json"),

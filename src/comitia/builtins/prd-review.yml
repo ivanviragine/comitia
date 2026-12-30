@@ -8,9 +8,6 @@ participants:
     effort: high
 exchange:
   type: independent
-providers:
-- anthropic
-- google
 turn_timeout: 900
 synthesizer:
   tool: claude

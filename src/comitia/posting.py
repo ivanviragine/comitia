@@ -166,11 +166,14 @@ def _block(finding: fd.Finding) -> str:
     return f"{head}\n\n{detail}\n\n_Raised by {_credit(finding)}._" if detail else head
 
 
-def _reviewers(plan: Plan) -> str:
+def _reviewers(plan: Plan, ledger: records.Ledger, claims: list[dict[str, Any]]) -> str:
     seats = [f"{seat.id} ({seat.model or seat.tool})" for seat in plan.participants]
-    families = ", ".join(
-        company_name(name) for name in sorted({s.family for s in plan.participants if s.family})
-    )
+    observed = {ledger.reviewer_family(plan, s.id) for s in plan.participants}
+    if not seats:
+        # Regrouping has no reviewer seats of its own. Credit the pinned source claims.
+        seats = sorted({who for claim in claims for who in claim["raised_by"]})
+        observed = {name for claim in claims for name in claim.get("families", [])}
+    families = ", ".join(company_name(name) for name in sorted(x for x in observed if x))
     return ", ".join(seats) + (f" · {families}" if families else "")
 
 
@@ -192,12 +195,13 @@ def compose(
         raise PostError("Expected completed findings")
     if plan.format != "independent" and plan.visibility == "private":
         raise PostError("Cannot post private claims")
+    ledger = records.Ledger(folder)
     if plan.source is not None and any(o.grouping for o in plan.spec.outputs.values()):
         parent = store.find_run(root, plan.source)
         records.verify(parent)
         snapshot = records.Ledger(parent).snapshot(plan.source_digest)
     else:
-        snapshot = records.Ledger(folder).snapshot()
+        snapshot = ledger.snapshot()
     claims = {r["id"]: r["value"] for r in snapshot["records"] if r["kind"] == "claims"}
     for f in chosen:
         if not f.matches_claim(claims.get(f.id)):
@@ -246,10 +250,11 @@ def compose(
     partial = folder.read_state()["status"] == "partial"
     label = "Assigned reviewers" if partial else "Reviewers"
     coverage = "Partial review. Some contributions or outputs are missing. " if partial else ""
+    reviewers = _reviewers(plan, ledger, [claims[f.id] for f in chosen])
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",
-        f"Run {folder.id} of `{public_name(plan.recipe)}`. {label}: {_reviewers(plan)}. "
+        f"Run {folder.id} of `{public_name(plan.recipe)}`. {label}: {reviewers}. "
         f"{coverage}Original participant findings.",
         "",
     ]

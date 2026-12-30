@@ -1,13 +1,4 @@
-"""What the page can ask for, as plain functions over a project.
-
-The same rules as the command line apply. A run starts only from a plan this
-service showed, unchanged since, and only when the page can speak for the
-user. Under ``approval: strict`` that is when a person started ``comitia ui``
-from their own terminal (``from_terminal``), so the access token reached only
-them. Under ``host`` and ``none`` the host's own permission flow already let
-``comitia ui`` start, as it lets any command, so the page approves too
-(``can_approve``), except a plan whose recipe tightens to ``strict``.
-"""
+"""What the page can ask for, as plain functions over a project."""
 
 from __future__ import annotations
 
@@ -51,10 +42,7 @@ APPROVED_VIA = "the comitia page"
 MAX_LISTED = 400
 MAX_PREVIEW = 200_000
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__", "dist", "build", "target"})
-_NOT_APPROVING = (
-    "This page cannot approve this action because it was not started from a terminal. "
-    "Run `comitia ui` in your own terminal."
-)
+_NOT_APPROVING = "This page is read-only."
 
 
 class ApiError(Exception):
@@ -71,7 +59,6 @@ class Service:
         root: Path,
         *,
         can_approve: bool,
-        from_terminal: bool | None = None,
         preflight: planning.Preflight = api.preflight,
         spawn: Callable[[store.RunFolder], None] = control.spawn_background,
         home: Path | None = None,
@@ -79,9 +66,6 @@ class Service:
     ) -> None:
         self.root = root.resolve()
         self.can_approve = can_approve
-        # Whether a person started the page from their own terminal: by default, whether it
-        # can approve at all. Under `strict`, only then does its approval count.
-        self.from_terminal = can_approve if from_terminal is None else from_terminal
         self._preflight = preflight
         self._spawn = spawn
         self._home = home
@@ -95,7 +79,7 @@ class Service:
         return {
             "root": str(self.root),
             "name": self.root.name,
-            "can_approve": self._can_approve(self._project_approval()),
+            "can_approve": self.can_approve,
         }
 
     def project(self, *, include_tools: bool = True) -> dict[str, Any]:
@@ -116,15 +100,13 @@ class Service:
             installed = skill.is_file() and skill.read_bytes() == host.skill_text().encode()
         except OSError:
             installed = False
-        asks = host.project_asks(self.root, "run", env=self._env, home=self._home)
         approval = self._project_approval()
         return {
             "version": __version__,
             "root": str(self.root),
             "name": self.root.name,
             "store": str(store.project_store(self.root)),
-            "can_approve": self._can_approve(approval),
-            "from_terminal": self.from_terminal,
+            "can_approve": self.can_approve,
             "approval": approval,
             "tools": catalog.tools(self.root, env=self._env, home=self._home)
             if include_catalog
@@ -141,7 +123,6 @@ class Service:
             "host": {
                 "name": "Claude Code",
                 "skill_installed": installed,
-                "asks_before_runs": asks,
                 "on_path": host.on_path(),
                 "install": host.INSTALL,
                 "install_help": host.INSTALL_HELP,
@@ -150,12 +131,10 @@ class Service:
 
     def setup(self, *, preview: bool = False) -> dict[str, Any]:
         try:
-            strict = load_settings(self.root).approval == "strict"
-            changes = host.setup_claude(self.root, strict=strict, preview=preview)
-        except (host.HostError, SettingsError, OSError, RuntimeError) as exc:
+            changes = host.setup_skills(self.root, ["claude"], force=False, preview=preview)
+        except host.HostError as exc:
             raise ApiError(400, str(exc)) from None
-        warning = host.path_warning() if strict else None
-        return {"changes": changes, "warnings": [warning] if warning else []}
+        return {"changes": changes, "warnings": []}
 
     # -- recipes ---------------------------------------------------------------------
 
@@ -262,7 +241,7 @@ class Service:
                 contract.Recipe.model_validate(given) if given is not None else contract.parse(text)
             )
             rendered = contract.render(spec) if given is not None else text
-            parsed = spec.model_dump(mode="json", exclude_defaults=True)
+            parsed = spec.model_dump(mode="json", exclude_defaults=True, exclude={"providers"})
             error = None
         except (ValueError, yaml.YAMLError) as exc:
             parsed = None
@@ -461,6 +440,11 @@ class Service:
         """The plan a run would follow. Starts no agent; remembers that it was shown."""
         paths, warnings = self._material(payload)
         plan, inputs = self._build(payload, paths)
+        return self._preview(plan, inputs, warnings)
+
+    def _preview(
+        self, plan: planning.Plan, inputs: planning.Inputs, warnings: list[str]
+    ) -> dict[str, Any]:
         if not plan.refusals:
             service.present(plan, inputs, lambda text: None)
         return {
@@ -475,47 +459,41 @@ class Service:
             },
             "instructions": inputs.instructions,
             "names": self._names(plan),
-            "can_approve": self._can_approve(plan.approval),
+            "can_approve": self.can_approve,
         }
 
     def start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Run exactly the plan the page showed, on the user's approval."""
+        """Start in one action, or return the plan for a requested confirmation."""
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
-        shown = str(payload.get("plan_id") or "")
-        plan, inputs = self._build(payload)
+        shown = payload.get("plan_id")
+        paths, warnings = self._material(payload)
+        plan, inputs = self._build(payload, paths)
         if plan.refusals:
             raise ApiError(409, "This plan is refused: " + " ".join(plan.refusals))
-        if shown != plan.plan_id:
+        if shown is None and plan.approval == "strict":
+            return {"confirmation": self._preview(plan, inputs, warnings)}
+        checked = planning.checked_plan(plan, shown) if shown is not None else plan
+        if checked is None:
             raise ApiError(
                 409,
                 f"The plan changed since it was shown (it is now {plan.plan_id}), so the "
                 "approval no longer holds. Look at the new plan and approve it again.",
             )
-        if not store.was_shown(self.root, shown):
-            raise ApiError(409, f"Plan {shown} was never shown in this project.")
-        folder = service.start(plan, inputs, shown, self._approved_via)
+        def approve(policy: Approval) -> str:
+            if policy == "strict" and shown is None:
+                raise ApiError(409, "Confirmation required. Review the plan and start again.")
+            return self._approved_via(policy)
+
+        folder = service.start(checked, inputs, checked.plan_id, approve)
         # Even a failed launch has a durable run. Open it so the user can resume.
         control.launch_worker(folder, self._spawn)
         return {"run": folder.id}
 
-    def _can_approve(self, approval: Approval) -> bool:
-        if (
-            approval == "host"
-            and not self.from_terminal
-            and (host.agent_name() is None or host.grok_approval_refusal("ui"))
-        ):
-            return False
-        return self.can_approve and (approval != "strict" or self.from_terminal)
-
     def _approved_via(self, approval: Approval) -> str:
-        """How the page approves under ``approval``; an error when it cannot.
-
-        Under ``strict`` only a page a person started from their own terminal approves.
-        """
-        if not self._can_approve(approval):
+        if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
-        return APPROVED_VIA if approval == "strict" else f"the page (approval: {approval})"
+        return APPROVED_VIA if approval == "strict" else "direct page action"
 
     def _project_approval(self) -> Approval:
         try:
@@ -638,6 +616,9 @@ class Service:
             raise ApiError(409, "No verified request. Refresh the run.")
         private = before[0] != "owner" or data["format"] == "delphi"
         try:
+            data["confirm_resume"] = effective_approval(
+                self._project_approval(), records.saved_approval(folder)
+            ) == "strict"
             _, data["version_changes"] = service.resume_versions(
                 folder, self._preflight, hide_roles=private, uncertain=uncertain
             )
@@ -802,9 +783,7 @@ class Service:
             if before[0] == "restricted" and records.Ledger(folder).data.get("pending") is not None:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
             data, p = runner.report_with_plan(folder, poll=poll)
-            data["can_approve"] = self._can_approve(
-                effective_approval(self._project_approval(), records.saved_approval(folder, p))
-            )
+            data["can_approve"] = self.can_approve
             seats = control.progress(folder, verified=p) if before[0] == "owner" else []
         except records.HistoricalRunError as exc:
             raise ApiError(410, str(exc)) from exc
@@ -984,12 +963,6 @@ class Service:
 
     # -- sending findings out ----------------------------------------------------------
 
-    def _saved_policy(self, folder: store.RunFolder) -> Approval:
-        try:
-            return effective_approval(self._project_approval(), records.saved_approval(folder))
-        except (planning.PlanError, store.StoreError) as exc:
-            raise ApiError(409, str(exc)) from None
-
     def _composed(
         self, reference: str, payload: dict[str, Any], *, preview: bool = False
     ) -> tuple[store.RunFolder, posting.Post]:
@@ -1021,7 +994,7 @@ class Service:
 
     def post_preview(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Exactly what posting this run would send; sends nothing."""
-        folder, post = self._composed(reference, payload, preview=True)
+        _, post = self._composed(reference, payload, preview=True)
         return {
             "run": post.run,
             "to": post.where,
@@ -1032,8 +1005,7 @@ class Service:
             "comments": [vars(item) for item in post.comments],
             "warnings": list(post.warnings),
             "markdown": posting.markdown(post),
-            "can_approve": post.destination is not None
-            and self._can_approve(self._saved_policy(folder)),
+            "can_approve": post.destination is not None and self.can_approve,
         }
 
     def post(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1042,9 +1014,8 @@ class Service:
         folder, post = self._composed(reference, payload)
         if post.digest != payload.get("digest"):
             raise ApiError(409, "The post changed since it was shown. Look at it again.")
-        via = self._approved_via(self._saved_policy(folder))
         try:
-            url = posting.send(self.root, folder, post, approved_via=via)
+            url = posting.send(self.root, folder, post, approved_via="page confirmation")
         except locking.BusyError:
             raise ApiError(409, "Run is busy. Refresh the review before trying again.") from None
         except planning.PlanError as exc:
@@ -1068,7 +1039,6 @@ class Service:
         if not self.can_approve:
             raise ApiError(403, _NOT_APPROVING)
         folder = self._finished(reference)
-        self._approved_via(self._saved_policy(folder))
         try:
             updated = fd.dismiss(folder, finding, str(payload.get("note") or ""))
         except store.StoreError as exc:

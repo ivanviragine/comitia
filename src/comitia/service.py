@@ -75,7 +75,7 @@ def present(p: plan.Plan, inputs: plan.Inputs, show: Callable[[str], None]) -> s
         raise plan.PlanError("Cannot present a changed or refused plan")
     shown = p.plan_id
     show(plan.render(p, inputs.instructions))
-    store.record_shown(Path(p.root), shown)
+    store.record_shown(Path(p.root), shown, plan.Observations.capture(p).model_dump())
     return shown
 
 
@@ -87,20 +87,27 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
         or p.refusals
         or shown != p.plan_id
         or plan._hash(p) != shown
-        or not store.was_shown(root, shown)
         or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
     ):
         raise plan.PlanError("Plan changed or refused. Check again.")
     required = effective_approval(load_settings(root).approval, p.approval)
-    via = approve(required)
-    if not via:
-        raise plan.PlanError("Approval required")
-    if plan._hash(p) != shown or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha:
-        raise plan.PlanError("Approval inputs changed")
+
+    def decide() -> str:
+        via = approve(required)
+        if not via:
+            raise plan.PlanError("Approval required")
+        if (
+            plan._hash(p) != shown
+            or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+        ):
+            raise plan.PlanError("Approval inputs changed")
+        return via
+
     if p.launch_key:
         from comitia.integration import reserve
 
-        return reserve(p, inputs, required, via)
+        return reserve(p, inputs, required, decide)
+    via = decide()
     folder = engine.prepare(root, p, inputs)
     folder.update_state(approval=required, approved_via=via)
     return folder
@@ -153,9 +160,9 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     p, inputs = records.verify(run)
     assert p.spec
     latest = effective_approval(load_settings(run.root).approval, records.saved_approval(run, p))
-    if latest != run.read_state().get("approval"):
-        raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     state = run.read_state()
+    if latest != effective_approval(state.get("approval", p.approval), None):
+        raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     ledger = records.Ledger(run, require_existing=True)
     versions = _checked_versions(
         p,

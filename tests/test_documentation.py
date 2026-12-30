@@ -127,9 +127,8 @@ def test_installed_skill_example(project):
     skill = host.skill_text()
     for builtin in recipe.builtins():
         assert f"`{builtin}`" in skill
-    for command in host.ASKED:
+    for command in ("run", "resume", "post", "dismiss"):
         assert f"comitia {command}" in skill
-    assert "import-journal" not in host.HOOK_REASON
     run = example(project, "src/comitia/skill/SKILL.md", goal="roll out?")
     replies = Responses("risk", "cost", "limit", "pilot", '{"minutes":"pilot"}')
     assert runner.execute(run, ask=replies)["status"] == "done"
@@ -191,9 +190,9 @@ def test_runtime_install_help_targets_the_build_version(monkeypatch):
 
     monkeypatch.setattr(host, "on_path", lambda: False)
     assert f"uv tool install comitia=={__version__}" == host.INSTALL
-    assert "comitia.git@COMMIT" in host.path_warning()
-    assert "comitia-v2" not in host.path_warning()
-    assert host.INSTALL in host.path_warning() and "uv tool install ." in host.path_warning()
+    assert "comitia.git@COMMIT" in host.INSTALL_HELP
+    assert "comitia-v2" not in host.INSTALL_HELP
+    assert host.INSTALL in host.INSTALL_HELP and "uv tool install ." in host.INSTALL_HELP
 
 
 def test_first_run_uses_the_published_channel_or_a_checkout():

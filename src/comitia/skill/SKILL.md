@@ -52,7 +52,7 @@ For managed code reviews with independent challenge rounds, suggest Magoo when i
 
 When a person wants to chair or observe, offer `comitia ui`. **I’ll lead** uses the resolved human-council recipe. **Let them discuss** uses the resolved discussion recipe. **Use a recipe** keeps the other choices available. Only confirmed recipients in **To** answer. A person must supply human turns and closing words. Never reconstruct a private draft, guess an estimate or resubmit a queued reply.
 
-Use **Recipes** to configure roles, visibility, limits, access, outputs and one optional synthesizer. Review the YAML and any normalization diff. **Save and check** verifies the saved revision and starts no model. Retain the exact plan approval step. Do not grant a tool wider access to get past a refusal. A published record can include private directed replies for its owner.
+Use **Recipes** to configure roles, visibility, limits, access, outputs and one optional synthesizer. Review the YAML and any normalization diff. **Save and check** verifies the saved revision and starts no model. Choose **Run now** to start directly. Do not grant a tool wider access to get past a refusal. A published record can include private directed replies for its owner.
 
 ## Author a custom recipe
 
@@ -76,15 +76,15 @@ outputs:
 - If the synthesizer has no exchange evidence, explain the limitation. Never present its output as minutes of a discussion it could not see. Keep private replies private and check any revised recipe before running it.
 - For a plan or recommendation, identify which constraints the synthesizer needs. Include `goal` (also carries parameters) or `material` only when authorized. If the plan warns that either is missing, keep the approved scope and flag what needs verification. Never copy withheld content into the synthesizer’s instructions.
 
-AI synthesizers and Delphi respondents require isolated reads. The current Codex backend cannot enforce this restriction. Claude Code can on supported installations. Use preflight to verify actual capabilities. Never relax restrictions to work around a refusal. Keep any required provider allowlist and make planned reuse explicit with `reuse_inputs`.
+AI synthesizers and Delphi respondents require isolated reads. The current Codex backend cannot enforce this restriction. Claude Code can on supported installations. Use preflight to verify actual capabilities. Never relax restrictions to work around a refusal. Make planned reuse explicit with `reuse_inputs`.
 
 When Gemini leads a panel or consultation through `antigravity-cli`, ask for the answer directly in `final`. Comitia removes one duplicate wrapper if the entire field is itself a single `{"final":"answer"}` object with nonblank text. If the lead must preserve that exact JSON shape, explain the ambiguity and agree on a human or another backend before launch. For a separate typed deliverable, use a synthesizer and attribute it to the synthesizer.
 
 ## Choose tools and check quota
 
-Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs an explicit model. Under Grok Build, direct required approvals to the user's terminal or a page they launch there.
+Use `tool: grok` for Grok Build and `tool: cursor` for Cursor. Grok effort needs an explicit model.
 
-For skill installation alone, use `comitia setup --skill-only`, optionally with `--host grok` or another host. Full setup keeps customized skill files. Preserve edits and obtain permission before replacing them, including with `--skill-only --force`. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
+Use `comitia setup` to install skills and `--host grok` or another host to target one tool. Use `comitia setup --remove-rules --preview` to inspect legacy rules before removing them. When upgrading, save old `panels:` definitions separately and convert them to recipes. Only `approval` belongs in `.comitia.yml`.
 
 When the user allows alternatives, add up to six `capacity_candidates` with explicit tools and model IDs to an eligible AI participant, lead or synthesizer. For isolated roles such as AI synthesizers and Delphi respondents, explicit Claude Code Sonnet and Opus models can qualify when isolation passes and Crossby verifies the native Claude.ai subscription. Both models share the five-hour and weekly limits. Check any model-specific cap too. Paid spend does not count as included quota. If verification fails, offer a fixed isolated tool and check the revised plan.
 
@@ -92,12 +92,12 @@ Review the selected assignment, shared quota, unknown estimates, provider routes
 
 For usage questions, report `sessions.tokens_by_tool` and the coverage in `reported_turns`. Missing counts are unknown. Avoid double-counting cumulative usage or reused turns. Keep private role data out of summaries. Local provider attempts also appear in `crossby stats --all-projects`.
 
-## Check, approve and follow through
+## Run a recipe and follow through
 
 For a review across files, repeat `--material` for each file. Use the project-relative paths in the evidence when checking imports. External files show only their basenames. The numbered copies in the run directory are storage details.
 
-1. Run `comitia check RECIPE --goal "Question"` or supply `--material FILE`, `--pr NUMBER` or `--diff RANGE`. A goal and material can be combined. Use `--params '{"key":"value"}'` for declared parameters. Show the plan, including audience, providers, roles, limits, output sources and any warnings. Address refusals before launch.
-2. Use the exact `comitia run` command printed by check. Use plain commands with the same project and `COMITIA_HOME`. The project's `.comitia.yml` sets approval. The default `host` uses host permissions or terminal confirmation. `strict` requires explicit approval through a supported host or the user's terminal. `none` permits unattended runs. Recipes can tighten the policy. Respect refusals.
+1. Use `comitia run RECIPE --goal "Question"` or supply `--material FILE`, `--pr NUMBER` or `--diff RANGE`. Combine a goal with material as needed. Use `--params '{"key":"value"}'` for declared parameters.
+2. For an optional preview use `comitia check` with the same arguments. The printed `comitia run` command uses `--plan` to match the checked inputs. Run in the same project with the same `COMITIA_HOME`. A recipe or project can request one terminal or page confirmation with `approval: strict`. Both `none` (the default) and legacy `host` run directly.
 3. Check `comitia status RUN --json`. For a waiting human, show only their request and obtain their actual answer in the required format. Submit it with `comitia resume RUN --role ROLE --request-id ID --reply 'REPLY'`. A chair can send `{"question":"What fails?","to":["delivery"]}` or `{"final":"Hold the release"}`. Resume a stopped run with `comitia resume RUN`. Never fabricate a human turn or replay an uncertain delivery.
 4. Read `comitia report RUN --json`. Read each output’s `diagnostic` even on a completed run. Check proposed actions against the available evidence. Return the primary result, unresolved assumptions, missing contributions, disagreements, artifact references and the HTML path. A partial review with no findings is inconclusive. Foreground runs and resumes with no successful calls can exit 1 with a partial report. Inspect that report even after a nonzero exit.
 5. For a new synthesizer, check a recipe containing only authored outputs with `comitia check OTHER --source RUN`. Use only the original recipe's allowed `reuse_inputs`. Omit new material, parameters and goal. The original exchange stays sealed. A saved discussion without findings can also be checked with the original roles and exchange and only a findings output.
@@ -108,7 +108,7 @@ Preview recovery with `comitia resume RUN --check --json`. Report retained turns
 
 Use `comitia runs` to find IDs. `comitia consult` is a check shortcut for a consultation or panel. Use `--background` on run or resume when needed, then poll status. Request a stop with `comitia stop RUN`.
 
-If `resume` stops with a version preview, show the changes to the user. To request approval, repeat the same command with the complete `--confirm-versions` argument as printed, including the old and new versions. Keep the changes visible in the host prompt. Copy the Windows argument verbatim. Preserve role privacy during handoffs. If the preview changes, obtain approval for the new versions.
+Use `comitia resume RUN --check` to preview tool version changes. Resume shows changed versions, with one confirmation under strict approval. Preserve role privacy during handoffs.
 
 If worker startup failed, keep the run ID, check folder permissions and process limits, and resume the same run. Never resubmit a queued answer. If a report reader blocked the handoff, ask the owner to close that reader before resuming. Restore a missing `records.json` from the same run before attempting recovery.
 
@@ -124,20 +124,10 @@ A claim is an issue raised by a participant. Comitia records a validated claim a
 
 Use `comitia report RUN --rebuild` to restore missing or stale exports for a finished run from its saved records.
 
-If a tool updates between turns, check the version change and get approval to resume. If the latest matching review has damaged evidence, explain the issue and confirm the comparison target before selecting an older verified run.
+If a tool updates between turns, review the version change and resume. If the latest matching review has damaged evidence, explain the issue and confirm the comparison target before selecting an older verified run.
 
-A matched finding keeps its ID and history. When a reviewer raises it again, the report uses the latest wording, quotes and strongest current severity. A dismissed finding keeps the original and records the objection. Address the requested issues by ID. Record changes with `comitia note F3 --run RUN --text "what changed"`. Use `--prior RUN` on check with the same paths, roles (including model IDs) and exchange. Use `--prior last` for the latest compatible review by this recipe of the same files, PR or diff. Verify the selected run number and each PR’s host and repository before launch. If a saved PR lacks a verified host or repository, start a new review with `--pr` and no `--prior`. If a built-in changed, copy the recipe and restore the original assignments for a recheck. Earlier material may reach reviewers again. Both `--prior` and `--source` preserve the stricter approval and blocked channels. Keep or narrow the original provider list. A resolution requires judgment and verified evidence. Dismiss only at the user's direction with `comitia dismiss F3 --run RUN --note "reason"`. For batches use several IDs or `--from-file FILE` with one `ID: reason` per line.
+A matched finding keeps its ID and history. When a reviewer raises it again, the report uses the latest wording, quotes and strongest current severity. A dismissed finding keeps the original and records the objection. Address the requested issues by ID. Record changes with `comitia note F3 --run RUN --text "what changed"`. Use `--prior RUN` on check with the same paths, roles (including model IDs) and exchange. Use `--prior last` for the latest compatible review by this recipe of the same files, PR or diff. Verify the selected run number and each PR’s host and repository before launch. If a saved PR lacks a verified host or repository, start a new review with `--pr` and no `--prior`. If a built-in changed, copy the recipe and restore the original assignments for a recheck. Earlier material may reach reviewers again. Both `--prior` and `--source` preserve the stricter approval and blocked channels. A resolution requires judgment and verified evidence. Dismiss only at the user's direction with `comitia dismiss F3 --run RUN`. Add `--note "reason"` if useful. For batches use several IDs or `--from-file FILE` with one ID per line and an optional `: reason`.
 
-Preview with `comitia post RUN --finding F3`. Verify the repository, PR number and commit. Posting sends individual findings, so select one representative per duplicate group. Only after authorization, repeat the selection with `--confirm DIGEST`. A mismatch returns exit code 3 with a fresh preview and sends nothing. Review the new preview and obtain approval again. Use `--markdown` for local export. A confirmed rejection permits a new attempt after correcting the cause and obtaining approval again. If delivery is uncertain, inspect the PR before retrying. Overlapping findings stay blocked until the attempt is resolved. Only after verifying that the review is absent, use `comitia post RUN --mark-undelivered TOKEN` with the attempt token from the preview. This records the verification without sending anything. Preview and approve any new post separately.
+Preview with `comitia post RUN --finding F3`. Verify the repository, PR number and commit. Posting sends individual findings, so select one representative per duplicate group. Only after authorization, repeat the selection with `--confirm DIGEST`. That confirmation sends the review without another prompt. A mismatch returns exit code 3 with a fresh preview and sends nothing. Review the new preview and obtain approval again. Use `--markdown` for local export. A confirmed rejection permits a new attempt after correcting the cause and obtaining approval again. If delivery is uncertain, inspect the PR before retrying. Overlapping findings stay blocked until the attempt is resolved. Only after verifying that the review is absent, use `comitia post RUN --mark-undelivered TOKEN` with the attempt token from the preview. This records the verification without sending anything. Preview and approve any new post separately.
 
-Run each command subject to approval on its own, starting with plain `comitia`,
-without wrappers or environment assignments. Leave approval to the terminal
-or host. If Comitia reports a sandbox restriction, ask the host to run the
-same command outside the sandbox, including `check` if affected. Keep
-`COMITIA_HOME` the same when checking and running a plan.
-
-If the host refuses a command, report the reason and stop. If Comitia reports
-that `strict` has no approval path, direct the user to their own terminal
-or to configure a supported host for `strict`. A browser approving a strict plan
-must have been started from the user's own terminal. If Codex turns down commands that its rules
-would ask about, direct the user to `/permissions` and “Ask for approval”.
+If a strict run needs confirmation in a noninteractive session, use `comitia ui` or a terminal. Report tool errors as given. An unknown provider or changed route is informational. Comitia ignores legacy `providers` lists.
