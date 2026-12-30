@@ -414,7 +414,7 @@ def test_stop_during_final_route_check_keeps_unused_attempt(project, monkeypatch
 
     run = prepare(project)
     cancel = threading.Event()
-    monkeypatch.setattr(capacity, "verify_launch", lambda *_: cancel.set())
+    monkeypatch.setattr(capacity, "check_route", lambda *_: cancel.set())
     ask = Responses("must not dispatch")
     assert runner.execute(run, ask=ask, cancel=cancel)["status"] == "stopped"
     assert not ask.prompts and not records.Ledger(run).data["calls"]

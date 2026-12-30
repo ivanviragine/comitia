@@ -64,14 +64,14 @@ def test_any_change_to_the_plan_changes_its_id(project: Project, change: str) ->
     assert project.plan(goal=goal)[0].plan_id != before
 
 
-def test_a_company_outside_the_list_is_refused(project: Project) -> None:
+def test_a_company_outside_the_list_is_reported(project: Project) -> None:
     text = (project.root / "recipes/review.yml").read_text()
     project.write("recipes/review.yml", text.replace("[anthropic, google]", "[anthropic]"))
 
     plan, _inputs = project.plan()
 
-    assert plan.refusals == ["gemini: provider route outside the requested providers"]
-    assert "This plan is refused, and nothing will run" in planning.render(plan)
+    assert not plan.refusals and "google" in plan.companies
+    assert "Ignoring the legacy providers list" in planning.render(plan)
 
 
 UNROUTED = """participants:
@@ -83,15 +83,38 @@ outputs:
 """
 
 
-def test_an_undetermined_route_is_refused(project: Project) -> None:
-    # The recipe limits the companies, and Cursor with no model set might reach any.
+def test_an_undetermined_route_still_runs_with_legacy_providers(project: Project) -> None:
     project.write("recipes/review.yml", UNROUTED + "providers: [anthropic, cursor]\n")
 
     plan, _inputs = project.plan()
 
-    assert any("cursor: its route cannot be determined" in reason for reason in plan.refusals)
-    assert plan.providers == ["anthropic", "cursor"] and "anthropic" in plan.companies
-    assert plan.warnings == []
+    assert any("Provider unknown" in warning for warning in plan.warnings)
+    assert plan.providers is None and "anthropic" in plan.companies
+    assert not plan.refusals
+
+
+def test_cli_replays_a_checked_launch_even_after_route_changes(commands, monkeypatch):
+    from comitia import records
+
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "0")
+    key = "a" * 32
+    extra = ["--origin", "wade", "--launch-key", key]
+    checked = _check(*extra)
+    args = ["run", "review", "-m", "PRD.md", *extra, "--json"]
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    result = runner.invoke(cmd.app, [*args, "--plan", checked["plan_id"]])
+    assert result.exit_code == 0, result.output
+    assert "Amazon" in str(json.loads(result.stdout)["diagnostics"])
+    saved = store.find_run(commands.root, 1)
+    assert records.verify_plan(saved).plan_id == checked["plan_id"]
+    replay = runner.invoke(cmd.app, args)
+    assert replay.exit_code == 0 and store.run_ids(commands.root) == [1]
+    lookup = runner.invoke(cmd.app, ["integration", "--launch-key", key, "--json"])
+    assert json.loads(lookup.stdout)["plan_id"] == checked["plan_id"]
+    commands.write("PRD.md", "different")
+    assert runner.invoke(cmd.app, args).exit_code != 0
+    assert runner.invoke(cmd.app, [*args, "--plan", checked["plan_id"]]).exit_code != 0
+    assert store.run_ids(commands.root) == [1]
 
 
 def test_an_undetermined_route_only_warns_when_the_recipe_limits_nothing(
@@ -103,8 +126,7 @@ def test_an_undetermined_route_only_warns_when_the_recipe_limits_nothing(
 
     assert plan.refusals == [] and plan.providers is None
     [warning] = plan.warnings
-    assert warning.startswith("cursor: its route cannot be determined (")
-    assert warning.endswith("so this plan cannot say which companies it reaches.")
+    assert warning.startswith("cursor: its route cannot be determined.")
     assert plan.seat("cursor").companies == [] and "anthropic" in plan.companies
     text = planning.render(plan)
     assert f"Warnings:\n  - {warning}" in text
@@ -569,13 +591,13 @@ def test_under_none_nobody_is_asked_even_in_a_terminal(
 
 def test_a_refused_plan_starts_nothing(commands: Project) -> None:
     text = (commands.root / "recipes/review.yml").read_text()
-    commands.write("recipes/review.yml", text.replace("[anthropic, google]", "[anthropic]"))
+    commands.write("recipes/review.yml", text + "require_blocked: [reads_outside_workspace]\n")
 
     checked = runner.invoke(cmd.app, ["check", "review", "--material", "PRD.md"])
     ran = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", "unapproved"])
 
     assert checked.exit_code == cli.EXIT_REFUSED and ran.exit_code == cli.EXIT_REFUSED
-    assert "outside the requested providers" in ran.output
+    assert "cannot keep its reads inside" in ran.output
     assert "To run exactly this plan" not in checked.output
 
 

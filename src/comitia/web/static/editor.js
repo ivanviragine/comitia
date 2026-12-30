@@ -63,7 +63,7 @@ export async function editor(rawName,project,active,openRun,planCard) {
     const key = attr === "area" ? area : id;
     const target = [...body.querySelectorAll("[data-"+attr+"]")].find(el=>el.getAttribute("data-"+attr)===key);
     const section = target || (area === "outputs" && body.querySelector('[data-area="outputs"]'))
-      || (["turn_timeout","attempts","approval","providers","parameters","require_blocked","reuse_inputs"].includes(area)
+      || (["turn_timeout","attempts","approval","parameters","require_blocked","reuse_inputs"].includes(area)
       ? body.querySelector('[data-area="policy"]') : null);
     if (section) section.prepend(notice);
     else body.before(notice);

@@ -99,7 +99,7 @@ def test_fixed_seats_and_synthesizer_share_one_pool(project, quota):
     assert "Limiting window" in plan.render(p)
     assert p.preview()["capacity"]["pools"] and "capacity" not in p.dump()
     api.preview_capacity.assert_called_once()
-    assert contract.parse(contract.render(p.spec)) == p.spec
+    assert "providers:" not in contract.render(p.spec)
     quota["grok"] = 77
     refreshed, _ = check(project)
     assert refreshed.plan_id == p.plan_id
@@ -139,11 +139,11 @@ def test_resume_counts_only_unfinished_calls_and_keeps_original_assignment(proje
     assert len(targets) == 1 and targets[0].workflow == capacity.REVIEW_WORKFLOW
 
 
-def test_provider_allowlist_applies_before_quota_probe(project, quota):
+def test_legacy_providers_do_not_exclude_candidates(project, quota):
     p, _ = check(project, PANEL.replace("[xai, google, openai]", "[xai, openai]"))
-    assert not p.refusals and p.seat("first").tool == "grok"
+    assert not p.refusals and p.providers is None
     targets = api.preview_capacity.call_args.args[0]
-    assert all(t.tool is not api.AIToolID.ANTIGRAVITY_CLI for t in targets)
+    assert any(t.tool is api.AIToolID.ANTIGRAVITY_CLI for t in targets)
 
 
 def test_allocation_limit_refuses_instead_of_sampling(project, quota, monkeypatch):

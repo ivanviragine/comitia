@@ -11,9 +11,6 @@ participants:
 exchange:
   type: consultation
   max_rounds: 4
-providers:
-- anthropic
-- google
 turn_timeout: 900
 lead:
   participant: claude

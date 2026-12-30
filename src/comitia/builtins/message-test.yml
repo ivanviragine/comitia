@@ -7,8 +7,6 @@ participants:
     persona: personas/skeptic
 exchange:
   type: independent
-providers:
-- anthropic
 turn_timeout: 600
 require_blocked:
 - reads_outside_workspace

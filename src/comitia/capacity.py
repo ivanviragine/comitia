@@ -255,29 +255,29 @@ def target(seat: PlanSeat, path: Path, kind: str) -> api.CapacityTarget:
     )
 
 
-def check_route(seat: PlanSeat, path: Path) -> None:
-    if seat.companies:
-        try:
-            actual = api.route(api.AIToolID(seat.tool), seat.model, project=path)
-        except api.RouteError as exc:
-            raise ValueError(f"{seat.id}: cannot confirm the launch route") from exc
-        if set(actual.companies) != set(seat.companies) or actual.family != seat.family:
-            raise ValueError(f"{seat.id}: the native launch route differs from the planned route")
+def check_route(seat: PlanSeat, path: Path) -> dict[str, object]:
+    """Record the native destination independently of access and quota checks."""
+    try:
+        actual = api.route(api.AIToolID(seat.tool), seat.model, project=path)
+    except (api.RouteError, OSError):
+        return {"family": None, "companies": [], "source": None, "notice": "Provider unknown."}
+    companies = list(actual.companies)
+    route: dict[str, object] = {
+        "family": actual.family, "companies": companies, "source": actual.source
+    }
+    if (set(companies), actual.family, actual.source) != (
+        set(seat.companies), seat.family, seat.route_source
+    ):
+        names = ", ".join(api.company_name(c) for c in companies) or "unknown"
+        route["notice"] = f"Provider route changed to {names} ({actual.family or 'unknown'})."
+    return route
 
 
 class LaunchRefusedError(Exception):
     """No provider was contacted for this attempt."""
 
 
-def verify_launch(seat: PlanSeat, path: Path) -> None:
-    try:
-        check_route(seat, path)
-    except ValueError as exc:
-        raise LaunchRefusedError(str(exc)) from exc
-
-
 def before_launch(seat: PlanSeat, path: Path, kind: str) -> api.CapacityPreview:
-    verify_launch(seat, path)
     current = target(seat, path, kind)
     probe = Load(seat=seat.id, target=current, sessions=1)
     reading = observations([probe], estimate_runs=False)[current]
@@ -295,11 +295,6 @@ class Option:
     loads: list[Load] = field(default_factory=list)
 
     def prepare(self, demand: dict[str, int]) -> None:
-        if self.path and not self.refusals:
-            try:
-                check_route(self.seat, self.path)
-            except ValueError as exc:
-                self.refusals.append(str(exc))
         for kind, count in demand.items():
             # V2 issues fresh asks for every turn, including after a human pause.
             if self.refusals or not self.path or not self.seat.model:

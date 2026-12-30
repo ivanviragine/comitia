@@ -204,11 +204,15 @@ def find_run(root: Path, reference: str | int) -> RunFolder:
 # -- plans shown to the user ------------------------------------------------
 
 
-def record_shown(root: Path, plan_id: str) -> None:
-    """Remember that ``check`` showed this plan, so ``run --plan`` can require it."""
-    path = prepare_project_store(root) / "shown" / plan_id
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(now() + "\n", encoding="utf-8")
+def record_shown(root: Path, plan_id: str, routes: dict[str, Any] | None = None) -> None:
+    """A check may be followed by a launch after the observed routes change."""
+    write_json(prepare_project_store(root) / "shown" / plan_id, routes)
+
+
+def shown_routes(root: Path, plan_id: str) -> Any:
+    if not isinstance(plan_id, str) or not re.fullmatch("[0-9a-f]{12}", plan_id):
+        raise StoreError("Invalid plan ID")
+    return read_json(project_store(root) / "shown" / plan_id)
 
 
 def was_shown(root: Path, plan_id: str) -> bool:

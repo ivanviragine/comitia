@@ -241,7 +241,7 @@ class Service:
                 contract.Recipe.model_validate(given) if given is not None else contract.parse(text)
             )
             rendered = contract.render(spec) if given is not None else text
-            parsed = spec.model_dump(mode="json", exclude_defaults=True)
+            parsed = spec.model_dump(mode="json", exclude_defaults=True, exclude={"providers"})
             error = None
         except (ValueError, yaml.YAMLError) as exc:
             parsed = None
@@ -473,7 +473,8 @@ class Service:
             raise ApiError(409, "This plan is refused: " + " ".join(plan.refusals))
         if shown is None and plan.approval == "strict":
             return {"confirmation": self._preview(plan, inputs, warnings)}
-        if shown is not None and shown != plan.plan_id:
+        checked = planning.checked_plan(plan, shown) if shown is not None else plan
+        if checked is None:
             raise ApiError(
                 409,
                 f"The plan changed since it was shown (it is now {plan.plan_id}), so the "
@@ -484,7 +485,7 @@ class Service:
                 raise ApiError(409, "Confirmation required. Review the plan and start again.")
             return self._approved_via(policy)
 
-        folder = service.start(plan, inputs, plan.plan_id, approve)
+        folder = service.start(checked, inputs, checked.plan_id, approve)
         # Even a failed launch has a durable run. Open it so the user can resume.
         control.launch_worker(folder, self._spawn)
         return {"run": folder.id}

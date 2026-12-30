@@ -297,17 +297,24 @@ def run(
     )
     if p.refusals:
         cli._fail(plan.render(p, i.instructions), code=cli.EXIT_REFUSED, as_json=as_json)
-    if plan_id is not None and plan_id != p.plan_id:
+    checked = plan.checked_plan(p, plan_id) if plan_id is not None else p
+    if checked is None:
         cli._fail(
             "The plan changed since it was shown. Repeat comitia check.",
             code=cli.EXIT_NOT_APPROVED,
             as_json=as_json,
         )
     try:
-        ask = approve("run", as_json, preview=lambda: plan.render(p, i.instructions))
+        def preview() -> str:
+            text = plan.render(p, i.instructions)
+            if checked is not p:
+                text += f"\nProviders changed since {checked.plan_id}. Using live routes."
+            return text
+
+        ask = approve("run", as_json, preview=preview)
         if not as_json and p.approval == "none":
-            typer.echo(plan.render(p, i.instructions))
-        folder = service.start(p, i, p.plan_id, ask)
+            typer.echo(preview())
+        folder = service.start(checked, i, checked.plan_id, ask)
     except integration.ExistingLaunchError as previous:
         _show_report(previous.run, as_json)
         return

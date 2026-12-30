@@ -75,7 +75,7 @@ def present(p: plan.Plan, inputs: plan.Inputs, show: Callable[[str], None]) -> s
         raise plan.PlanError("Cannot present a changed or refused plan")
     shown = p.plan_id
     show(plan.render(p, inputs.instructions))
-    store.record_shown(Path(p.root), shown)
+    store.record_shown(Path(p.root), shown, plan.Observations.capture(p).model_dump())
     return shown
 
 

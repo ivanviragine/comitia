@@ -38,7 +38,7 @@ def test_approval_binds_inputs(tmp_path):
         resolve(goal="compare", recipe=contract.parse(DIRECT + "approval: strict")).plan_id
         != first.plan_id
     )
-    assert resolve(goal="compare", recipe=contract.parse(DIRECT + "providers: []")).refusals
+    assert not resolve(goal="compare", recipe=contract.parse(DIRECT + "providers: []")).refusals
     with pytest.raises(plan.PlanError):
         resolve(goal="compare", recipe=contract.parse(DIRECT + "parameters: {limit: integer}"))
 
@@ -123,7 +123,7 @@ def test_every_approved_plan_field_is_bound(project):
         "lead": "chair",
         "max_rounds": 10,
         "visibility": "shared",
-        "approval": "none",
+        "approval": "strict",
     }
     assert edits.keys() == plan.Plan.model_fields.keys()
     for field, value in edits.items():
@@ -143,7 +143,7 @@ def test_isolated_route_does_not_inherit_project_provider_override(project, monk
     spec = contract.parse(DELPHI + "providers: [anthropic]\n")
     checked, _ = plan.bind(project.root, "isolated", spec, [], goal="estimate", preflight=enforced)
     assert "amazon" in checked.seat("secret").companies
-    assert any("outside the requested providers" in reason for reason in checked.refusals)
+    assert not checked.refusals
 
 
 def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
@@ -156,10 +156,47 @@ def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "0")
     run = build(project, DELPHI + "providers: [anthropic]\n")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
-    script = Responses()
+    script = Responses("1", "2", "3", "1", "2", "3")
     result = runner.execute(run, ask=script)
-    assert result["status"] == "failed" and not script.prompts
-    assert not records.Ledger(run).data["calls"]
+    assert result["status"] == "done" and len(script.prompts) == 6
+    for call in records.Ledger(run).data["calls"].values():
+        assert "amazon" in call["sessions"][0]["route"]["companies"]
+    assert "secret" not in str(result)
+
+
+def test_custom_route_unknown_at_launch_and_on_resume(project, monkeypatch):
+    from test_runner import Responses, prepare
+
+    from comitia import records, runner, service
+
+    run = prepare(project, DIRECT)
+    run.update_state(status="stopped")
+
+    def unknown(*args, **kwargs):
+        raise plan.api.RouteError("not a public provider")
+
+    monkeypatch.setattr(plan.api, "route", unknown)
+    service.resume(run, lambda _: "direct")
+    assert runner.execute(run, ask=Responses("yes"))["status"] == "done"
+    call = records.Ledger(run).data["calls"]["response-reader"]
+    assert call["sessions"][0]["route"]["companies"] == []
+    assert "Provider unknown" in str(runner.report(run)["diagnostics"])
+
+
+def test_unknown_at_check_allows_known_provider_at_start(project, monkeypatch):
+    from comitia import service
+
+    def unknown(*args, **kwargs):
+        raise plan.api.RouteError("private value")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plan.api, "route", unknown)
+        p, i = project.plan()
+        service.present(p, i, lambda _: None)
+        assert not p.companies and "private value" not in str(p.warnings)
+    fresh, _ = project.plan()
+    assert fresh.companies and plan.checked_plan(fresh, p.plan_id).dump() == p.dump()
+    assert plan.checked_plan(fresh, "../bad") is None
 
 
 def test_preflight_io_error_is_a_seat_refusal(project):

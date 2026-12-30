@@ -387,4 +387,5 @@ def parse(text: str) -> Recipe:
 
 
 def render(recipe: Recipe) -> str:
-    return yaml.safe_dump(recipe.model_dump(mode="json", exclude_defaults=True), sort_keys=False)
+    data = recipe.model_dump(mode="json", exclude_defaults=True, exclude={"providers"})
+    return yaml.safe_dump(data, sort_keys=False)

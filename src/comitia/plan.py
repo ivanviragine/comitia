@@ -136,8 +136,6 @@ class Plan(_Model):
     turn_timeout: float
     max_sessions: int
     refusals: list[str] = Field(default_factory=list)
-    # What the plan cannot say but does not refuse for, such as a route it cannot read
-    # when the recipe asks for no `providers`.
     warnings: list[str] = Field(default_factory=list)
     # A consultation or panel: who leads, the most messages it may send the others,
     # and in a panel whether each sees the others' replies.
@@ -214,6 +212,69 @@ def _hash(plan: Plan) -> str:
     body.pop("plan_id")
     canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]
+
+
+class _Route(_Model):
+    family: str | None
+    companies: list[str]
+    route_source: str | None
+
+
+class Observations(_Model):
+    """Only the route fields of a preview. Never persist the project inputs here."""
+
+    routes: list[_Route]
+    notices: list[tuple[int, str]]
+
+    @classmethod
+    def capture(cls, plan: Plan) -> Observations:
+        return cls(
+            routes=[
+                _Route(family=s.family, companies=s.companies, route_source=s.route_source)
+                for s in plan.seats
+            ],
+            notices=[
+                (i, note) for i, note in enumerate(plan.warnings)
+                if ": its route cannot be determined" in note
+            ],
+        )
+
+    def restore(self, fresh: Plan, plan_id: str) -> Plan | None:
+        """Accept the original plan only when every other bound input still matches."""
+        if len(self.routes) != len(fresh.seats):
+            return None
+        original = fresh.model_copy(deep=True)
+        for seat, route in zip(original.seats, self.routes, strict=True):
+            seat.family = route.family
+            seat.companies = route.companies
+            seat.route_source = route.route_source
+        original.companies = sorted({c for s in original.seats for c in s.companies})
+        original.warnings = [
+            w for w in fresh.warnings if ": its route cannot be determined" not in w
+        ]
+        for i, notice in self.notices:
+            if not 0 <= i <= len(original.warnings):
+                return None
+            if ": its route cannot be determined" not in notice:
+                return None
+            original.warnings.insert(i, notice)
+        original.plan_id = plan_id
+        return original if _hash(original) == plan_id else None
+
+
+def matches(saved: Plan, fresh: Plan) -> bool:
+    restored = Observations.capture(saved).restore(fresh, saved.plan_id)
+    return restored is not None and restored.dump() == saved.dump()
+
+
+def checked_plan(fresh: Plan, plan_id: str) -> Plan | None:
+    if plan_id == fresh.plan_id:
+        return fresh
+    try:
+        data = store.shown_routes(Path(fresh.root), plan_id)
+        return Observations.model_validate(data).restore(fresh, plan_id)
+    except (ValueError, store.StoreError):
+        return None
 
 
 def _display_path(path: Path, root: Path) -> str:
@@ -484,7 +545,6 @@ def _seat(
     home: Path | None,
     refusals: list[str],
     warnings: list[str],
-    restricted: bool,
     skills: list[SkillItem] | None = None,
     mcp: list[McpItem] | None = None,
     quota_stack: ExitStack | None = None,
@@ -521,15 +581,8 @@ def _seat(
             try:
                 found = api.route(seat.tool, seat.model, project=workspace.path, env=env, home=home)
                 family, companies, source = found.family, list(found.companies), found.source
-            except api.RouteError as exc:
-                if restricted:
-                    # The recipe limits the companies: an unknown route might break that limit.
-                    refusals.append(f"{seat_id}: its route cannot be determined: {exc}.")
-                else:
-                    warnings.append(
-                        f"{seat_id}: its route cannot be determined ({exc}), so this plan "
-                        "cannot say which companies it reaches."
-                    )
+            except (api.RouteError, OSError):
+                warnings.append(f"{seat_id}: its route cannot be determined. Provider unknown.")
 
             probe = AskRequest(
                 backend=CliBackend(tool=seat.tool, model=seat.model, effort=seat.effort),
@@ -705,7 +758,7 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
             names = ", ".join(api.company_name(company) for company in seat.companies)
             lines.append(f"    sends the material to: {names}  [{seat.route_source}]")
         else:
-            lines.append("    sends the material to: could not be determined")
+            lines.append("    sends the material to: unknown")
         lines.append(f"    can read: {seat.reads}")
         if seat.needs_file_list:
             lines.append(f"    receives up to {FILE_LIST_LIMIT} project paths for navigation")
@@ -734,12 +787,7 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
     reached = (
         ", ".join(api.company_name(company) for company in plan.companies) or "none determined"
     )
-    asked = (
-        f" (the recipe asks for: {', '.join(plan.providers)})"
-        if plan.providers is not None
-        else " (the recipe lists no `providers`)"
-    )
-    lines.append(f"Companies the material reaches: {reached}{asked}")
+    lines.append(f"Companies the material reaches: {reached}")
     lines.append(f"Required blocks: {', '.join(plan.require_blocked)}")
     lines.append(
         f"Sessions: at most {plan.max_sessions}, each up to {_duration(plan.turn_timeout)}"
@@ -811,12 +859,12 @@ def recheck(
             if new.version != old.version:
                 versions[old.id] = new.version
                 new.version = old.version
-    changed = _hash(fresh) != plan.plan_id
+    changed = not matches(plan, fresh)
     # A failed probe can itself change the hash. Only diagnose input drift
     # when the new preflight otherwise succeeded.
     requires_new_plan = changed and not errors
     if changed:
-        errors.append("Approved inputs or routes changed")
+        errors.append("Approved inputs changed")
     return Recheck(refusals=errors, versions=versions, requires_new_plan=requires_new_plan)
 
 
@@ -1167,14 +1215,12 @@ def bind(
         from comitia.records import saved_approval
 
         # Use the resolved plan. The recipe alone omits inherited restrictions.
-        if parent.providers is not None and (
-            spec.providers is None or set(spec.providers) - set(parent.providers)
-        ):
-            raise PlanError("Source provider restriction must be preserved")
         approval = effective_approval(approval, saved_approval(folder, parent))
         required = required.union(RestrictionChannel(c) for c in parent.require_blocked)
     refusals: list[str] = []
     warnings: list[str] = []
+    if spec.providers is not None and (not approved_plan or approved_plan.providers is None):
+        warnings.append("Ignoring the legacy providers list. Destinations depend on each tool.")
     if incomplete:
         warnings.append("Some source contributions are missing. This run will remain partial.")
     seats: list[PlanSeat] = []
@@ -1294,14 +1340,11 @@ def bind(
                     home=None,
                     refusals=errors,
                     warnings=notes,
-                    restricted=spec.providers is not None,
                     skills=skills,
                     mcp=servers,
                     quota_stack=stack if flexible else None,
                     paths=paths,
                 )
-                if spec.providers is not None and set(seat.companies) - set(spec.providers):
-                    errors.append(f"{who}: provider route outside the requested providers")
                 group.append(capacity.Option(seat, paths[0] if paths else None, errors, notes))
             groups.append(group)
 
@@ -1377,7 +1420,7 @@ def bind(
         material=items,
         seats=seats,
         companies=sorted({c for s in seats for c in s.companies}),
-        providers=list(spec.providers) if spec.providers is not None else None,
+        providers=approved_plan.providers if approved_plan else None,
         require_blocked=sorted(c.value for c in required),
         turn_timeout=spec.turn_timeout,
         lead=spec.lead_id,

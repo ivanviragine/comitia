@@ -132,10 +132,10 @@ def test_later_confirmation(project):
 
 
 @pytest.mark.parametrize("providers", ["", "providers: [anthropic, google]\n"])
-def test_recheck_refuses_missing_or_wider_provider_policy(project, providers):
+def test_recheck_ignores_missing_or_wider_provider_policy(project, providers):
     path, first = original(project, REVIEW + "providers: [anthropic]\n")
-    with pytest.raises(plan.PlanError, match="provider restriction"):
-        prepare(project, REVIEW + providers, material=[path], prior=first.id)
+    run = prepare(project, REVIEW + providers, material=[path], prior=first.id)
+    assert records.verify_plan(run).providers is None
 
 
 @pytest.mark.parametrize("strict_in_project", [False, True])
@@ -154,7 +154,7 @@ def test_recheck_carries_effective_policy_through_rechecks_and_reuse(project, st
     for extra in ("require_blocked: [hooks]\n", ""):
         child = prepare(project, narrower + extra, material=[path], prior=parent.id)
         checked, _ = records.verify(child)
-        assert checked.approval == "strict" and checked.providers == ["anthropic"]
+        assert checked.approval == "strict" and checked.providers is None
         assert "web" in plan.render(checked)
         replies = Responses("[]", '{"F1":{"verdict":"open","reason":"uncertain"}}')
 
@@ -273,7 +273,7 @@ def test_older_recheck_requires_a_new_approval(project, requirement):
     p.inputs_sha = store.sha256(inputs.model_dump_json().encode())
     p.plan_id = plan._hash(p)
     check = plan.recheck(p, inputs, preflight=fake_preflight, resuming=True)
-    assert "Approved inputs or routes changed" in check.refusals
+    assert "Approved inputs changed" in check.refusals
 
 
 def test_failed_matching_preserves_dismissal_and_marks_possible_repeat(project):

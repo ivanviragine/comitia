@@ -66,7 +66,7 @@ def reserve(p: plan.Plan, inputs: plan.Inputs, required: Approval, via: str) -> 
     with locking.exclusive(path.with_suffix(".lock")):
         if path.exists():
             previous = lookup(root, p.launch_key)
-            if records.verify_plan(previous).dump() != p.dump():
+            if not plan.matches(records.verify_plan(previous), p):
                 raise plan.PlanError("Launch key already bound to another plan")
             raise ExistingLaunchError(previous)
         digest = records.digest(p.dump())
