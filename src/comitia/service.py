@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hmac
 import secrets
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,7 @@ Approve = Callable[[Approval], str]
 _PREVIEW_KEY = secrets.token_bytes(32)
 _PRIVATE_REFUSAL = (
     "Preflight refused for private run. Ask the owner to check the approved "
-    "inputs, provider routes, access and installed tools."
+    "inputs, access and installed tools."
 )
 
 
@@ -121,7 +120,7 @@ class FreshPlanRequiredError(PreflightRefusedError):
     """Fixed recovery guidance safe for a private handoff."""
 
     def __init__(self) -> None:
-        super().__init__("Approved inputs or routes changed. Check a new plan.")
+        super().__init__("Approved inputs changed. Check a new plan.")
 
 
 def _checked_versions(
@@ -164,17 +163,15 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
     if latest != effective_approval(state.get("approval", p.approval), None):
         raise PreflightRefusedError("Policy changed. Reapprove before continuing.")
     ledger = records.Ledger(run, require_existing=True)
-    versions = _checked_versions(
+    _checked_versions(
         p,
         inputs,
         preflight,
         approved=latest,
         resuming=bool(state.get("resuming")),
-        calls=ledger.data["calls"] if p.capacity_seats else None,
+        calls=ledger.data["calls"],
         private=ledger.data["pending"] is not None or p.format == "delphi",
     )
-    if versions != state.get("approved_versions", {}):
-        raise PreflightRefusedError("Tool versions changed after approval. Resume to reapprove.")
     return p
 
 
@@ -229,7 +226,7 @@ def resume_versions(
         preflight,
         approved=required,
         resuming=True,
-        calls=_project_calls(p, ledger, uncertain) if p.capacity_seats else None,
+        calls=_project_calls(p, ledger, uncertain),
         private=private,
     )
     changes = []
@@ -237,11 +234,6 @@ def resume_versions(
         seat = p.seat(who)
         label = seat.tool if private else f"{who} ({seat.tool})"
         changes.append(f"{label} changed from {seat.version} to {version}")
-    if private and changes:
-        # Different seats can share the same tool and versions. Bind the
-        # redacted CLI and browser confirmations to the exact preflight.
-        revision = records.digest([str(run.path), p.plan_id, versions])[:16]
-        changes.append(f"Version confirmation ID {revision}")
     return versions, changes
 
 
@@ -338,7 +330,7 @@ def preview_resume(
     request = ledger.pending_request
     if request and request.get("blocked"):
         refusals.append(records.WRITER_DAMAGED)
-    awaiting_reply = request is not None and request["expires"] > time.time()
+    awaiting_reply = bool(request and not request.get("obsolete") and not request.get("blocked"))
     return dict(
         **work,
         awaiting_reply=awaiting_reply,
@@ -375,7 +367,7 @@ def resume(
             not pending
             or role != pending["role"]
             or request_id != pending["id"]
-            or pending["expires"] <= time.time()
+            or pending.get("blocked") or pending.get("obsolete")
             or "reply" in pending
         ):
             raise plan.PlanError("Stale or mismatched human reply")
@@ -407,13 +399,11 @@ def resume(
         )
         private = pending is not None or state == "waiting" or p.format == "delphi"
         hidden = private or hide_roles
-        versions, changes = resume_versions(
+        _, changes = resume_versions(
             run, preflight or api.preflight, hide_roles=hidden, uncertain=uncertain
         )
         if show_changes is not None:
             show_changes(changes)
-        elif changes:
-            raise plan.PlanError("Show tool changes before approval. " + ". ".join(changes))
         if show_work is not None:
             show_work(
                 _resume_work(
@@ -428,8 +418,6 @@ def resume(
         via = approve(required)
         if not via:
             raise plan.PlanError("Approval required")
-        if reply is not None and pending["expires"] <= time.time():
-            raise plan.PlanError("Stale or mismatched human reply")
         projected = _project_calls(p, ledger, uncertain)
         changed = projected != ledger.data["calls"]
         if changed:
@@ -457,7 +445,6 @@ def resume(
             approval=required,
             resumed_at=store.now(),
             resuming=True,
-            approved_versions=versions,
         )
 
 

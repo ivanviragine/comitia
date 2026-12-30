@@ -2,7 +2,7 @@ import json
 
 from test_delphi import DELPHI, build, enforced
 from test_routing import PANEL
-from test_runner import DIRECT, prepare
+from test_runner import DIRECT, Responses, prepare
 from typer.testing import CliRunner
 
 from comitia import commands, records, runner, service
@@ -44,12 +44,7 @@ def test_early_close_and_changed_input(project):
     assert out["max_sessions"] == 0 and out["todo"] == []
     path.write_text("changed")
     checked = CliRunner().invoke(commands.app, ["resume", str(run.id), "--check", "--json"])
-    assert checked.exit_code == 2 and json.loads(checked.output)["refusals"]
-    for options in ([], ["--json"]):
-        actual = CliRunner().invoke(commands.app, ["resume", str(run.id), *options])
-        assert actual.exit_code == 2
-        message = json.loads(actual.stdout)["error"] if options else actual.stderr.strip()
-        assert message == " ".join(json.loads(checked.output)["refusals"])
+    assert checked.exit_code == 0 and not json.loads(checked.output)["refusals"]
     assert run.read_state()["status"] == "stopped"
 
 
@@ -361,28 +356,7 @@ def test_anonymous_approval_expires_when_another_estimate_is_interrupted(project
     assert records.Ledger(run).data["calls"]["estimate-1-second"]["skip"]
 
 
-def test_unreadable_material_refuses_resume_without_exposing_os_error(project, monkeypatch):
-    from pathlib import Path
-
-    path = project.root / "PRD.md"
-    run = prepare(project, material=[path])
-    run.update_state(status="stopped")
-    original = Path.read_bytes
-
-    def read(target):
-        if target == path:
-            raise PermissionError("PRIVATE location")
-        return original(target)
-
-    monkeypatch.setattr(Path, "read_bytes", read)
-    for options in (["--check"], []):
-        result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json", *options])
-        assert result.exit_code == 2
-        assert "file access" in result.stdout and "PRIVATE" not in result.stdout
-        assert run.read_state()["status"] == "stopped"
-
-
-def test_resume_rechecks_material_after_prompt(project, monkeypatch):
+def test_resume_keeps_captured_material_after_prompt(project, monkeypatch):
     path = project.root / "PRD.md"
     run = prepare(project, material=[path])
     run.update_state(status="stopped")
@@ -392,9 +366,13 @@ def test_resume_rechecks_material_after_prompt(project, monkeypatch):
         return "terminal"
 
     monkeypatch.setattr(commands.cli, "_approve", approve)
+    monkeypatch.setattr(commands, "launch", lambda *_: None)
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
-    assert result.exit_code == 2 and "changed" in json.loads(result.stdout)["error"]
-    assert not records.Ledger(run).data["calls"]
+    assert result.exit_code == 0, result.output
+    path.unlink()
+    script = Responses("answer")
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert "changed while approving" not in script.prompts[0]
 
 
 def test_cli_rechecks_resume_audience_after_preflight(project, monkeypatch):

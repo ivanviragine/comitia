@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import threading
-import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -172,6 +171,17 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
             if (notice := session.get("route", {}).get("notice"))
         )
         diagnostics.extend(sorted(notices) if plan.format == "delphi" else notices)
+    if not private_turn and plan.format != "delphi":
+        seats = {s.id: s for s in plan.seats}
+        for call in ledger.data["calls"].values():
+            if not (seat := seats.get(call["role"])):
+                continue
+            for session in call.get("sessions", []):
+                current = session.get("installed_version")
+                if current and current != seat.version:
+                    notice = f"{seat.id} · {seat.tool} updated from {seat.version} to {current}."
+                    if notice not in diagnostics:
+                        diagnostics.append(notice)
     if ledger.data.get("cleanup_incomplete") and not private_turn:
         diagnostics.append("Workspace cleanup incomplete. Check the run's participants folder.")
     return dict(
@@ -394,7 +404,6 @@ class Runner:
         self.spec = self.plan.spec
         self.ledger = records.Ledger(run, cancel=cancel, require_existing=True)
         self.data = self.ledger.data
-        self.approved_versions = run.read_state().get("approved_versions", {})
         self.ask = ask
         self.cancel = cancel
         self.rows: list[Row] = []
@@ -456,18 +465,16 @@ class Runner:
         before = None
         if who in self.plan.capacity_seats:
             before = capacity.before_launch(seat, workspace.path, workflow)
-        # Each turn starts a fresh process. A native tool can update while a
-        # different participant is working. Check the approved build again.
+        # A native tool may have updated. Record the installed build on every attempt.
         try:
-            version = api.preflight(request).provenance.installed_version
+            report = api.preflight(request)
+            version = report.provenance.installed_version
         except (api.AskError, api.WorkspaceError, ValueError, OSError) as exc:
             raise capacity.LaunchRefusedError(
-                "Cannot verify tool version. Check and resume."
+                f"Cannot start {seat.tool}. Check the installation and resume."
             ) from exc
         if self.cancel.is_set():
             raise capacity.LaunchRefusedError("Stopped")
-        if version != self.approved_versions.get(who, seat.version):
-            raise capacity.LaunchRefusedError("Tool version changed. Resume to reapprove.")
         # Quota lookups can take time. Check the actual route after them.
         route = capacity.check_route(seat, workspace.path)
         if self.cancel.is_set():
@@ -485,6 +492,7 @@ class Runner:
             call.setdefault("sessions", []).append(
                 {
                     "attempt": call["attempts"],
+                    "installed_version": version,
                     "attempt_id": attempt_id,
                     "route": route,
                     "status": result.status.value,
@@ -591,13 +599,12 @@ class Runner:
             )
             pending: Any = self.data.get("pending")
             if human and (not pending or "reply" not in pending):
-                if not pending or pending["expires"] <= time.time():
+                if not pending or pending.get("obsolete"):
                     self.data["pending"] = dict(
                         id=secrets.token_hex(16),
                         role=who,
                         key=key,
                         phase=phase,
-                        expires=time.time() + 86400,
                         prompt=prompt,
                         instructions=self.inputs.instructions.get(who),
                     )
@@ -634,7 +641,6 @@ class Runner:
                     pending.pop("reply")
                     pending.update(
                         id=secrets.token_hex(16),
-                        expires=time.time() + 86400,
                         notice=(
                             "Invalid reply. Follow the requested JSON format and allowed values."
                             if parse_json
@@ -1050,7 +1056,9 @@ class Runner:
     def execute(self) -> None:
         # Git can list tracked files that the worker cannot stat. Do this
         # after startup, inside the failure boundary and before any dispatch.
-        if any(seat.needs_file_list for seat in self.plan.seats):
+        remaining = planning.unfinished(self.plan, self.inputs, self.data["calls"])
+        self.inputs.mcp = planning.load_mcp(self.run.root, self.plan, remaining)
+        if any(seat.needs_file_list and seat.id in remaining for seat in self.plan.seats):
             try:
                 paths, total = api.project_files(self.run.root, planning.FILE_LIST_LIMIT)
             except OSError as exc:
@@ -1179,7 +1187,6 @@ def execute(
             return _stop_at_handoff(run)
         reason = None
         try:
-            runner.inputs.mcp = planning.load_mcp(run.root, runner.plan)
             runner.execute()
             review.carry_dismissals(runner)
             primary = runner.spec.primary

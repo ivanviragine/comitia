@@ -215,13 +215,14 @@ def _hash(plan: Plan) -> str:
 
 
 class _Route(_Model):
+    version: str | None = None
     family: str | None
     companies: list[str]
     route_source: str | None
 
 
 class Observations(_Model):
-    """Only the route fields of a preview. Never persist the project inputs here."""
+    """Observed routes and versions. Never persist the project inputs here."""
 
     routes: list[_Route]
     notices: list[tuple[int, str]]
@@ -230,11 +231,17 @@ class Observations(_Model):
     def capture(cls, plan: Plan) -> Observations:
         return cls(
             routes=[
-                _Route(family=s.family, companies=s.companies, route_source=s.route_source)
+                _Route(
+                    family=s.family,
+                    companies=s.companies,
+                    route_source=s.route_source,
+                    version=s.version,
+                )
                 for s in plan.seats
             ],
             notices=[
-                (i, note) for i, note in enumerate(plan.warnings)
+                (i, note)
+                for i, note in enumerate(plan.warnings)
                 if ": its route cannot be determined" in note
             ],
         )
@@ -245,6 +252,8 @@ class Observations(_Model):
             return None
         original = fresh.model_copy(deep=True)
         for seat, route in zip(original.seats, self.routes, strict=True):
+            if "version" in route.model_fields_set:
+                seat.version = route.version
             seat.family = route.family
             seat.companies = route.companies
             seat.route_source = route.route_source
@@ -465,9 +474,15 @@ def _mcp(root: Path, participant: AgentConfig) -> tuple[dict[str, dict[str, Any]
     return chosen, items
 
 
-def load_mcp(root: Path, plan: Plan) -> dict[str, dict[str, dict[str, Any]]]:
+def load_mcp(
+    root: Path, plan: Plan, remaining: set[str] | None = None
+) -> dict[str, dict[str, dict[str, Any]]]:
     """Each seat's MCP servers for a run, only if they are still what its plan showed."""
-    wanted = {seat.id: seat.mcp for seat in plan.seats if seat.mcp}
+    wanted = {
+        seat.id: seat.mcp
+        for seat in plan.seats
+        if seat.mcp and (remaining is None or seat.id in remaining)
+    }
     if not wanted:
         return {}
     defined = mcp_servers(root)
@@ -845,20 +860,18 @@ def recheck(
         approved_plan=plan,
         approved_inputs=inputs,
         previous_calls=calls,
-        captured_only=resuming and bool(plan.seats) and all(s.tool == "human" for s in plan.seats),
+        captured_only=resuming,
     )
     errors = list(fresh.refusals)
     current = effective_approval(plan.approval, approved)
     if effective_approval(current, fresh.approval) != current:
         errors.append("Required approval changed. Check again.")
     fresh.approval = plan.approval
-    versions: dict[str, str | None] = {}
-    if resuming:
-        # Only installed version drift may be reapproved. Check every other bound field.
-        for old, new in zip(plan.seats, fresh.seats, strict=False):
-            if new.version != old.version:
-                versions[old.id] = new.version
-                new.version = old.version
+    versions = {
+        old.id: new.version
+        for old, new in zip(plan.seats, fresh.seats, strict=False)
+        if new.version != old.version
+    }
     changed = not matches(plan, fresh)
     # A failed probe can itself change the hash. Only diagnose input drift
     # when the new preflight otherwise succeeded.
@@ -990,6 +1003,25 @@ def schedule(
         if not has_contribution(spec, possible):
             del slots["synthesis"]
     return slots
+
+
+def unfinished(plan: Plan, inputs: Inputs, calls: dict[str, Any]) -> set[str]:
+    """A completed role may still owe a later vote or synthesis."""
+    from comitia.records import Ledger
+
+    assert plan.spec
+    rows = None
+    if plan.source is not None:
+        parent = Ledger(store.find_run(Path(plan.root), plan.source))
+        rows = parent.snapshot(plan.source_digest)["records"]
+    slots = schedule(plan.spec, plan.seats, rows, plan.prior, calls, inputs.prior_evidence)
+    return {
+        who
+        for key, who in slots.items()
+        if (call := calls.get(key, {})).get("state") != "committed"
+        and not call.get("skip")
+        and attempts_left(call, plan.spec.attempts) > 0
+    }
 
 
 def bind(
@@ -1167,8 +1199,7 @@ def bind(
     except (ValueError, SettingsError) as exc:
         raise PlanError(str(exc)) from exc
     if captured_only:
-        # A human-only resume has no live workspace consumer. The run's plan,
-        # inputs and material copies were verified before this recheck.
+        # records.verify already checked the original material and captured inputs.
         assert approved_plan is not None and approved_inputs is not None
         items, texts = approved_plan.material, approved_inputs.material
         revisions = (
@@ -1192,7 +1223,7 @@ def bind(
         or source is not None
         or len(items) != 1
         or revisions
-        or diffs.source(root, items[0].path) is not None
+        or (not captured_only and diffs.source(root, items[0].path) is not None)
     ):
         raise PlanError("An integration requires one local file, an origin and a launch key")
     if spec.exchange.type == "critique" and source is None and len(items) != 1:
@@ -1237,6 +1268,14 @@ def bind(
         if warning := visibility.exchange_warning(spec, visible):
             warnings.append(warning)
         speakers[contract.SYNTHESIZER_ID] = spec.synthesizer
+    remaining = set(speakers)
+    if captured_only:
+        assert approved_plan and approved_inputs
+        remaining = unfinished(approved_plan, approved_inputs, previous_calls or {})
+        inputs.instructions = approved_inputs.instructions
+        inputs.skills = approved_inputs.skills
+        inputs.persona_files = approved_inputs.persona_files
+        inputs.mcp = load_mcp(root, approved_plan, remaining)
     flexible = {who for who, role in speakers.items() if role.capacity_candidates}
     groups: list[list[capacity.Option]] = []
     preview = None
@@ -1244,12 +1283,12 @@ def bind(
         for who, role in speakers.items():
             is_synthesizer = who == contract.SYNTHESIZER_ID
             label = "synthesizer" if is_synthesizer else "participant"
-            if role.instructions:
-                if captured_only:
-                    assert approved_inputs is not None
-                    inputs.instructions[who] = approved_inputs.instructions[who]
-                else:
-                    inputs.instructions[who] = _instructions(root, role.instructions)
+            if who not in remaining:
+                assert approved_plan
+                groups.append([capacity.Option(approved_plan.seat(who))])
+                continue
+            if role.instructions and not captured_only:
+                inputs.instructions[who] = _instructions(root, role.instructions)
             if role.tool is None:
                 groups.append(
                     [
@@ -1284,12 +1323,19 @@ def bind(
             )
             skills: list[SkillItem] = []
             servers: list[McpItem] = []
-            if role.persona:
-                inputs.instructions[who], inputs.persona_files[who] = _persona(root, participant)
-            if role.skills:
-                inputs.skills[who], skills = _skills(root, participant)
-            if role.mcp:
-                inputs.mcp[who], servers = _mcp(root, participant)
+            if captured_only:
+                assert approved_plan
+                recorded = approved_plan.seat(who)
+                skills, servers = recorded.skills, recorded.mcp
+            else:
+                if role.persona:
+                    inputs.instructions[who], inputs.persona_files[who] = _persona(
+                        root, participant
+                    )
+                if role.skills:
+                    inputs.skills[who], skills = _skills(root, participant)
+                if role.mcp:
+                    inputs.mcp[who], servers = _mcp(root, participant)
             isolated = (
                 is_synthesizer
                 or RestrictionChannel.READS_OUTSIDE_WORKSPACE in required

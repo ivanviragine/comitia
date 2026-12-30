@@ -368,7 +368,7 @@ def test_composer_locks_during_preflight(browser_page):
     expect(page.locator(".compose")).to_have_js_property("inert", False)
 
 
-def test_fallback_and_expired(browser_page):
+def test_fallback_and_late_reply(browser_page):
     from comitia import records, store
 
     page, service, _ = browser_page
@@ -385,11 +385,11 @@ def test_fallback_and_expired(browser_page):
     page.reload()
     page.get_by_label("Reply", exact=True).fill("Test")
     assert not page.evaluate("sessionStorage.length")
-    req["expires"] = 0
+    req["expires"] = 1
     ledger.save()
-    page.get_by_text("Refresh expired request").click()
-    expect(page.get_by_label("Question", exact=True)).to_have_value("")
-    assert service.run(ref)["pending"]["id"] != req["id"]
+    page.reload()
+    expect(page.get_by_label("Reply", exact=True)).to_be_enabled()
+    assert service.run(ref)["pending"]["id"] == req["id"]
 
 
 def test_one_private_question(browser_page, project):

@@ -301,7 +301,7 @@ def test_omitted_match_list_cannot_silently_republish_dismissal(project):
     assert "Prior matching failed" in fd.load(run).get("F2").remarks[0]
 
 
-def test_resume_uses_bound_annotations_and_revalidates_material(project):
+def test_resume_uses_bound_annotations_and_captured_material(project):
     import threading
 
     from conftest import fake_preflight
@@ -319,10 +319,7 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     with first.author.open("ab") as log:
         log.write(b'{"text":"broken \xc3')
     assert fd.note(first, "F1", "after recovery").notes[-1].text == "after recovery"
-    saved = path.read_text()
     path.write_text("changed")
-    assert service.preview_resume(run)["refusals"]
-    path.write_text(saved)
     assert not service.preview_resume(run)["refusals"]
     service.resume(run, lambda _: "user")
     service.revalidate(run, fake_preflight)

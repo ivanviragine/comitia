@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import secrets
 import subprocess
@@ -216,9 +215,6 @@ def turn_state(folder: store.RunFolder) -> tuple[str, str | None]:
                     isinstance(request.get(k), str) and request[k]
                     for k in ("id", "role", "prompt", "phase", "key")
                 )
-                or isinstance(request.get("expires"), bool)
-                or not isinstance(request.get("expires"), (int, float))
-                or not math.isfinite(request["expires"])
             ):
                 return "restricted", None
             if "reply" in request:

@@ -111,6 +111,8 @@ class Ledger:
             raise store.StoreError("Invalid run ledger")
         request = self.data.get("pending")
         if isinstance(request, dict) and isinstance(request.get("prompt"), str):
+            if request.pop("expires", None) == 0:
+                request["obsolete"] = True
             self._restrict_saved_prompt(request)
 
     def _restrict_saved_prompt(self, request: dict[str, Any]) -> None:
@@ -139,7 +141,7 @@ class Ledger:
                 own = visibility.own_turns(rows, "owner")
                 if not own:
                     request.update(
-                        expires=0, prompt="No contribution to cite. Resume without a reply."
+                        obsolete=True, prompt="No contribution to cite. Resume without a reply."
                     )
                     return
                 old = ", ".join(sorted(own | {"v0"}))
@@ -163,11 +165,11 @@ class Ledger:
             except store.StoreError:
                 # Show the waiting state without displaying an unverifiable prompt.
                 return dict(
-                    request, expires=0, instructions=None, prompt=WRITER_DAMAGED, blocked=True
+                    request, instructions=None, prompt=WRITER_DAMAGED, blocked=True
                 )
             return dict(
                 request,
-                expires=0,
+                obsolete=True,
                 instructions=None,
                 prompt="No synthesis is needed. Resume without a reply.",
             )
@@ -193,9 +195,7 @@ class Ledger:
         # final audience check and write. Never hold this over a provider call.
         gate = self.run.path / ".handoff"
         if self.data["pending"] is not None or not gate.exists():
-            with locking.exclusive(
-                gate, cancel=self.cancel, timeout=locking.HANDOFF_TIMEOUT_SECONDS
-            ):
+            with locking.exclusive(gate, cancel=self.cancel):
                 store.write_json(self.path, self.data)
         else:
             store.write_json(self.path, self.data)

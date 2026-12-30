@@ -665,13 +665,9 @@ class Service:
         if "reply" in payload and not isinstance(payload["reply"], str):
             raise ApiError(400, "A human reply must be text.")
 
-        def confirm_versions(changes: list[str]) -> None:
+        def confirm_work(work: dict[str, Any]) -> None:
             if control.turn_state(folder) != before:
                 raise ApiError(409, "The active request changed. Refresh the run.")
-            if changes != payload.get("version_changes", []):
-                raise ApiError(409, "Tool versions changed. Review them before approval.")
-
-        def confirm_work(work: dict[str, Any]) -> None:
             if before[0] == "owner" and work != payload.get("resume_work"):
                 raise ApiError(409, "Remaining work changed. Review the run before resuming.")
 
@@ -692,7 +688,6 @@ class Service:
                 reply=payload.get("reply"),
                 uncertain=payload.get("uncertain"),
                 preflight=self._preflight,
-                show_changes=confirm_versions,
                 show_work=confirm_work,
                 hide_roles=private,
             )

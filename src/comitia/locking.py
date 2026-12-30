@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import logging
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ class BusyError(store.StoreError):
     """A different process holds a non-blocking lock."""
 
 
-HANDOFF_TIMEOUT_SECONDS = 10.0
+HANDOFF_NOTICE_SECONDS = 10.0
 HANDOFF_BLOCKED = "A report reader is blocking the handoff. Close it and resume."
 
 
@@ -31,9 +32,8 @@ def exclusive(
     *,
     wait: bool = True,
     cancel: threading.Event | None = None,
-    timeout: float | None = None,
 ) -> Iterator[None]:
-    deadline = time.monotonic() + timeout if timeout is not None else None
+    notice = time.monotonic() + HANDOFF_NOTICE_SECONDS
     with path.open("a+b") as lock:
         while True:
             try:
@@ -48,7 +48,7 @@ def exclusive(
                     import fcntl
 
                     flags = fcntl.LOCK_EX
-                    if not wait or cancel is not None or deadline is not None:
+                    if not wait or cancel is not None:
                         flags |= fcntl.LOCK_NB
                     fcntl.flock(lock, flags)
                 break
@@ -57,10 +57,9 @@ def exclusive(
                     raise
                 if not wait:
                     raise BusyError("Execution already owned") from exc
-                if deadline is not None and time.monotonic() >= deadline:
-                    if cancel is not None:
-                        raise WaitCancelledError(HANDOFF_BLOCKED) from exc
-                    raise BusyError(HANDOFF_BLOCKED) from exc
+                if time.monotonic() >= notice:
+                    logging.getLogger(__name__).info("Waiting for the active reader to finish")
+                    notice = float("inf")
                 if cancel is None:
                     time.sleep(0.05)
                 elif cancel.wait(0.05):

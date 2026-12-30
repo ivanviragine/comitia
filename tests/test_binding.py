@@ -232,3 +232,14 @@ def test_finding_and_post_credit_the_actual_provider_family(project, monkeypatch
     reply(child, {"views": [{"members": ["F1"], "severity": "blocker"}], "view": "ok"})
     assert runner.execute(child, ask=Responses())["status"] == "done"
     assert "reader · Google" in posting.compose(project.root, child, local=True).body
+
+
+def test_upgrade_after_check_preserves_shown_id(project):
+    from comitia import service
+
+    checked, inputs = project.plan()
+    service.present(checked, inputs, lambda _: None)
+    fresh = checked.model_copy(deep=True)
+    fresh.seats[0].version = "2.0"
+    fresh.plan_id = plan._hash(fresh)
+    assert plan.checked_plan(fresh, checked.plan_id).dump() == checked.dump()
