@@ -68,3 +68,6 @@ plugins = ["pydantic.mypy"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "--tb=short -q"
+
+[tool.uv.sources]
+crossby = { git = "https://github.com/ivanviragine/crossby", branch = "crossby-limits-cleanup" }
