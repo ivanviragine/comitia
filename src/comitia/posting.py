@@ -251,6 +251,10 @@ def compose(
     label = "Assigned reviewers" if partial else "Reviewers"
     coverage = "Partial review. Some contributions or outputs are missing. " if partial else ""
     reviewers = _reviewers(plan, ledger, [claims[f.id] for f in chosen])
+    if any(c.get("retry_from") for c in ledger.data["calls"].values()):
+        # Bind confirmation to the refreshed review, including a zero-claim recovery.
+        attempts = sum(c["attempts"] for c in ledger.data["calls"].values())
+        coverage += f"Updated after {attempts} attempts. "
     lines = [
         f"### Comitia review: {count} finding{'s' if count != 1 else ''}",
         "",

@@ -265,7 +265,7 @@ def test_old_writer_request_cleared_if_all_participant_attempts_failed(project, 
     ledger.begin("claims-reader", "reader", "claims", 1)
     ledger.finish("claims-reader", error="failed")
     run.update_state(status="stopped")
-    assert service.preview_resume(run)["todo"] == []
+    assert service.preview_resume(run)["todo"] == ["claims-reader", "synthesis"]
     ledger.data["pending"] = dict(
         id="old",
         key="synthesis",
@@ -301,7 +301,7 @@ def test_old_committed_writer_reply_preserved_but_not_published_without_evidence
     ledger.finish("synthesis", value=value)
     run.update_state(status="stopped")
     service.resume(run, lambda _: "terminal")
-    assert runner.execute(run, ask=Responses())["status"] == "partial"
+    assert runner.execute(run, ask=Responses("invalid"))["status"] == "partial"
     assert records.Ledger(run).data["calls"]["synthesis"]["value"] == value
     output = runner.report(run)["outputs"]["view"]
     assert output["status"] == "missing" and output["value"] is None

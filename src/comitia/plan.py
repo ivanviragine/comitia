@@ -1065,7 +1065,9 @@ def bind(
             raise PlanError("Cannot reuse a source during a private turn.")
         assert parent.spec
         ledger = Ledger(folder)
-        snapshot = ledger.snapshot()
+        snapshot, reviewed, incomplete = ledger.generation(
+            approved_plan.source_digest if approved_plan else None
+        )
         source_rows = snapshot["records"]
         if (
             snapshot["plan"] != parent.plan_id
@@ -1098,15 +1100,14 @@ def bind(
             )
         ):
             raise PlanError("Cannot establish a blind human reviewer")
-        if not ledger.reusable:
+        if approved_plan is None and not ledger.reusable:
             raise PlanError("Source has no completed contributions to reuse")
-        incomplete = ledger.incomplete
         if spec.synthesizer:
             supplied = {row["kind"] for row in snapshot["records"]}
             # A successful review can legitimately yield an empty list of claims.
             empty_review = (
                 "claims" in spec.synthesizer.inputs
-                and ledger.reviewed
+                and reviewed
                 and (parent.format == "independent" or parent.visibility == "shared")
             )
             visible = {r["kind"] for r in visibility.synthesizer_view(spec, snapshot["records"])}

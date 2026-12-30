@@ -189,7 +189,7 @@ def load_prior_evidence(
     wanted = None if captured_only and captured is not None else _origins(root, items)
     if not _compatible(folder, old, spec, wanted, revisions, origin):
         raise plan.PlanError("Incompatible prior run for these findings")
-    sealed = records.Ledger(folder).snapshot()
+    sealed = records.Ledger(folder).snapshot(captured["digest"] if captured else None)
     if sealed.get("run") != folder.id or sealed.get("plan") != old.plan_id:
         raise plan.PlanError("Prior exchange does not match its review")
     # Recheck sealed evidence and origins, freezing only the approved author overlay.

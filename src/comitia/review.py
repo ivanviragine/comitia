@@ -142,6 +142,14 @@ def collect(work: Runner) -> None:
         prior = {f.id: f for f in outcome.findings}
     refreshed: dict[str, list[fd.Finding]] = {}
     sequence = max((f.number for f in outcome.findings), default=0)
+    retained: dict[str, list[str]] = {}
+    if previous := work.data.get("previous"):
+        for row in work.ledger.snapshot(previous)["records"]:
+            if row["kind"] == "claims":
+                finding = fd.Finding.model_validate(row["value"])
+                sequence = max(sequence, finding.number)
+                if finding.first_run == work.run.id:
+                    retained.setdefault(row["role"], []).append(finding.id)
     for who, items in collected.items():
         permitted = {fid: f for fid, f in prior.items() if who in f.raised_by}
         key = f"claims-{who}"
@@ -201,7 +209,10 @@ def collect(work: Runner) -> None:
                         "Check for a repeat of an earlier or dismissed "
                         "finding before acting on this claim."
                     )
-                sequence += 1
+                if retained.get(who):
+                    finding.id = retained[who].pop(0)
+                else:
+                    sequence += 1
                 outcome.findings.append(finding)
     saved: dict[str, Any] = {}
     if work.data.get("sealed"):

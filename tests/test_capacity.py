@@ -258,7 +258,7 @@ def test_shared_samples_do_not_serialize_other_providers(project, quota):
     assert list(answers) == ["first", "second", "third"] and len(seen) == 2
 
 
-def test_exhausted_speaker_releases_synthesis_quota(project, quota):
+def test_retry_accounts_for_speaker_and_synthesis_quota(project, quota):
     from comitia import service
 
     text = """participants:
@@ -282,10 +282,11 @@ outputs:
     run.update_state(status="stopped")
     quota.update({"grok": 0, "antigravity-cli": 0})
     dry = service.preview_resume(run, preflight=enforced)
-    assert dry["todo"] == [] and dry["max_sessions"] == 0 and not dry["refusals"], dry
+    assert dry["todo"] == ["response-analyst", "synthesis"] and dry["max_sessions"] == 2
+    assert dry["refusals"]
+    quota.update({"grok": 100, "antigravity-cli": 100})
     service.resume(run, lambda _: "terminal", preflight=enforced)
-    assert runner.execute(run, ask=Responses())["status"] == "partial"
-    assert runner.report(run)["outputs"]["summary"]["status"] == "missing"
+    assert runner.execute(run, ask=Responses("new", '{"summary":"ok"}'))["status"] == "done"
 
 
 def test_capacity_excludes_a_writer_with_no_selected_material(project, quota):

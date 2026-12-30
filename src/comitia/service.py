@@ -11,7 +11,7 @@ from typing import Any
 
 from crossby import api
 
-from comitia import contract, control, engine, plan, recipe, records, runner, store
+from comitia import contract, control, engine, plan, recipe, records, runner, store, visibility
 from comitia.settings import Approval, effective_approval, load_settings
 
 Approve = Callable[[Approval], str]
@@ -181,13 +181,32 @@ def revalidate(run: store.RunFolder, preflight: plan.Preflight = api.preflight) 
 def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) -> dict[str, Any]:
     """Quota preflight and approval must use the same remaining schedule."""
     calls: dict[str, Any] = dict(ledger.data["calls"])
-    writer = calls.get("synthesis", {})
-    if (
-        ledger.data["pending"] is None
-        and writer.get("state") == "failed"
-        and writer.get("failure_code") != "uncertain"
-    ):
-        calls["synthesis"] = dict(writer, skip=False, retry_from=writer["attempts"])
+    assert p.spec
+    retry = ledger.retryable
+    for key in retry:
+        call = calls[key]
+        if call.get("skip") or plan.attempts_left(call, p.spec.attempts) <= 0:
+            calls[key] = dict(call, skip=False, retry_from=call["attempts"])
+    # Allow for dependent generation in preview and quota demand. The worker
+    # checks actual visible evidence before spending another session.
+    if retry - {"synthesis"}:
+        affected = set()
+        for key in retry:
+            if key.startswith(("claims-", "judge-")):
+                affected.add("claims")
+            elif key.startswith("response-"):
+                affected.add("responses")
+            elif key != "synthesis":
+                affected.update(visibility.expected_evidence(p.spec))
+        refresh = set()
+        if p.spec.synthesizer and affected.intersection(p.spec.synthesizer.inputs):
+            refresh.add("synthesis")
+        if p.format != "independent":
+            refresh.update(key for key in calls if key.startswith("judge-"))
+        for key in refresh:
+            call = calls.get(key, {})
+            if call.get("state") == "committed":
+                calls[key] = dict(call, state="refresh", retry_from=call["attempts"])
     if uncertain != "skip":
         return calls
     return {**calls, **{k: dict(calls[k], skip=True) for k in ledger.uncertain(p)}}
@@ -414,6 +433,8 @@ def resume(
         projected = _project_calls(p, ledger, uncertain)
         changed = projected != ledger.data["calls"]
         if changed:
+            if ledger.retryable - {"synthesis"}:
+                ledger.reopen()
             ledger.data["calls"] = projected
         for key in lost:
             ledger.data["calls"][key].update(

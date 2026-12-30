@@ -147,18 +147,18 @@ def test_committed_targets_and_revision_stop_narrow_the_preview(project):
     assert not preview["todo"] and preview["max_sessions"] == 0
 
 
-def test_exhausted_lead_cannot_dispatch_more_sessions(project):
+def test_exhausted_lead_can_dispatch_on_explicit_retry(project):
     panel = prepare(project, PANEL + "attempts: 1\n")
     ledger = records.Ledger(panel)
     ledger.begin("lead-0", "lead", "dispatch", 1)
     ledger.finish("lead-0", error="invalid")
     panel.update_state(status="stopped")
     preview = service.preview_resume(panel)
-    assert preview["missing"] == ["lead-0"]
-    assert not preview["todo"] and preview["max_sessions"] == 0
+    assert not preview["missing"]
+    assert "lead-0" in preview["todo"] and preview["max_sessions"] > 0
 
 
-def test_failed_closing_turn_prevents_claims_even_with_an_earlier_turn(project):
+def test_retried_closing_turn_enables_claims_without_repeating_the_opening(project):
     from test_claims import REVIEW
     from test_runner import Responses
 
@@ -171,12 +171,13 @@ def test_failed_closing_turn_prevents_claims_even_with_an_earlier_turn(project):
     ledger.finish("round-2-reader", error="invalid")
     run.update_state(status="stopped")
     preview = service.preview_resume(run)
-    assert preview["todo"] == [] and preview["max_sessions"] == 0
-    assert preview["kept"] == ["round-1-reader"] and preview["missing"] == ["round-2-reader"]
+    assert preview["todo"] == ["round-2-reader", "claims-reader"]
+    assert preview["max_sessions"] == 2
+    assert preview["kept"] == ["round-1-reader"] and not preview["missing"]
     service.resume(run, lambda _: "terminal")
-    script = Responses()
-    runner.execute(run, ask=script)
-    assert not script.prompts and "claims-reader" in runner.report(run)["failures"]
+    script = Responses("closing", "[]")
+    assert runner.execute(run, ask=script)["status"] == "done"
+    assert len(script.prompts) == 2
 
 
 def test_extraction_preview_uses_sealed_closing_turns(project):

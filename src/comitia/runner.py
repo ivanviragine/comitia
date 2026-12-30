@@ -131,7 +131,7 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
         actions.append("stop")
     recovery = None
     if status in {"interrupted", "stopped", "failed", "waiting"} or (
-        status == "partial" and ledger.data["calls"].get("synthesis", {}).get("state") == "failed"
+        status == "partial" and ledger.retryable
     ):
         uncertain = ledger.uncertain(plan)
         if uncertain:
@@ -559,6 +559,15 @@ class Runner:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
         evidence = visibility.prompt_evidence(self.spec, who, context)
         call = self.data["calls"].get(key, {})
+        if call.get("state") == "refresh":
+            same = call.get("evidence_sha") == records.digest(evidence)
+            if not call.get("evidence_sha") and key == "synthesis" and self.data.get("previous"):
+                # Older ledgers kept the exact synthesis evidence in their seal.
+                old = self.ledger.snapshot(self.data["previous"])
+                visible = visibility.synthesizer_view(self.spec, old["records"])
+                same = visible == context
+            if same:
+                call["state"] = "committed"
         if call.get("state") == "committed":
             return call["value"]
         if call.get("skip"):
@@ -731,6 +740,7 @@ class Runner:
                         value=value,
                         inputs=[r["id"] for r in context],
                         prompt_sha=records.digest(prompt),
+                        evidence_sha=records.digest(evidence),
                     )
                 return value
             finally:
@@ -965,7 +975,9 @@ class Runner:
             if contributed:
                 reason = "Synthesis skipped because no selected inputs were available."
                 self.failures.append("synthesis")
-            if self.data["calls"].get("synthesis", {}).get("state") == "committed":
+            writer = self.data["calls"].get("synthesis", {})
+            if writer.get("state") in {"committed", "refresh"}:
+                writer["state"] = "committed"
                 reason += " An unsupported reply was retained in the ledger."
             if grouped:
                 self.data["outputs"][grouped].update(groups=[], status="partial", diagnostic=reason)
@@ -1063,13 +1075,13 @@ class Runner:
         if self.plan.source is not None:
             folder = store.find_run(self.run.root, self.plan.source)
             source = records.Ledger(folder)
-            parent = source.snapshot(self.plan.source_digest)
-            if not source.reusable:
-                raise planning.PlanError("Source has no completed contributions to reuse")
-            if source.incomplete:
+            if source.data["pending"] is not None:
+                raise planning.PlanError("Cannot reuse a source during a private turn.")
+            parent, reviewed, incomplete = source.generation(self.plan.source_digest)
+            if incomplete:
                 self.failures.append("source contributions")
             self.rows = parent["records"]
-            empty_claims = source.reviewed and not any(r["kind"] == "claims" for r in self.rows)
+            empty_claims = reviewed and not any(r["kind"] == "claims" for r in self.rows)
             if empty_claims:
                 origin, _ = records.verify(folder)
                 empty_claims = origin.format == "independent" or origin.visibility == "shared"

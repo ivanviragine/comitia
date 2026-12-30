@@ -288,6 +288,29 @@ class Ledger:
         self.save()
 
     @property
+    def retryable(self) -> set[str]:
+        """A human handoff or an uncertain dispatch is a different decision from a retry."""
+        if self.data["pending"] is not None:
+            return set()
+        return {
+            key for key, call in self.data["calls"].items()
+            if call["state"] == "failed" and call.get("failure_code") != "uncertain"
+        }
+
+    def reopen(self) -> None:
+        """Keep the previous generation readable by children already bound to it."""
+        sealed = self.data.get("sealed")
+        if not sealed:
+            return
+        self.snapshot()
+        self.data.setdefault("history", {})[sealed["digest"]] = dict(
+            sealed, incomplete=self.incomplete, reviewed=self.reviewed
+        )
+        self.data["previous"] = sealed["digest"]
+        self.data["sealed"] = None
+        self.data["outputs"] = {}
+
+    @property
     def incomplete(self) -> bool:
         """A previous synthesizer's failure does not invalidate the underlying exchange."""
         return any(
@@ -326,6 +349,10 @@ class Ledger:
             "providers": plan.providers,
             "visibility": plan.visibility,
         }
+        if self.data.get("previous"):
+            # A successful reviewer returning no findings can change coverage
+            # without adding any rows to the sealed exchange.
+            body.update(incomplete=self.incomplete, reviewed=self.reviewed)
         sealed = {"body": body, "digest": digest(body)}
         if self.data["sealed"] and self.data["sealed"] != sealed:
             # Pre-fix v2 workers used a null audience for revision reasons.
@@ -346,8 +373,11 @@ class Ledger:
         self.save()
         return sealed
 
-    def snapshot(self, expected: str | None = None) -> dict[str, Any]:
+    def generation(self, expected: str | None = None) -> tuple[dict[str, Any], bool, bool]:
         sealed = self.data.get("sealed")
+        earlier = expected is not None and (sealed or {}).get("digest") != expected
+        if earlier:
+            sealed = self.data.get("history", {}).get(expected)
         if (
             not isinstance(sealed, dict)
             or not isinstance(sealed.get("body"), dict)
@@ -355,4 +385,10 @@ class Ledger:
             or (expected is not None and expected != sealed["digest"])
         ):
             raise store.StoreError("Missing or changed exchange")
-        return dict(copy.deepcopy(sealed["body"]))
+        body = dict(copy.deepcopy(sealed["body"]))
+        reviewed = sealed["reviewed"] if earlier else self.reviewed
+        incomplete = sealed["incomplete"] if earlier else self.incomplete
+        return body, reviewed, incomplete
+
+    def snapshot(self, expected: str | None = None) -> dict[str, Any]:
+        return self.generation(expected)[0]
