@@ -269,7 +269,7 @@ def check_route(seat: PlanSeat, path: Path) -> dict[str, object]:
         set(seat.companies), seat.family, seat.route_source
     ):
         names = ", ".join(api.company_name(c) for c in companies) or "unknown"
-        route["notice"] = f"Provider route changed to {names} ({actual.family or 'unknown'})."
+        route["notice"] = f"Provider route changed to {names} ({actual.family}) [{actual.source}]."
     return route
 
 

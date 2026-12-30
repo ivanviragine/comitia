@@ -14,7 +14,7 @@ from typing import Any
 from crossby.ai_tools import AbstractAITool
 from crossby.api import AIToolID
 
-from comitia import __version__, store
+from comitia import __version__
 
 HOSTS = ("claude", "codex", "antigravity", "cursor", "grok")
 SKILL_NAME = "discuss"
@@ -56,7 +56,7 @@ def _install_skill(
         return []
     if skill.exists() and not force:
         target = {_CLAUDE_SKILL_DIR: "claude", Path(".grok/skills"): "grok"}.get(directory, "codex")
-        command = f"comitia setup --skill-only --host {target} --force"
+        command = f"comitia setup --host {target} --force"
         return [f"kept existing {relative}. Use {command} to replace it"]
     if not preview:
         skill.parent.mkdir(parents=True, exist_ok=True)
@@ -85,10 +85,8 @@ def setup_skills(
 
 
 def _read(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise HostError(f"Cannot read {path}: {exc}") from None
     if not isinstance(data, dict):
@@ -117,7 +115,10 @@ def _managed_hook(entry: Any, target: str) -> bool:
         return False
     if target in ("claude", "codex"):
         return command == "comitia hook"
-    return bool(re.fullmatch(r"(?:\S*[/\\])?comitia(?:\.exe)? hook " + target, command))
+    return bool(re.fullmatch(
+        r"(?:\S*[/\\])?comitia(?:\.exe)? hook " + target, command,
+        flags=re.IGNORECASE if os.name == "nt" else 0,
+    ))
 
 
 def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str]:
@@ -130,7 +131,7 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
         "antigravity": home / ".gemini/config/hooks.json",
         "cursor": home / ".cursor/hooks.json",
     }
-    changes = []
+    updates: dict[Path, str] = {}
     for target, path in paths.items():
         if target not in hosts or not path.is_file():
             continue
@@ -153,23 +154,23 @@ def remove_rules(root: Path, hosts: Sequence[str], *, preview: bool) -> list[str
             if target == "antigravity" and items and section == {key: []}:
                 del data[group]
         if json.dumps(data) != original:
-            changes.append(f"Remove Comitia rules from {path}")
-            if not preview:
-                store.write_json(path, data)
+            updates[path] = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     rules_file = codex / "rules/comitia.rules"
     if "codex" in hosts and rules_file.is_file():
-        lines = rules_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        lines = rules_file.read_bytes().decode("utf-8").splitlines(keepends=True)
         managed = {
             f'prefix_rule(pattern=["comitia", "{command}"], decision="prompt", '
             f'justification="only the user may approve comitia {command}")'
             for command in _ASKED
         }
-        kept = [line for line in lines if line.rstrip("\n") not in managed]
+        kept = [line for line in lines if line.rstrip("\r\n") not in managed]
         if kept != lines:
-            changes.append(f"Remove Comitia rules from {rules_file}")
-            if not preview:
-                if kept:
-                    rules_file.write_text("".join(kept), encoding="utf-8")
-                else:
-                    rules_file.unlink()
-    return changes
+            updates[rules_file] = "".join(kept)
+    if not preview:
+        for path, text in updates.items():
+            if not text and not path.is_symlink():
+                path.unlink()
+            else:
+                # Keep the owner’s symlinks and permissions on existing host files.
+                path.write_bytes(text.encode("utf-8"))
+    return [f"Remove Comitia rules from {path}" for path in updates]

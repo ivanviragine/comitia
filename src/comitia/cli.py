@@ -256,7 +256,9 @@ def _batch(
     if from_file is None:
         if not findings or (text is None and flag == "--text"):
             _fail(
-                f"Give one or more finding IDs with {flag} TEXT, or --from-file PATH.",
+                "Give one or more finding IDs or use --from-file PATH."
+                if flag == "--note"
+                else f"Give one or more finding IDs with {flag} TEXT, or --from-file PATH.",
                 as_json=as_json,
             )
         given = [item.strip().upper() for item in findings]
@@ -512,7 +514,8 @@ def setup(
             changes = host.setup_skills(root, targets, force=force, preview=preview)
     except (host.HostError, OSError, RuntimeError) as exc:
         _fail(str(exc), as_json=as_json)
-    text = "\n".join(f"- {change}" for change in changes) or "Already set up; nothing changed."
+    unchanged = "No legacy rules found." if remove_rules else "Already set up; nothing changed."
+    text = "\n".join(f"- {change}" for change in changes) or unchanged
     if preview:
         text = "Preview only. No files written.\n" + text
     _out(as_json, {"project": str(root), "changes": changes, "preview": preview,

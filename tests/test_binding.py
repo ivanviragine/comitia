@@ -162,6 +162,7 @@ def test_fixed_route_rechecked_in_launch_directory(project, monkeypatch):
     for call in records.Ledger(run).data["calls"].values():
         assert "amazon" in call["sessions"][0]["route"]["companies"]
     assert "secret" not in str(result)
+    assert "Amazon" in str(runner.report(run)["diagnostics"])
 
 
 def test_custom_route_unknown_at_launch_and_on_resume(project, monkeypatch):
@@ -207,3 +208,19 @@ def test_preflight_io_error_is_a_seat_refusal(project):
         project.root, "sample", contract.parse(DIRECT), [], goal="Review", preflight=broken
     )
     assert any("reader: claude" in item and "temporary volume full" in item for item in p.refusals)
+
+
+def test_finding_and_post_credit_the_actual_provider_family(project, monkeypatch):
+    from test_claims import CLAIM, REVIEW
+    from test_runner import Responses, prepare
+
+    from comitia import findings, posting, runner
+
+    run = prepare(project, REVIEW)
+    monkeypatch.setattr(
+        plan.api, "route", lambda *_, **__: plan.api.Route("google", ("google",), "test")
+    )
+    assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
+    assert findings.load(run).get("F1").families == ["google"]
+    body = posting.compose(project.root, run, local=True).body
+    assert "Google" in body and "Anthropic" not in body

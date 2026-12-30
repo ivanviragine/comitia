@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from comitia import engine, findings, locking, plan, records, store
@@ -56,7 +57,9 @@ def lookup(root: Path, key: str) -> store.RunFolder:
     return folder
 
 
-def reserve(p: plan.Plan, inputs: plan.Inputs, required: Approval, via: str) -> store.RunFolder:
+def reserve(
+    p: plan.Plan, inputs: plan.Inputs, required: Approval, decide: Callable[[], str]
+) -> store.RunFolder:
     """Only the creator may dispatch. Interrupted reservations fail closed."""
     assert p.launch_key
     root = Path(p.root)
@@ -69,6 +72,7 @@ def reserve(p: plan.Plan, inputs: plan.Inputs, required: Approval, via: str) -> 
             if not plan.matches(records.verify_plan(previous), p):
                 raise plan.PlanError("Launch key already bound to another plan")
             raise ExistingLaunchError(previous)
+        via = decide()
         digest = records.digest(p.dump())
         store.write_json(path, {"plan_digest": digest})
         run = engine.prepare(root, p, inputs)

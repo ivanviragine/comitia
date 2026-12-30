@@ -61,6 +61,7 @@ def test_remove_only_managed_rules(project, monkeypatch):
             }
         },
     )
+    cursor.write_bytes(b"\xef\xbb\xbf" + cursor.read_bytes())
     runner = CliRunner()
     args = ["setup", "--remove-rules", "--json"]
     preview = json.loads(runner.invoke(commands.app, [*args, "--preview"]).output)
@@ -85,3 +86,15 @@ def test_old_hooks_remain_callable(dialect):
     result = CliRunner().invoke(commands.app, args, input='{"command":"comitia run"}')
     assert result.exit_code == 0
     assert result.output.strip() == ("{}" if dialect == "cursor" else "")
+
+
+@pytest.mark.skipif(host.os.name == "nt", reason="POSIX symlink and permission bits")
+def test_keep_linked_legacy_settings_and_unrelated_permissions(project):
+    path = project.write("shared.json", '{"permissions":{"ask":["Bash(comitia run:*)"]}}')
+    path.chmod(0o640)
+    settings = project.root / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.symlink_to(path)
+    host.remove_rules(project.root, ["claude"], preview=False)
+    assert settings.is_symlink() and path.stat().st_mode & 0o777 == 0o640
+    assert store.read_json(path)["permissions"]["ask"] == []

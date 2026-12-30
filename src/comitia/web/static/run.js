@@ -371,7 +371,7 @@ function postSection(data, reload, current) {
         shown.pr
           ? h("span", { class: "hint" }, shown.can_approve
               ? "Posts a comment review under your GitHub login. It never approves or requests changes."
-              : "This page was not started from a terminal, so it cannot post. Run `comitia ui` in your own terminal.")
+              : "This page is read-only.")
           : h("span", { class: "hint" }, "Local Markdown only. Posting is unavailable.")),
     ).childNodes);
   }

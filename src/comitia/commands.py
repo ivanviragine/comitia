@@ -310,9 +310,11 @@ def run(
                 text += f"\nProviders changed since {checked.plan_id}. Using live routes."
             return text
 
-        ask = approve("run", as_json, preview=preview)
-        if not as_json and p.approval == "none":
-            typer.echo(preview())
+        def ask(policy: Approval) -> str:
+            if not as_json and policy == "none":
+                typer.echo(preview())
+            return approve("run", as_json, preview=preview)(policy)
+
         folder = service.start(checked, i, checked.plan_id, ask)
     except integration.ExistingLaunchError as previous:
         _show_report(previous.run, as_json)

@@ -161,9 +161,9 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
         if status in {"failed", "partial"}
         else []
     )
-    if not private_turn and plan.format != "delphi":
+    if not private_turn:
         diagnostics.extend(dict.fromkeys(
-            f"{call['role']} · {notice}"
+            notice if plan.format == "delphi" else f"{call['role']} · {notice}"
             for call in ledger.data["calls"].values()
             for session in call.get("sessions", [])
             if (notice := session.get("route", {}).get("notice"))
@@ -225,7 +225,7 @@ def _finding_text(items: list[Row]) -> str:
         if evidence := item["evidence"]:
             lines.append(f"Evidence ({evidence['kind']}) · {evidence['text']}")
         if dismissal := item["dismissal"]:
-            lines.append(f"Dismissed · {dismissal['note']}")
+            lines.append(f"Dismissed · {dismissal['note']}" if dismissal["note"] else "Dismissed")
         lines.extend(f"Note · {note['text']}" for note in item["notes"])
         lines.extend(f"Objection from {o['participant']} · {o['text']}" for o in item["objections"])
         lines.extend(item["remarks"])

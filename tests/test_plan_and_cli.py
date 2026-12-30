@@ -107,8 +107,9 @@ def test_cli_replays_a_checked_launch_even_after_route_changes(commands, monkeyp
     assert "Amazon" in str(json.loads(result.stdout)["diagnostics"])
     saved = store.find_run(commands.root, 1)
     assert records.verify_plan(saved).plan_id == checked["plan_id"]
-    replay = runner.invoke(cmd.app, args)
+    replay = runner.invoke(cmd.app, args[:-1])
     assert replay.exit_code == 0 and store.run_ids(commands.root) == [1]
+    assert "Plan " not in replay.output
     lookup = runner.invoke(cmd.app, ["integration", "--launch-key", key, "--json"])
     assert json.loads(lookup.stdout)["plan_id"] == checked["plan_id"]
     commands.write("PRD.md", "different")

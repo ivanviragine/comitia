@@ -91,15 +91,23 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
     ):
         raise plan.PlanError("Plan changed or refused. Check again.")
     required = effective_approval(load_settings(root).approval, p.approval)
-    via = approve(required)
-    if not via:
-        raise plan.PlanError("Approval required")
-    if plan._hash(p) != shown or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha:
-        raise plan.PlanError("Approval inputs changed")
+
+    def decide() -> str:
+        via = approve(required)
+        if not via:
+            raise plan.PlanError("Approval required")
+        if (
+            plan._hash(p) != shown
+            or store.sha256(inputs.model_dump_json().encode()) != p.inputs_sha
+        ):
+            raise plan.PlanError("Approval inputs changed")
+        return via
+
     if p.launch_key:
         from comitia.integration import reserve
 
-        return reserve(p, inputs, required, via)
+        return reserve(p, inputs, required, decide)
+    via = decide()
     folder = engine.prepare(root, p, inputs)
     folder.update_state(approval=required, approved_via=via)
     return folder
