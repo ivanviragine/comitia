@@ -942,10 +942,13 @@ class Service:
         self._require_no_pending(folder)
         return {"material": inputs.material, "files": p.material_evidence(inputs.material)}
 
-    def turn(self, reference: str, turn: str) -> dict[str, Any]:
+    def turn(
+        self, reference: str, turn: str, cited_by: str | None = None
+    ) -> dict[str, Any]:
         folder = self._run(reference)
         self._require_no_pending(folder)
-        value = inspection.turns(folder, only=turn).get(turn)
+        child = self._run(cited_by) if cited_by is not None else None
+        value = inspection.turns(folder, only=turn, cited_by=child).get(turn)
         if not value:
             raise ApiError(404, "Turn unavailable")
         return value

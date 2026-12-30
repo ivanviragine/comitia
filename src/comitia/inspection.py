@@ -17,22 +17,44 @@ def _rows(value: Any) -> list[Row]:
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
-def turns(folder: store.RunFolder, *, only: str | None = None) -> dict[str, Row]:
+def turns(
+    folder: store.RunFolder,
+    *,
+    only: str | None = None,
+    cited_by: store.RunFolder | None = None,
+) -> dict[str, Row]:
     # A damaged historical plan or ledger makes its citations unavailable.
     # Never fall back to raw calls or prevent the current report from rendering.
     try:
         return {
             key: row
-            for key, row in _visible_turns(folder).items()
+            for key, row in _visible_turns(folder, cited_by).items()
             if (only is None or key == only) and store.exportable(row)
         }
     except (plan.PlanError, store.StoreError, OSError, ValueError, RecursionError):
         return {}
 
 
-def _visible_turns(folder: store.RunFolder) -> dict[str, Row]:
+def _visible_turns(
+    folder: store.RunFolder, child: store.RunFolder | None
+) -> dict[str, Row]:
     p, _ = records.verify(folder)
     ledger = records.Ledger(folder)
+    # Follow the approved source/prior chain, including citations inherited
+    # through another review. A later repair can replace the same call key.
+    while child and child.id > folder.id:
+        owner, inputs = records.verify(child)
+        parent = owner.source or owner.prior
+        if not parent or parent >= child.id:
+            return {}
+        if parent == folder.id:
+            pinned = owner.source_digest or (inputs.prior_evidence or {}).get("digest")
+            if pinned and pinned in ledger.data.get("history", {}):
+                ledger.snapshot(pinned)
+                archived: dict[str, Row] = ledger.data["history"][pinned].get("turns", {})
+                return archived
+            break
+        child = store.RunFolder(folder.root, parent)
     calls = ledger.data.get("calls")
     outputs = ledger.data.get("outputs")
     if (
@@ -87,6 +109,8 @@ def _visible_turns(folder: store.RunFolder) -> dict[str, Row]:
                             k: event[k] for k in ("text", "kind") if k in event
                         }
     for key, call in calls.items():
+        if isinstance(call, dict) and call.get("phase") == "claims" and call.get("provisional"):
+            call = dict(call, state="committed", value=call["provisional"])
         if (
             not isinstance(call, dict)
             or call.get("state") != "committed"
@@ -130,7 +154,7 @@ def source_html(folder: store.RunFolder, report: Row) -> str:
 
     @cache
     def read(number: int) -> dict[str, Row]:
-        return turns(store.RunFolder(folder.root, number))
+        return turns(store.RunFolder(folder.root, number), cited_by=folder)
 
     citations: dict[tuple[int, str, str], list[str]] = {}
     for output in report["outputs"].values():

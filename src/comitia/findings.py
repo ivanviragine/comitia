@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from difflib import SequenceMatcher
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Literal
 
@@ -199,26 +200,26 @@ def normalise(text: str) -> str:
     return " ".join(text.split())
 
 
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def _passages(text: str, *, markers: bool) -> dict[str, str]:
+def _passages(text: str, *, markers: bool, base: bool = False) -> dict[str, str]:
     """Read a diff as revised files, preserving breaks where lines are missing."""
     if not re.search(r"^diff --git ", text, re.M) or not re.search(r"^@@ ", text, re.M):
-        return {"": normalise(text)}
+        return {"": "" if base else normalise(text)}
     files: dict[str, list[str]] = {}
     lines: list[str] = []
     next_line = None
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            lines = files.setdefault(line, [])
+            lines = files.setdefault(line.rsplit(" b/", 1)[-1], [])
             next_line = None
         elif match := _HUNK.match(line):
-            start = int(match[1])
+            start = int(match[1 if base else 2])
             if next_line is not None and start != next_line:
                 lines.append("\0")
             next_line = start
-        elif next_line is not None and line[:1] in ("+", " "):
+        elif next_line is not None and line[:1] in ("-" if base else "+", " "):
             lines.append(line if markers else line[1:])
             next_line += 1
     return {name: normalise("\n".join(lines)) for name, lines in files.items()}
@@ -230,24 +231,34 @@ def _changed(wanted: str, before: str, after: str) -> bool:
         return False
     if after.count(wanted) > before.count(wanted):
         return True
-    # Compare words to avoid a character-by-character diff over entire documents.
-    parts = after.split(" ")
-    offsets = [0]
-    for part in parts:
-        offsets.append(offsets[-1] + len(part) + 1)
-    matcher = SequenceMatcher(None, before.split(" "), parts, autojunk=False)
+    # Keep each contiguous occurrence as one token. A neighboring character
+    # changing inside the same word does not make an unchanged quote new.
+    parts = re.compile(f"({re.escape(wanted)})| ")
+    old = [part for part in parts.split(before) if part]
+    new = [part for part in parts.split(after) if part]
+    # Trim unchanged runs before matching, especially in generated files.
     start = 0
-    for _, index, length in matcher.get_matching_blocks():
-        if index > start:
-            left, right = offsets[start], offsets[index] - 1
-            if after.find(wanted, max(0, left - len(wanted) + 1), right + len(wanted) - 1) >= 0:
-                return True
-        start = index + length
-    return False
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    while len(old) > start and len(new) > start and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    old, new = old[start:], new[start:]
+    matcher = SequenceMatcher(None, old, new)
+    return any(
+        wanted in new[start:end]
+        for tag, _, _, start, end in matcher.get_opcodes()
+        if tag in {"insert", "replace"}
+    )
 
 
 def check_evidence(
-    kind: str, text: str, *, current: str | tuple[str, ...], prior: str | tuple[str, ...] | None
+    kind: str,
+    text: str,
+    *,
+    current: str | tuple[str, ...],
+    prior: str | tuple[str, ...] | None,
+    file: str | None = None,
 ) -> tuple[bool, str | None]:
     """Verify a contiguous addition or deletion in one file or draft."""
     if prior is None:
@@ -256,21 +267,36 @@ def check_evidence(
     if not wanted:
         return False, "missing evidence"
     if kind not in {"quote", "deletion"}:
-        return False, f"\x60{kind}\x60 is not a kind of evidence"
+        return False, f"`{kind}` is not a kind of evidence"
     now = (current,) if isinstance(current, str) else current
     old = (prior,) if isinstance(prior, str) else prior
     found = False
-    for new_text, old_text in (
-        zip(now, old, strict=False) if len(now) == len(old) else ((n, o) for n in now for o in old)
-    ):
+    # A single revised draft may have several cited predecessors.
+    if len(now) == 1:
+        now *= len(old)
+    if len(old) == 1:
+        old *= len(now)
+    for new_text, old_text in zip_longest(now, old, fillvalue=""):
         markers = wanted.startswith("+")
-        new, original = (_passages(t, markers=markers) for t in (new_text, old_text))
-        source, target = (original, new) if kind == "quote" else (new, original)
-        for file, passage in target.items():
-            if wanted in passage:
-                found = True
-                if _changed(wanted, source.get(file, ""), passage):
-                    return True, None
+        left, right = (old_text, new_text) if kind == "quote" else (new_text, old_text)
+        source, target = (_passages(t, markers=markers) for t in (left, right))
+        for name, passage in target.items():
+            if file and file != name:
+                continue
+            if wanted not in passage:
+                continue
+            found = True
+            before = source.get(name, "")
+            if not _changed(wanted, before, passage):
+                continue
+            if name:
+                # A moving diff window can hide unchanged context. Look for a
+                # real edit on either side before treating that as a fix.
+                base = _passages(right, markers=markers, base=True).get(name, "")
+                removed = _passages(left, markers=markers, base=True).get(name, "")
+                if not (_changed(wanted, base, passage) or _changed(wanted, before, removed)):
+                    continue
+            return True, None
     if kind == "quote":
         return False, (
             "the quoted text was already in the earlier material"
@@ -306,12 +332,15 @@ def apply_annotations(run: store.RunFolder, outcome: Outcome) -> Outcome:
             continue
         if entry.get("kind") == "dismiss":
             finding.status = "dismissed"
+            finding.closure = None
+            finding.evidence = None
             finding.dismissal = Dismissal(note=str(entry["text"]), at=str(entry["at"]))
             finding.history.append(
                 HistoryEntry(run=run.id, status="dismissed", note="dismissed by the author")
             )
         elif entry.get("kind") == "close":
             finding.status = "resolved"
+            finding.dismissal = None
             finding.evidence = None
             finding.closure = Note(text=str(entry["text"]), at=str(entry["at"]))
             finding.history.append(

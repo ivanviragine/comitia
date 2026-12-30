@@ -172,6 +172,7 @@ def collect(work: Runner) -> None:
             collected[who] = provisional
     refreshed: dict[str, list[fd.Finding]] = {}
     sequence = max((f.number for f in outcome.findings), default=0)
+    sequence = max(sequence, work.data.get("last_finding", 0))
     retained: dict[str, list[fd.Finding]] = {}
     if previous := work.data.get("previous"):
         for row in work.ledger.snapshot(previous)["records"]:

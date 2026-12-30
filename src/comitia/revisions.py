@@ -66,7 +66,9 @@ def _compatible(
         and old.spec.exchange == spec.exchange
         and old.origin == origin
         and (origin is not None or wanted is None or _origins(folder.root, old.material) == wanted)
-        and folder.read_state().get("status") in {"partial", "done"}
+        # An existing child pins a verified generation. Its parent may
+        # currently be recovering an unrelated call.
+        and (wanted is None or folder.read_state().get("status") in {"partial", "done"})
     )
 
 
@@ -412,7 +414,7 @@ def recheck(
             "Compare with the prior revision. Use original_by_finding to locate each finding's "
             "source in originals. Return JSON keyed by finding ID "
             "with {verdict: fixed or open, reason, kind: quote or deletion, "
-            "text: exact relevant evidence, file: optional source name}."
+            "text: exact relevant evidence}."
             + (
                 " In each verdict add matches, a list of the 1-based numbers in fresh that "
                 "repeat this issue even if reworded. Only link your own findings. Use [] "
@@ -462,15 +464,20 @@ def recheck(
                 ]
             why: str | None = "unknown source"
             for name, new, old in comparisons:
-                if vote.file and vote.file != name:
-                    continue
-                valid, why = fd.check_evidence(vote.kind, vote.text, current=new, prior=old)
+                valid, why = fd.check_evidence(
+                    vote.kind, vote.text, current=new, prior=old,
+                    file=None if vote.file == name else vote.file,
+                )
                 if valid:
                     break
             if vote.verdict == "fixed" and why is None:
                 votes.setdefault(fid, []).append(
                     fd.Evidence(
-                        kind=vote.kind, text=vote.text, turn=turn, run=work.run.id, file=name
+                        kind=vote.kind,
+                        text=vote.text,
+                        turn=turn,
+                        run=work.run.id,
+                        file=vote.file or name,
                     )
                 )
             else:

@@ -302,14 +302,20 @@ class Ledger:
             if call["state"] == "failed" and call.get("failure_code") != "uncertain"
         }
 
-    def reopen(self) -> None:
+    def reopen(self, turns: dict[str, Any]) -> None:
         """Keep the previous generation readable by children already bound to it."""
         sealed = self.data.get("sealed")
         if not sealed:
             return
-        self.snapshot()
+        current = self.snapshot()
+        # A repair may withdraw a provisional claim with notes. Never recycle its ID.
+        last_id = self.data.get("last_finding", 0)
+        for row in current["records"]:
+            if row["kind"] == "claims":
+                last_id = max(last_id, int(row["id"][1:]))
+        self.data["last_finding"] = last_id
         self.data.setdefault("history", {})[sealed["digest"]] = dict(
-            sealed, incomplete=self.incomplete, reviewed=self.reviewed
+            sealed, incomplete=self.incomplete, reviewed=self.reviewed, turns=turns
         )
         self.data["previous"] = sealed["digest"]
         self.data["sealed"] = None
@@ -380,7 +386,9 @@ class Ledger:
 
     def generation(self, expected: str | None = None) -> tuple[dict[str, Any], bool, bool]:
         sealed = self.data.get("sealed")
-        earlier = expected is not None and (sealed or {}).get("digest") != expected
+        earlier = expected is not None and (
+            not isinstance(sealed, dict) or sealed.get("digest") != expected
+        )
         if earlier:
             sealed = self.data.get("history", {}).get(expected)
         if (
@@ -391,9 +399,10 @@ class Ledger:
         ):
             raise store.StoreError("Missing or changed exchange")
         body = dict(copy.deepcopy(sealed["body"]))
-        reviewed = sealed["reviewed"] if earlier else self.reviewed
-        incomplete = sealed["incomplete"] if earlier else self.incomplete
-        return body, reviewed, incomplete
+        if earlier:
+            coverage = body if "reviewed" in body else sealed
+            return body, coverage["reviewed"], coverage["incomplete"]
+        return body, self.reviewed, self.incomplete
 
     def snapshot(self, expected: str | None = None) -> dict[str, Any]:
         return self.generation(expected)[0]

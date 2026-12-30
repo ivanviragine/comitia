@@ -10,7 +10,18 @@ from typing import Any
 
 from crossby import api
 
-from comitia import contract, control, engine, plan, recipe, records, runner, store, visibility
+from comitia import (
+    contract,
+    control,
+    engine,
+    inspection,
+    plan,
+    recipe,
+    records,
+    runner,
+    store,
+    visibility,
+)
 from comitia.settings import Approval, effective_approval, load_settings
 
 Approve = Callable[[Approval], str]
@@ -188,18 +199,30 @@ def _project_calls(p: plan.Plan, ledger: records.Ledger, uncertain: str | None) 
     # checks actual visible evidence before spending another session.
     if retry - {"synthesis"}:
         affected = set()
+        contributors = set()
         for key in retry:
             if key.startswith(("claims-", "judge-")):
                 affected.add("claims")
             elif key.startswith("response-"):
                 affected.add("responses")
             elif key != "synthesis":
+                contributors.add(calls[key]["role"])
                 affected.update(visibility.expected_evidence(p.spec))
         refresh = set()
         if p.spec.synthesizer and affected.intersection(p.spec.synthesizer.inputs):
             refresh.add("synthesis")
-        if p.format != "independent":
-            refresh.update(key for key in calls if key.startswith("judge-"))
+        if contributors:
+            # Keep the original questions and paid independent answers. A
+            # closing decision must consider any newly recovered replies.
+            for key, call in calls.items():
+                if key == "closing-lead" or (
+                    key.startswith("lead-") and "final" in (call.get("value") or {})
+                ):
+                    contributors.add(call["role"])
+                    refresh.add(key)
+                if key.startswith("judge-"):
+                    refresh.add(key)
+            refresh.update(f"claims-{who}" for who in contributors)
         for key in refresh:
             call = calls.get(key, {})
             if call.get("state") == "committed":
@@ -229,6 +252,8 @@ def resume_versions(
         calls=_project_calls(p, ledger, uncertain),
         private=private,
     )
+    if versions and p.format == "delphi":
+        return versions, ["The installed tool version changed. The run can continue."]
     changes = []
     for who, version in versions.items():
         seat = p.seat(who)
@@ -422,7 +447,7 @@ def resume(
         changed = projected != ledger.data["calls"]
         if changed:
             if ledger.retryable - {"synthesis"}:
-                ledger.reopen()
+                ledger.reopen(inspection.turns(run))
             ledger.data["calls"] = projected
         for key in lost:
             ledger.data["calls"][key].update(

@@ -571,12 +571,16 @@ class Runner:
         if parse_json is not None and not human and not native_dispatch:
             instruction += "\nReturn raw JSON only, without Markdown fences or commentary."
         evidence = visibility.prompt_evidence(self.spec, who, context)
+        header = f"Role {who} · {phase}\n{instruction}"
+        payload = visibility.EVIDENCE_HEADER + evidence
         call = self.data["calls"].get(key, {})
         if "fragment_sha" in call and call["fragment_sha"] != records.digest(evidence):
             call.pop("provisional", None)
             call.pop("gaps", None)
         if call.get("state") == "refresh":
             same = call.get("evidence_sha") == records.digest(evidence)
+            if not call.get("evidence_sha") and call.get("prompt_sha"):
+                same = call["prompt_sha"] == records.digest(header + payload)
             if not call.get("evidence_sha") and key == "synthesis" and self.data.get("previous"):
                 # Older ledgers kept the exact synthesis evidence in their seal.
                 old = self.ledger.snapshot(self.data["previous"])
@@ -601,10 +605,7 @@ class Runner:
                 )
                 if not native_dispatch:
                     reminder += " Return one complete JSON value matching the instructions."
-            prompt = (
-                f"Role {who} · {phase}\n{instruction}{reminder}"
-                f"{visibility.EVIDENCE_HEADER}{evidence}"
-            )
+            prompt = header + reminder + payload
             pending: Any = self.data.get("pending")
             if human and (not pending or "reply" not in pending):
                 if not pending or pending.get("obsolete"):
@@ -861,17 +862,21 @@ class Runner:
         rounds = self.spec.exchange.max_rounds
         for number in range(rounds + 1):
             key = f"lead-{number}"
+            # Recompute an existing verdict over the recovered inputs without
+            # reopening rounds of questions the lead already closed.
+            previous = self.data["calls"].get(key, {})
+            closing = number == rounds or "final" in (previous.get("value") or {})
             prompt = f"{authority}. Consult {members}."
             if self.plan.seat(lead).tool == "antigravity-cli":
                 prompt += " Put the closing answer directly in final, without another JSON wrapper."
-                if number < rounds:
+                if not closing:
                     prompt += " To consult instead, supply question and a list of members in to."
             else:
                 prompt += ' Return JSON only. {"final":"closing answer"}'
-                if number < rounds:
+                if not closing:
                     prompt += ' or {"question":"...","to":["member-id"]}.'
 
-            def parse(text: str, at_limit: bool = number == rounds) -> Row:
+            def parse(text: str, at_limit: bool = closing) -> Row:
                 data = dispatch(text)
                 if at_limit and "final" not in data:
                     raise ValueError("round limit reached")
@@ -885,7 +890,7 @@ class Runner:
                     "additionalProperties": False,
                 }
             ]
-            if number < rounds:
+            if not closing:
                 options.append(
                     {
                         "type": "object",
@@ -912,9 +917,9 @@ class Runner:
                     history.append(entry)
                 action = dict(
                     kind="chair" if self.plan.format == "panel" else "consult",
-                    actions=["ask", "close"] if number < rounds else ["close"],
+                    actions=["ask", "close"] if not closing else ["close"],
                     members=members,
-                    recipients=members if number < rounds else [],
+                    recipients=members if not closing else [],
                     remaining=rounds - number,
                     authority=self.spec.lead.authority,
                     visibility=self.plan.visibility,
@@ -1124,7 +1129,11 @@ class Runner:
         if self.plan.source is not None:
             folder = store.find_run(self.run.root, self.plan.source)
             source = records.Ledger(folder)
-            if source.data["pending"] is not None:
+            # A private handoff in a new generation cannot change this child's archive.
+            if (
+                source.data["pending"] is not None
+                and self.plan.source_digest not in source.data.get("history", {})
+            ):
                 raise planning.PlanError("Cannot reuse a source during a private turn.")
             parent, reviewed, incomplete = source.generation(self.plan.source_digest)
             if incomplete:

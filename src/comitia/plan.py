@@ -1093,13 +1093,13 @@ def bind(
             )
         folder = store.find_run(root, source)
         parent, _ = verify(folder)
-        if control.turn_state(folder)[0] != "owner":
-            raise PlanError("Cannot reuse a source during a private turn.")
         assert parent.spec
         ledger = Ledger(folder)
-        snapshot, reviewed, incomplete = ledger.generation(
-            approved_plan.source_digest if approved_plan else None
-        )
+        pinned_digest = approved_plan.source_digest if approved_plan else None
+        archived = pinned_digest in ledger.data.get("history", {})
+        if not archived and control.turn_state(folder)[0] != "owner":
+            raise PlanError("Cannot reuse a source during a private turn.")
+        snapshot, reviewed, incomplete = ledger.generation(pinned_digest)
         source_rows = snapshot["records"]
         if (
             snapshot["plan"] != parent.plan_id

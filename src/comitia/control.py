@@ -313,7 +313,7 @@ def history_audiences(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str | 
     return {
         row["run"]: ("owner", None)
         for row in rows
-        if row["status"] not in ("done", "partial", "unavailable")
+        if row["status"] not in ("done", "unavailable")
         and (
             row["label"] != f"Run {row['run']}"
             or any(row[key] is not None for key in ("goal", "counts", "prior"))
@@ -329,7 +329,7 @@ def publication(root: Path, expected: dict[int, tuple[str, str | None]]) -> Iter
     with ExitStack() as gates:
         for run_id in sorted(expected):
             folder = store.RunFolder(root, run_id)
-            if folder.read_state()["status"] not in ("done", "partial"):
+            if folder.read_state()["status"] != "done":
                 gates.enter_context(locking.publication(folder.path / ".handoff"))
             if turn_state(folder) != expected[run_id]:
                 raise ControlError("The active request changed. Refresh the run.")

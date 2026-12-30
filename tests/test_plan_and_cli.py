@@ -1097,8 +1097,19 @@ def test_repeated_quotes_and_deletions_only_match_a_changed_passage():
     assert not fd.check_evidence("quote", "x", current=after, prior=before)[0]
     assert not fd.check_evidence("quote", "left", current=after, prior=before)[0]
     assert not fd.check_evidence("quote", "", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "x", current="x2", prior="x1")[0]
+    assert not fd.check_evidence("deletion", "x", current="x2", prior="x1")[0]
 
 
 def test_contiguous_diff_hunks_can_verify_one_quote():
     after = _diff("+one\n", "+two\n").replace("@@ -1 +1 @@\n+two", "@@ -2 +2 @@\n+two")
     assert fd.check_evidence("quote", "one two", current=after, prior=_diff("+one\n"))[0]
+
+
+def test_moved_diff_context_is_not_an_addition_or_deletion():
+    before = _diff(" still here\n+old\n")
+    after = _diff(" other context\n+new\n")
+    assert not fd.check_evidence("deletion", "still here", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "other context", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "new", current=after, prior=before, file="README.md")[0]
+    assert not fd.check_evidence("quote", "new", current=after, prior=before, file="other")[0]
