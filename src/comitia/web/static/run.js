@@ -1,12 +1,48 @@
-import {outputBody} from "./results.js";
-import {responseForm, updateLive} from "./exchange.js";
+import {findingMarkdown, outputBody, resultText} from "./results.js";
+import {responseForm, seatsOf, updateLive} from "./exchange.js";
 import {api} from "./api.js";
-import {h, page, head, toast, statusTag, when} from "./ui.js";
+import {
+  h, avatar, copyButton, elapsed, materialLabel, modelText, page, seatTones, sentence, statusTag, toast, when,
+} from "./ui.js";
 import {chairAction, composer, draftFor, pretty} from "./panel.js";
+import {requestView} from "./request.js";
+import {hasMarkdown, prose} from "./text.js";
 
-function seatProgress(data) {
-  return (data.seats || []).map(s => h("p", {}, [s.participant, s.model, s.phase, s.state,
-    s.seconds == null ? null : s.seconds + "s", s.failure_code].filter(Boolean).join(" · ")));
+const ACTIVE = ["starting", "running"];
+const PHASES = {
+  claims:"finding issues", dispatch:"leading", reply:"answering", response:"answering", synthesis:"writing", verdict:"deciding",
+};
+
+/** What a participant is doing, in words that stay true after the run stops. */
+function seatState(seat, active) {
+  const time = seat.seconds == null ? "" : " · " + elapsed(seat.seconds);
+  if (seat.state === "committed") return ["Done" + time, "done"];
+  if (seat.state === "started") return active
+    ? [sentence(PHASES[seat.phase] || seat.phase || "working") + time, "working"] : ["Not confirmed" + time, "failed"];
+  if (seat.state === "failed") return ["Failed" + (seat.failure_code ? " · " + seat.failure_code.replaceAll("_"," ") : "") + time, "failed"];
+  if (seat.state === "waiting") return [active ? "Waiting" : "No turn yet", "idle"];
+  return [sentence(String(seat.state)) + time, "idle"];
+}
+
+/** One line per participant: who they are, what they use and how far they got. */
+function people(data) {
+  const {tone} = seatsOf(data);
+  const active = ACTIVE.includes(data.status);
+  const complete = ["done", "partial"].includes(data.status);
+  const spec = data.plan?.spec?.participants || {};
+  return (data.roster || []).map(member => {
+    const seat = (data.seats || []).find(s => s.participant === member.id);
+    const [state, mark] = seat ? seatState(seat, active) : ["", "idle"];
+    const usage = data.sessions?.by_role?.[member.id]?.description;
+    return h("div", {class:"person"},
+      avatar(member.id, tone(member.id)),
+      h("div", {}, h("p", {}, h("strong", {}, member.id),
+          member.role === "lead" ? h("span", {class:"tag plain"}, "lead") : null),
+        h("p", {class:"hint"}, modelText(member)),
+        spec[member.id]?.stance ? h("p", {class:"small"}, spec[member.id].stance) : null,
+        complete && mark === "done" && usage ? h("p", {class:"hint"}, usage)
+          : state ? h("p", {class:"seat-state " + mark}, state) : null));
+  });
 }
 
 export function mountRun(id, stage, refreshRecent, navigate, project) {
@@ -21,14 +57,14 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
     const focus = stage.contains(active) && active.matches("textarea") ?
       {label:active.getAttribute("aria-label"),start:active.selectionStart,end:active.selectionEnd} : null;
     previous = {focus,audience:rendered.audience, scroll:stage.scrollTop, fields,
-      open:[...stage.querySelectorAll("details[open][data-section]")].map(d => d.dataset.section)};
+      sections:Object.fromEntries([...stage.querySelectorAll("details[data-section]")].map(d => [d.dataset.section,d.open]))};
   }
   function restore(token) {
     const saved = previous;
     previous = null;
     if (!saved || saved.audience !== token.audience) return false;
     for (const node of stage.querySelectorAll("details[data-section]")) {
-      if (saved.open.includes(node.dataset.section)) node.open = true;
+      if (Object.hasOwn(saved.sections,node.dataset.section)) node.open = saved.sections[node.dataset.section];
     }
     if (token.recover && saved.fields) {
       stage.querySelectorAll("textarea, .compose input[type=checkbox]").forEach((field,index) => {
@@ -48,6 +84,23 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
     }
     stage.scrollTop = saved.scroll;
     return true;
+  }
+  // After one finding is settled, open the next one that still needs a decision.
+  function advance(data) {
+    const id = ui.settled;
+    ui.settled = null;
+    const item = id && data.report.findings.find(f => f.id === id);
+    if (!item || item.status === "open") return;
+    const rows = [...stage.querySelectorAll(".finding")];
+    const settled = rows.find(row => row.dataset.finding === id);
+    const open = rows.filter(row => row.classList.contains("open") && !row.hidden);
+    const at = rows.indexOf(settled);
+    const next = open.find(row => rows.indexOf(row) > at) || open[0];
+    if (settled) settled.open = false;
+    if (!next) return;
+    next.open = true;
+    next.querySelector("summary").focus({preventScroll:true});
+    next.scrollIntoView({block:"nearest"});
   }
   function clear(recent = true) {
     remember();
@@ -85,8 +138,9 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
       const obsolete = data.pending?.obsolete || data.pending?.blocked;
       const key = JSON.stringify([{...data, seats:undefined, turns:undefined},obsolete]);
       if (rendered?.key === key && !(manual instanceof Event && data.turn_state === "owner" && data.actions.includes("export"))) {
-        stage.querySelector(".progress").replaceChildren(...seatProgress(data));
-        stage.querySelector(".progress-card").hidden = !!data.pending || !data.seats?.length;
+        stage.querySelector(".progress")?.replaceChildren(...people(data));
+        const card = stage.querySelector(".progress-card");
+        if (card) card.hidden = !!data.pending || !data.seats?.length;
         if (data.turn_state !== "owner" && manual) refreshRecent(true);
       } else {
         const old = rendered;
@@ -98,7 +152,9 @@ export function mountRun(id, stage, refreshRecent, navigate, project) {
         clear(!old || old.audience !== token.audience || old.status !== token.status);
         rendered = token;
         stage.append(runPage(data, ui, load, current, navigate, mutate, draft, obsolete));
-        if (!restore(token) && data.pending) stage.querySelector(".compose textarea, .compose input[type=number]")?.focus();
+        // On a phone, focus would scroll past the goal and open the keyboard over it.
+        if (!restore(token) && data.pending && matchMedia("(min-width: 821px)").matches) stage.querySelector(".compose textarea, .compose input[type=number]")?.focus();
+        advance(data);
       }
       const feed = JSON.stringify(data.turns);
       if (feed !== rendered.feed) {
@@ -181,27 +237,29 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
   }
   const pending = data.pending, chair = chairAction(pending, data.run);
   const resumable = data.actions.includes("resume");
+  const seats = chair ? {tone:seatTones([pending.role,...(chair.members || chair.recipients)],pending.role)} : null;
   const controls = data.recovery ? h("section", {class:"card stack"},
-    h("p", {class:"notice"}, data.recovery),
-    data.actions.includes("retry_uncertain")
-      ? action("Approve retry within budget", "/resume", () => ({uncertain: "retry"}), data.can_approve)
-      : null,
-    action("Approve skipping uncertain calls", "/resume", () => ({uncertain: "skip"}), data.can_approve))
+    h("h2", {}, "Choose how to recover"),
+    h("p", {}, data.recovery),
+    h("div", {class:"row"},
+      data.actions.includes("retry_uncertain")
+        ? action("Approve retry within budget", "/resume", () => ({uncertain: "retry"}), data.can_approve)
+        : null,
+      action("Approve skipping uncertain calls", "/resume", () => ({uncertain: "skip"}), data.can_approve)))
     : pending && resumable ? h("section", {class:"stack"},
       pending.notice ? h("p", {class:"notice",role:"alert"}, pending.notice) : null,
-      h("details", {class:"card",open:!chair || !!pending.instructions},
-        h("summary", {}, data.format === "delphi" ? "Private instructions" : "Request for " + pending.role),
-        h("pre", {class:"material"}, pending.instructions, "\n", pending.prompt)),
-      obsolete ? action("Continue without a reply", "/resume", () => ({}), data.can_approve)
-        : chair ? composer(data,pending,chair,draft,action)
+      requestView(data, {chair}),
+      obsolete ? h("div", {}, action("Continue without a reply", "/resume", () => ({}), data.can_approve))
+        : chair ? composer(data,pending,chair,draft,action,seats)
         : responseForm(data,pending,action))
-    : resumable && data.turn_state !== "actionable"
-      ? action("Resume", "/resume", () => ({}), data.can_approve)
-      : data.actions.includes("stop") ? action("Stop", "/stop", () => ({})) : null;
+    : resumable && data.turn_state !== "actionable" ? h("section", {class:"card row spread"},
+      h("p", {}, "Resuming keeps every finished turn."),
+      action("Resume", "/resume", () => ({}), data.can_approve)) : null;
+  controls?.querySelector(".card.row > button")?.classList.add("primary");
   function inspect(label, url, render) {
     const body = h("div", {class:"stack"});
     let loaded = false;
-    return h("details", {class:"card", "data-section":url, ontoggle: async event => {
+    return h("details", {class:"fold", "data-section":url, ontoggle: async event => {
       if (loaded || !event.currentTarget.open) return;
       loaded = true;
       body.textContent = "Loading…";
@@ -216,77 +274,141 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete) {
     }}, h("summary", {}, label), body);
   }
 
-  function finding(item) {
-    const reason = h("input", {placeholder:"Reason (optional)", "aria-label":"Dismissal reason for " + item.id});
-    const note = action("Add note", "/findings/" + item.id + "/note", () => {
-      const text = prompt("What changed for " + item.id + "?");
-      return text ? {text} : null;
+  const {tone} = seatsOf(data);
+  function finding(item, open) {
+    const path = "/findings/" + item.id;
+    const words = h("input", {placeholder:"Note or reason", "aria-label":"Note or reason for " + item.id});
+    const note = action("Add note", path + "/note", () => {
+      if (words.value.trim()) return {text:words.value};
+      toast("Write the note first.");
+      words.focus();
+      return null;
     }, complete);
-    const dismiss = action("Dismiss", "/findings/" + item.id + "/dismiss", () => ({note: reason.value}), complete && data.can_approve);
-    const close = action("Close", "/findings/" + item.id + "/close", () => ({note: reason.value}), complete && data.can_approve);
-    return h("article", { class: "stack card" },
-      h("h3", {}, item.id + (item.provisional ? " · Provisional" : "") + " · " + item.title),
-      h("p", { class: "muted" }, item.status + " · " + item.severity + " · " + item.raised_by.join(", ")),
-      item.closure ? h("p", {}, "Closed by author", item.closure.text ? " · " + item.closure.text : "") : null,
-      h("p", {}, item.detail),
-      item.turns.map(ref => inspect(
-        `Run ${ref.run} · ${ref.participant} · ${ref.turn}`,
-        `/api/runs/${data.run}/turns/${encodeURIComponent(ref.turn)}?source=${ref.run}`,
-        turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
-      h("details", {"data-section":"evidence-"+item.id}, h("summary", {}, "Evidence and history"), h("pre", {class:"material"}, pretty(item))),
-      h("div", {class:"row"}, note, item.status === "open" ? [reason, close, dismiss] : null));
+    const settle = (label, verb, title) => {
+      const button = action(label, path + verb, () => {
+        ui.settled = item.id;
+        return {note:words.value};
+      }, complete && data.can_approve);
+      button.title = title;
+      return button;
+    };
+    const remark = (label, text) => h("p", {class:"remark"}, h("strong", {}, label), text ? [" · ", text] : null);
+    return h("details", {class:`finding ${item.status} ${item.severity}`, "data-section":"finding-" + item.id, "data-finding":item.id, open},
+      h("summary", {},
+        h("span", {class:"title"}, h("span", {class:"fid"}, item.id), item.provisional ? " · Provisional" : "", " · ", item.title),
+        h("span", {class:"facts"},
+          h("span", {class:"tag " + item.severity}, sentence(item.severity)),
+          item.status === "open" ? null : h("span", {class:"tag " + item.status}, sentence(item.status)),
+          item.raised_by.map(id => h("span", {class:"by"}, avatar(id, tone(id)), id)))),
+      h("div", {class:"body stack"},
+        item.closure ? remark("Closed by author", item.closure.text) : null,
+        item.dismissal ? remark("Dismissed", item.dismissal.note) : null,
+        item.detail ? prose(item.detail) : null,
+        (item.quotes || []).map(quote => h("blockquote", {class:"quote"}, quote)),
+        item.evidence ? h("div", {}, remark(item.evidence.kind === "deletion" ? "Removed from the material" : "Evidence"),
+          h("blockquote", {class:"quote"}, item.evidence.text)) : null,
+        (item.objections || []).map(o => remark("Objection from " + o.participant, o.text)),
+        (item.remarks || []).map(text => h("p", {class:"remark"}, text)),
+        (item.notes || []).map(n => h("p", {class:"remark"}, h("strong", {}, "Note"), " · ", n.text, " ", h("span", {class:"hint"}, when(n.at)))),
+        item.history?.length > 1 ? h("p", {class:"hint"}, item.history.map(entry => `Run ${entry.run} · ${entry.status}`).join("  →  ")) : null,
+        complete ? h("div", {class:"row annotate"}, words, note, item.status === "open" ? [
+          settle("Close", "/close", "You fixed it or it no longer applies"),
+          settle("Dismiss", "/dismiss", "It is not a problem. Later runs keep it dismissed")] : null) : null,
+        h("div", {class:"row sources"},
+          copyButton(() => findingMarkdown(item, data.run), "Copy finding", "Copy finding " + item.id)),
+        item.turns.map(ref => inspect(
+          `Full answer from ${ref.participant}${ref.run === data.run ? "" : " in run " + ref.run}`,
+          `/api/runs/${data.run}/turns/${encodeURIComponent(ref.turn)}?source=${ref.run}`,
+          turn => h("pre", {class:"material"}, turn.role === ref.participant ? pretty(turn.value) : "Turn unavailable"))),
+        h("details", {class:"fold", "data-section":"evidence-" + item.id}, h("summary", {}, "Full record"), h("pre", {class:"material"}, pretty(item)))));
   }
-  const state = data.recovery ? data.status + " · Choose how to recover"
+
+  const state = data.recovery ? "Some calls have an unknown outcome"
     : data.turn_state === "queued" ? resumable ? "Reply queued · " + data.status + " · Resume to continue" : "Reply queued · waiting for the worker"
     : pending ? obsolete ? "Request obsolete" : data.format === "delphi" ? "Private request" : "Waiting for " + pending.role
     : data.turn_state === "restricted" ? "Run unavailable · refresh to check again"
-    : data.status === "running" ? "Observing the exchange" : data.status;
-  const inspector = h("details", {class:"inspector card stack",open:ui.details,ontoggle:e => {ui.details=e.target.open;}},
-    h("summary", {}, "Run details"),
-    (data.roster || []).map(s => h("p", {}, h("strong", {}, s.id), " · ", s.role, " · ", s.model, data.plan?.spec?.participants[s.id]?.stance ? h("span",{class:"prose"}, " · " + data.plan.spec.participants[s.id].stance) : null)),
+    : ACTIVE.includes(data.status) ? "This page follows the run. You can leave and come back." : null;
+
+  const titles = (data.plan?.material || []).map(file => materialLabel(file.path));
+  const goal = data.goal && data.goal.length <= 140 && !data.goal.includes("\n") ? data.goal : null;
+  const title = goal || (titles.length ? titles.slice(0,2).join(", ") + (titles.length > 2 ? ` and ${titles.length - 2} more` : "") : data.recipe);
+  const about = [goal && titles.length ? titles.join(", ") : null,
+    data.prior != null ? h("span", {}, "Checks ", h("a", {href:"#/run/" + data.prior}, "run " + data.prior), " again") : null,
+    data.source ? h("span", {}, "Reuses the exchange of ", h("a", {href:"#/run/" + data.source}, "run " + data.source)) : null].filter(Boolean);
+  const heading = h("header", {class:"head"},
+    h("div", {},
+      h("p", {class:"eyebrow"}, "Run " + data.run, title === data.recipe ? null : " · " + data.recipe),
+      h("h1", {}, title),
+      about.length ? h("p", {class:"sub about"}, about) : null),
+    h("div", {class:"actions"}, statusTag(data.status),
+      h("button", {class:"ghost", onclick: reload}, "Refresh"),
+      data.actions.includes("reuse") ? h("button", {title:"Produce new outputs from the saved turns. No participant is called again.",
+        onclick: () => navigate({exchange:data.run})}, "Reuse this exchange") : null,
+      data.repeat ? h("button", {onclick: () => navigate(data.repeat)}, data.repeat.prior ? "Check again" : "Run it again") : null,
+      !data.recovery && !pending && !(resumable && data.turn_state !== "actionable") && data.actions.includes("stop")
+        ? Object.assign(action("Stop", "/stop", () => ({})), {className:"danger"}) : null));
+
+  const progress = h("section", {class:"progress-card stack" + (complete ? "" : " card"),hidden:!!pending || !data.seats?.length},
+    h("h2", {}, complete ? "Participants" : "Progress"), h("div", {class:"progress"}, people(data)));
+  const tokens = (data.sessions?.token_lines || []).filter(line => line.split(" unavailable").length < 5);
+  const details = [
     chair ? h("section", {class:"stack"},
       h("h2", {}, chair.kind === "consult" ? "Your consultation" : "Your panel"),
       h("p", {}, chair.authority === "decide" ? "You make the decision" : "You moderate the discussion"),
-      (chair.members || chair.recipients).map(id => h("div", {class:"row"},
-        h("span", {class:"avatar","aria-hidden":"true"},id.slice(0,2).toUpperCase()),h("strong", {},id)))) : null,
-    h("section", {class:"progress-card stack",hidden:!!pending || !data.seats?.length},
-      h("h2", {}, "Participant progress"), h("div", {class:"progress"}, seatProgress(data))),
+      (chair.members || chair.recipients).map(id => h("div", {class:"person"}, avatar(id, seats.tone(id)), h("strong", {}, id)))) : null,
+    complete && data.seats?.length ? progress : null,
     data.sessions ? h("section", {class:"stack"},
-      h("h2", {}, "Session usage"), h("p", {class:"muted"}, data.sessions.description),
-      (data.sessions.token_lines || []).map(line => h("p", {}, line)),
-      Object.entries(data.sessions.by_role).map(([role, stats]) =>
-        h("p", {}, h("strong", {}, role), " · ", stats.description))) : null,
+      h("h2", {}, "Usage"), h("p", {class:"small"}, data.sessions.description),
+      tokens.length ? tokens.map(line => h("p", {class:"hint"}, line)) : h("p", {class:"hint"}, "The tools reported no token counts.")) : null,
     data.plan?.material?.length ? inspect("Captured material", base + "/material",
       result => h("div", {class:"stack"}, result.files.map(file =>
         h("section", {}, h("strong", {}, file.name), h("pre", {class:"material"}, file.text))))) : null,
-    data.plan ? h("details", {}, h("summary", {}, "Approved plan"), h("pre", {class:"material"}, pretty(data.plan))) : null);
+    data.plan ? h("details", {class:"fold", "data-section":"plan"}, h("summary", {}, "Approved plan"), h("pre", {class:"material"}, pretty(data.plan))) : null,
+  ].filter(Boolean);
+  const inspector = details.length ? h("details", {class:"inspector card stack",open:ui.details,ontoggle:e => {ui.details=e.target.open;}},
+    h("summary", {}, "Run details"), details) : null;
+
   const result = ([name,out]) => {
     const primary = name === data.primary;
     if (!ui.filters.has(name)) ui.filters.set(name,{});
-    const source = out.source === "lead" ? "Lead · " + (data.plan?.lead || "lead") : out.source;
-    const type = out.type === "answer" ? "Nonbinding answer" : out.type;
-    return h("section", {class:"card stack" + (primary ? " outcome" : "")},
-      h("h2", {}, primary ? "Primary result · " : "", name),
-      h("p", {class:"hint"}, [type,source,out.status,...(out.refs || [])].join(" · ")),
+    const source = {lead:"by " + (data.plan?.lead || "the lead"), participants:"from each participant", exchange:"from the exchange",
+      synthesizer:"by the synthesizer"}[out.source] || out.source;
+    const type = out.type === "answer" ? "Nonbinding answer" : sentence(out.type);
+    const text = resultText(out);
+    const box = h("div", {}, outputBody(data,out,finding,ui.filters.get(name)));
+    const raw = text !== null && hasMarkdown(text) ? h("button", {type:"button", class:"ghost tiny", "aria-pressed":"false", onclick:() => {
+      const on = raw.getAttribute("aria-pressed") !== "true";
+      raw.setAttribute("aria-pressed", String(on));
+      box.replaceChildren(on ? h("pre", {class:"material"}, text) : outputBody(data,out,finding,ui.filters.get(name)));
+    }}, "Source") : null;
+    return h("section", {class:"card stack result" + (primary ? " outcome" : "")},
+      h("header", {class:"row spread"},
+        h("div", {}, primary ? h("p", {class:"eyebrow"}, "Primary result") : null, h("h2", {}, sentence(name)),
+          h("p", {class:"hint"}, [type,source].join(" · "))),
+        h("div", {class:"row"},
+          out.status === "available" ? null : h("span", {class:"tag warn"}, sentence(out.status)),
+          raw, text !== null ? copyButton(text, "Copy", "Copy " + name) : null)),
       out.diagnostic ? h("p",{class:"notice"},out.diagnostic) : null,
-      (out.groups || []).map(g => h("p", {}, g.id + " · " + g.severity + " · " + g.members.join(", "))),
-      outputBody(data,out,finding,ui.filters.get(name)));
+      box);
   };
+  const notices = data.diagnostics.map(message => h("li", {}, message));
   const column = h("div", {class:"stack exchange"},
-    h("p", {class:"muted", role:"status"}, state),
-    data.reason ? h("p", { class: "notice" }, data.reason) : null,
-    data.diagnostics.map(message => h("p", {class:"notice"}, message)),
+    state ? h("p", {class:"muted", role:"status"}, state) : null,
+    data.goal && !goal ? h("details", {class:"card fold", "data-section":"goal", open:data.goal.length < 700}, h("summary", {}, "Goal"), prose(data.goal)) : null,
+    // A finished run only has routine notices. Anything else explains what went wrong.
+    data.status === "done"
+      ? [data.reason ? h("p", {class:"notice"}, data.reason) : null, notices.length
+        ? h("details", {class:"fold quiet", "data-section":"notices"}, h("summary", {}, "Notices · " + notices.length), h("ul", {class:"small"}, notices)) : null]
+      : data.reason || notices.length ? h("div", {class:"notice"}, data.reason, notices.length ? h("ul", {}, notices) : null) : null,
     !data.can_approve && !complete ? h("p", {class:"notice"}, "This page is read-only.") : null,
-    !complete ? h("div", {class:"live-turns","aria-live":"polite"}) : null,
     controls,
-    data.termination ? h("p", { class: "hint" }, data.termination) : null,
+    complete ? null : progress,
+    !complete ? h("div", {class:"live-turns","aria-live":"polite"}) : null,
     complete && data.primary && !Object.hasOwn(data.outputs,data.primary) ? h("p",{class:"notice"}, "Primary result unavailable") : null,
     Object.entries(data.outputs).filter(([,out]) => complete || ["available","partial"].includes(out.status)).sort(([a],[b]) => Number(b===data.primary)-Number(a===data.primary)).map(result),
-    data.actions.includes("export") && Array.isArray(data.report.findings) && data.report.findings.length ? postSection(data, reload, current) : null,
-    data.repeat ? h("button", {onclick: () => navigate(data.repeat)}, data.repeat.prior ? "Check again" : "Run it again") : null,
-    data.actions.includes("reuse") ? h("button", {onclick: () => navigate({exchange:data.run})}, "Reuse this exchange") : null);
-  const screen = page(head("Run " + data.run + " · " + data.recipe, data.goal, statusTag(data.status),
-    h("button", {onclick: reload}, "Refresh")), h("div", {class:"workspace"}, column, inspector));
+    data.termination ? h("p", { class: "hint" }, data.termination) : null,
+    data.actions.includes("export") && Array.isArray(data.report.findings) && data.report.findings.length ? postSection(data, reload, current) : null);
+  const screen = page(heading, h("div", {class:"workspace" + (inspector ? "" : " single")}, column, inspector));
   screen.classList.add("run-screen");
   return screen;
 }
@@ -299,7 +421,7 @@ function postSection(data, reload, current) {
     h("p", { class: "small muted" }, `Posted to ${entry.where} on ${when(entry.at)}: `,
       entry.url ? h("a", { href: entry.url, target: "_blank", rel: "noreferrer" }, "open the review") : "no link returned",
       ` · ${entry.findings.length} findings, ${entry.comments} on lines · approved in ${entry.approved_via}`));
-  if (!open.length) return earlier.length ? h("section", { class: "section" }, h("h2", {}, "Posted"), earlier) : null;
+  if (!open.length) return earlier.length ? h("section", { class: "card stack" }, h("h2", {}, "Posted"), earlier) : null;
 
   const chosen = new Set(open.map((f) => f.id));
   const box = h("div", { class: "stack" });
@@ -358,11 +480,11 @@ function postSection(data, reload, current) {
       pick(),
       shown.pr ? h("p", { class: "notice" }, "Posting to ", h("strong", {}, shown.to)) : null,
       shown.warnings.map((warning) => h("div", { class: "notice" }, warning)),
-      h("div", { class: "card stack" },
+      h("div", { class: "card stack inset" },
         h("p", { class: "label" }, shown.pr ? `Review body, as it will appear on PR #${shown.pr}` : "As Markdown"),
         h("pre", { class: "material" }, shown.pr ? shown.body : shown.markdown)),
       shown.comments.map((comment) =>
-        h("div", { class: "card stack" },
+        h("div", { class: "card stack inset" },
           h("p", { class: "label" }, `Comment on ${comment.path} line ${comment.line}${comment.side === "LEFT" ? " (removed line)" : ""}`),
           h("pre", { class: "material" }, comment.body))),
       h("div", { class: "row" },
@@ -377,22 +499,21 @@ function postSection(data, reload, current) {
   }
 
   function pick() {
-    return h("div", { class: "row" },
-      h("span", { class: "hint" }, "Findings to send:"),
+    return h("div", { class: "stack picks" },
+      h("p", { class: "hint" }, "Findings to send:"),
       open.map((f) =>
-        h("label", { class: "check", title: f.title },
+        h("label", { class: "check" },
           h("input", { type: "checkbox", checked: chosen.has(f.id), onchange: (e) => {
             ++version;
             if (e.target.checked) chosen.add(f.id); else chosen.delete(f.id);
             if (chosen.size) paint(); else box.replaceChildren(pick(), h("p", { class: "muted" }, "Choose at least one finding."));
           } }),
-          " ", f.id)));
+          h("span", { class: "fid" }, f.id), " ", f.title)));
   }
 
   const start = h("button", { type: "button", onclick: () => { start.hidden = true; paint(); } }, label);
-  return h("section", { class: "section" },
-    h("h2", {}, pull ? "Post the findings" : "Share the findings"),
+  return h("section", { class: "card stack" },
+    h("div", { class: "row spread" }, h("h2", {}, pull ? "Post the findings" : "Share the findings"), start),
     earlier,
-    start,
     box);
 }

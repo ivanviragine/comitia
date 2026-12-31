@@ -610,17 +610,142 @@ def test_review_and_annotations(browser_page, project, action):
     assert runner.execute(run, ask=Responses(CLAIM))["status"] == "done"
     page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
     expect(page.locator(".outcome")).to_contain_text("F1 · risk")
-    page.get_by_label("Finding status").select_option("open")
-    page.once("dialog", lambda dialog: dialog.accept("Checked by owner"))
+    words = page.get_by_label("Note or reason for F1")
+    words.fill("Checked by owner")
     page.get_by_text("Add note", exact=True).click()
     expect(page.locator(".outcome")).to_contain_text("Checked by owner")
     page.get_by_text("Show as Markdown…").click()
     expect(page.get_by_text("Copy as Markdown")).to_be_visible()
-    page.get_by_label("Dismissal reason for F1").fill("No longer applicable")
+    expect(words).to_have_value("")
+    words.fill("No longer applicable")
     page.get_by_text(action, exact=True).click()
     expect(page.locator(".outcome")).to_contain_text("No longer applicable")
     expected = "dismissed" if action == "Dismiss" else "resolved"
     assert service.run(str(run.id))["report"]["findings"][0]["status"] == expected
+
+
+def test_findings_start_with_blockers_and_advance(browser_page, project):
+    from test_claims import REVIEW
+    from test_runner import prepare
+
+    page, service, _ = browser_page
+    run = prepare(project, REVIEW)
+    claims = [
+        {"title": "wording", "severity": "advice"},
+        {"title": "data loss", "severity": "blocker", "detail": "Retries **drop** the order."},
+        {"title": "double charge", "severity": "blocker"},
+    ]
+    assert runner.execute(run, ask=Responses(json.dumps(claims)))["status"] == "done"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    rows = page.locator(".finding")
+    expect(rows.locator(".title")).to_have_text(
+        ["F2 · data loss", "F3 · double charge", "F1 · wording"]
+    )
+    opened = page.locator(".finding[open]")
+    expect(opened).to_have_count(1)
+    expect(opened.locator(".prose strong")).to_have_text("drop")
+    # Every finding is open, so a status filter would do nothing.
+    expect(page.get_by_role("group", name="Finding status")).to_have_count(0)
+    page.get_by_label("Note or reason for F2").fill("Fixed")
+    opened.get_by_text("Close", exact=True).click()
+    expect(opened.locator(".title")).to_have_text("F3 · double charge")
+    expect(opened.locator("> summary")).to_be_focused()
+    page.get_by_role("group", name="Finding status").get_by_text("Resolved").click()
+    expect(page.locator(".finding:visible .title")).to_have_text(["F2 · data loss"])
+    assert service.run(str(run.id))["report"]["findings"][1]["status"] == "resolved"
+
+
+def test_model_markdown_never_becomes_markup(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    text = (
+        "## Plan\n\n1. Ship **10%**\n2. Watch `queue_depth`\n\n"
+        "<img src=x onerror=\"document.body.dataset.ran = 1\">\n\n"
+        "[bad](javascript:alert(1)) and [docs](https://example.com/a)"
+    )
+    run = prepare(project)
+    assert runner.execute(run, ask=Responses(text))["status"] == "done"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    body = page.locator(".outcome .prose")
+    expect(body.locator("li")).to_have_text(["Ship 10%", "Watch queue_depth"])
+    expect(body).to_contain_text("<img src=x onerror=")
+    expect(body).to_contain_text("[bad](javascript:alert(1))")
+    expect(body.locator("img")).to_have_count(0)
+    link = body.locator("a")
+    expect(link).to_have_count(1)
+    expect(link).to_have_attribute("href", "https://example.com/a")
+    expect(link).to_have_attribute("rel", "noreferrer noopener")
+    assert page.evaluate("document.body.dataset.ran") is None
+
+
+def test_runs_put_waiting_first_and_filter(browser_page, project):
+    from test_claims import CLAIM, REVIEW
+    from test_runner import prepare
+
+    page, service, _ = browser_page
+    review = prepare(project, REVIEW, goal="Check the retry path")
+    assert runner.execute(review, ask=Responses(CLAIM))["status"] == "done"
+    ref = start_chair(page, service)
+    page.locator(".nav").get_by_text("Runs").click()
+    waiting = page.locator("section").filter(has=page.get_by_role("heading", name="Needs a reply"))
+    row = waiting.locator(".run-row")
+    expect(row).to_have_count(1)
+    # The pending request is private, so the list names the recipe and not the goal.
+    expect(row).to_contain_text("human-council")
+    expect(page.locator("#stage")).not_to_contain_text("Offline beta")
+    expect(page.locator("#waiting-count")).to_have_text("1")
+    expect(page).to_have_title("(1) comitia · " + project.root.name)
+    search = page.get_by_role("searchbox", name="Filter runs")
+    search.fill("RETRY")
+    expect(page.locator(".run-row")).to_have_count(1)
+    expect(page.locator(".run-row")).to_contain_text("1 open")
+    search.fill("nothing like this")
+    page.get_by_text("Clear filters", exact=True).click()
+    expect(page.locator(".run-row")).to_have_count(2)
+    page.get_by_role("group", name="Show runs").get_by_text("Open findings").click()
+    expect(page.locator(".run-row")).to_have_count(1)
+    page.get_by_role("group", name="Show runs").get_by_text("All").click()
+    page.get_by_role("link", name="Reply to run " + ref).click()
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+
+
+def test_compare_follows_a_finding_across_a_recheck(browser_page, project):
+    from test_claims import CLAIM, REVIEW
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    material = [project.root / "PRD.md"]
+    first = prepare(project, REVIEW, material=material)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    second = prepare(project, REVIEW, material=material, prior=first.id)
+
+    def ask(request, cancel):
+        verdict = '{"F1":{"verdict":"open","reason":"still here"}}'
+        answer = verdict if "· recheck" in request.prompt else "[]"
+        return Responses(answer)(request, cancel)
+
+    assert runner.execute(second, ask=ask)["status"] == "done"
+    page.goto(page.url.split("#")[0] + "#/runs")
+    page.get_by_text("Compare runs", exact=True).click()
+    page.get_by_label(f"Compare run {second.id}").check()
+    expect(page.get_by_text("Choose one more run.")).to_be_visible()
+    page.get_by_label(f"Compare run {first.id}").check()
+    page.get_by_text(f"Compare #{first.id} and #{second.id}", exact=True).click()
+    cells = page.locator("tbody tr td")
+    expect(cells).to_have_text(["F1 risk Blocker", "New", "Open"])
+
+
+def test_request_reads_as_a_request(browser_page):
+    page, service, _ = browser_page
+    ref = start_chair(page, service)
+    request = page.locator(".request")
+    expect(request.locator(".goal")).to_have_text("Offline beta")
+    exact = request.get_by_text("Exact request", exact=True)
+    raw = request.locator("pre.material").last
+    expect(raw).not_to_be_visible()
+    exact.click()
+    expect(raw).to_contain_text(service.run(ref)["pending"]["prompt"])
 
 
 @pytest.mark.parametrize("publish", [False, True])

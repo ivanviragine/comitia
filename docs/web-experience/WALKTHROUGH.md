@@ -2,6 +2,12 @@
 
 Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools. Choose **Run now** to start directly. A project or recipe using `approval: strict` asks for one confirmation. See [browser approvals](../hosts.md#browser-approvals).
 
+## Find a run
+
+**Runs** lists the runs that need your reply first, then the ones in progress, then the rest. The number beside **Runs** and in the browser tab counts the waiting ones. Filter by goal, file, recipe or number, or show only runs with open findings or runs that did not finish. While a run waits for a private reply, the list shows its recipe instead of its goal.
+
+Choose **Compare runs** and select two to see them side by side. If one checks the other again, each finding shows its status in both.
+
 ## If a project folder is slow
 
 You can browse recipes and runs without waiting for the recipe editor to discover tools, personas, skills and MCP servers. Discovery skips dot-prefixed directories except for the supported `.claude/skills` and `.agents/skills` locations.
@@ -12,12 +18,12 @@ If the editor takes longer than 15 seconds, you can still use the sidebar. Make 
 
 1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
 2. Choose **Show the plan**. Review the source, roles, access and limits. A check starts no models. **Approve and run** starts that plan. A change to checked inputs requires a new check.
-3. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask** spends one question for the selected set. A mention in the body does not invite someone.
+3. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask**, or Ctrl+Enter (⌘+Enter on a Mac), spends one question for the selected set. A mention in the body does not invite someone.
 4. Choose **Close panel** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
 
 ![A human chair asking one participant about another’s suggestion](panel.png)
 
-Shared replies reach peers on later turns. Directed replies remain private to their intended audience during the exchange. A published transcript can include them for the owner. A human turn shows the request for that role. Use only the permitted evidence.
+Shared replies reach peers on later turns. Directed replies remain private to their intended audience during the exchange. A published transcript can include them for the owner. A human turn shows the goal, instructions and evidence for that role. Open **Exact request** to read the unedited text. Use only the permitted evidence.
 
 A chair draft may survive reload in the same tab for the same live request. Storage can be disabled. Refresh after a lost connection. If a reply is queued, wait for the worker or resume when prompted. For an uncertain call, retrying can duplicate work and skipping can leave a missing result. No automatic resubmission occurs.
 
@@ -39,7 +45,21 @@ Automatic progress refreshes reuse verification of unchanged captures for up to 
 
 **Run it again** starts a fresh check. **Check again** carries the prior review’s finding IDs. **Reuse this exchange** can produce new results from allowed saved evidence. It does not append to the original run. An incomplete run can have missing outputs even when no findings are visible.
 
+## Work through findings
+
+Open blockers come first and the first one starts open. Each finding shows its explanation, the quoted passage and who raised it. **Full answer** opens the participant’s complete reply.
+
+1. Write in **Note or reason** if you want to record why.
+2. Choose **Close** when you fixed the problem or it no longer applies. Choose **Dismiss** when it is not a problem, and later checks keep it dismissed. **Add note** leaves the finding open.
+3. The next open finding opens by itself. Use **Copy finding** to paste one into an issue or a coding agent.
+
+![A blocker with its explanation, quoted passage and actions, above two suggestions](findings.png)
+
+Answers written in Markdown appear formatted. Choose **Source** on a result to see the exact text. The page never runs HTML from an answer, and a link shows the site it opens.
+
 ## Build a recipe
+
+**Recipes** lists yours first, then the built-in ones, with what each does, who takes part and any tool that is not installed. Choose **Use** to start a run with one.
 
 Open **Recipes → human-council**, name your copy and use the draft flow to jump to each section. The first editor visit checks installed tools. Reload the page to refresh the list after changing tools. Choose **List view** for a single column. Check the synthesis step for requested inputs the exchange cannot supply. The [private panel example](../examples/chair-summary.yml) asks up to two questions. The lead owns the decision. A single synthesizer sees only the goal and verdict and writes a separate summary. Keep **decision** primary.
 

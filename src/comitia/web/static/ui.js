@@ -19,6 +19,50 @@ function h(tag, attrs, ...kids) {
   return node;
 }
 
+const SHAPES = {
+  arrow: "M4 12h15m-6-6 6 6-6 6",
+  check: "m4 13 5 5L20 6",
+  close: "M6 6l12 12M18 6 6 18",
+  compare: "M4 5h6v14H4zM14 5h6v14h-6z",
+  copy: "M8 8h12v12H8z M4 15V4h11",
+  exchange: "M4 5h12v9H9l-5 4z M9 17h6l5 3v-9h-1",
+  file: "M6 3h9l4 4v14H6z M14 3v5h5",
+  lead: "M4 18h16M5 15 3.5 6.5 9 10l3-6 3 6 5.5-3.5L19 15z",
+  plus: "M12 5v14M5 12h14",
+  recipes: "M3 5h7v5H3zM14 14h7v5h-7zM10 7.5h7.5V14M6.5 10v6.5H14",
+  runs: "M4 6h16M4 12h16M4 18h10",
+  setup: "M3 6h3m5 0h10M3 18h10m5 0h3M3 12h9m5 0h4M6 4h5v4H6zM12 10h5v4h-5zM13 16h5v4h-5z",
+};
+
+/** Decorative only. The words beside an icon always carry the meaning. */
+function icon(name) {
+  const space = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(space, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "icon");
+  const path = document.createElementNS(space, "path");
+  path.setAttribute("d", SHAPES[name]);
+  svg.append(path);
+  return svg;
+}
+
+/** A material path as people say it: a saved diff is named by where it came from. */
+function materialLabel(path) {
+  const pr = /\/diffs\/(?:[a-f0-9]{64}\/)?pr-(\d+)\.diff$/.exec(path);
+  if (pr) return `PR #${pr[1]}`;
+  const range = /\/diffs\/(?:[a-f0-9]{64}\/)?diff-(.+)\.diff$/.exec(path);
+  return range ? `diff ${range[1]}` : path;
+}
+
+/** The server says "the tool's default model". Naming the tool is shorter and says more. */
+const modelText = (seat) => seat.tool === "human" ? "person"
+  : String(seat.model || "").replace(/^the tool's default model/, `${seat.tool || "tool"} default`);
+
+const elapsed = (seconds) => seconds < 60 ? `${seconds}s`
+  : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
+  : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+
 function toast(text) {
   const el = document.getElementById("toast");
   el.textContent = text;
@@ -33,9 +77,65 @@ const when = (iso) =>
         month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
       })
     : "";
+
+/** "5 min ago" for today, a date after that. The full time stays on hover. */
+function ago(iso) {
+  const at = Date.parse(iso || "");
+  if (Number.isNaN(at)) return null;
+  const minutes = Math.floor((Date.now() - at) / 60000);
+  const text = minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago`
+    : minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : when(iso);
+  return h("time", { datetime: iso, title: new Date(at).toLocaleString() }, text);
+}
+
+const countOf = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1).replaceAll("_", " ");
+
+const STATUS = {
+  waiting: ["Needs a reply", "attention"],
+  starting: ["Starting", "live"],
+  running: ["Running", "live"],
+  done: ["Done", "good"],
+  partial: ["Partial", "warn"],
+  failed: ["Failed", "bad"],
+  interrupted: ["Interrupted", "bad"],
+  stopped: ["Stopped", "plain"],
+  unavailable: ["Unavailable", "plain"],
+};
+
 function statusTag(status) {
-  const kind = { done: "resolved", partial: "open", running: "new", starting: "new" }[status] || "blocker";
-  return h("span", { class: `tag ${kind}` }, status);
+  const [text, tone] = STATUS[status] || [sentence(String(status)), "plain"];
+  return h("span", { class: `tag status ${tone}` }, text);
+}
+
+/**
+ * One color per participant, in recipe order, so the same person is easy to follow
+ * from the roster to a turn to a finding. The lead keeps the accent color.
+ */
+function seatTones(ids, lead) {
+  const tones = new Map();
+  let next = 0;
+  for (const id of ids) {
+    if (id === lead) tones.set(id, "lead");
+    else if (id === "synthesizer") tones.set(id, "writer");
+    else tones.set(id, String(next++ % 6));
+  }
+  return (id) => tones.get(id) ?? (id === lead ? "lead" : "writer");
+}
+
+function avatar(id, tone) {
+  return h("span", { class: `avatar tone-${tone}`, "aria-hidden": "true" }, id.slice(0, 2).toUpperCase());
+}
+
+function copyButton(value, label = "Copy", name = label) {
+  return h("button", { type: "button", class: "ghost tiny", "aria-label": name, onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(typeof value === "function" ? value() : value);
+      toast("Copied");
+    } catch {
+      toast("Could not copy; select the text instead");
+    }
+  } }, icon("copy"), label);
 }
 
 function page(...kids) {
@@ -49,4 +149,7 @@ function head(title, sub, ...actions) {
   );
 }
 
-export {h, toast, when, statusTag, page, head};
+export {
+  h, icon, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
+  copyButton, page, head,
+};
