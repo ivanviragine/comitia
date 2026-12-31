@@ -909,6 +909,9 @@ def test_build_and_check_panel(browser_page, project):
     for key in ["shared_turns", "responses"]:
         page.get_by_label(key, exact=True).first.uncheck()
     page.get_by_label("verdict", exact=True).first.check()
+    # The fake preflight cannot enforce this block, so the first plan is refused.
+    blocks = page.get_by_role("group", name="Required blocks")
+    blocks.get_by_label("reads_outside_workspace").check()
     page.once("dialog", lambda d: d.accept("notes"))
     page.get_by_text("Add output", exact=True).click()
     expect(page.locator(".flow")).to_contain_text("notes")
