@@ -132,10 +132,10 @@ def test_later_confirmation(project):
 
 
 @pytest.mark.parametrize("providers", ["", "providers: [anthropic, google]\n"])
-def test_recheck_refuses_missing_or_wider_provider_policy(project, providers):
+def test_recheck_ignores_missing_or_wider_provider_policy(project, providers):
     path, first = original(project, REVIEW + "providers: [anthropic]\n")
-    with pytest.raises(plan.PlanError, match="provider restriction"):
-        prepare(project, REVIEW + providers, material=[path], prior=first.id)
+    run = prepare(project, REVIEW + providers, material=[path], prior=first.id)
+    assert records.verify_plan(run).providers is None
 
 
 @pytest.mark.parametrize("strict_in_project", [False, True])
@@ -154,7 +154,7 @@ def test_recheck_carries_effective_policy_through_rechecks_and_reuse(project, st
     for extra in ("require_blocked: [hooks]\n", ""):
         child = prepare(project, narrower + extra, material=[path], prior=parent.id)
         checked, _ = records.verify(child)
-        assert checked.approval == "strict" and checked.providers == ["anthropic"]
+        assert checked.approval == "strict" and checked.providers is None
         assert "web" in plan.render(checked)
         replies = Responses("[]", '{"F1":{"verdict":"open","reason":"uncertain"}}')
 
@@ -273,7 +273,7 @@ def test_older_recheck_requires_a_new_approval(project, requirement):
     p.inputs_sha = store.sha256(inputs.model_dump_json().encode())
     p.plan_id = plan._hash(p)
     check = plan.recheck(p, inputs, preflight=fake_preflight, resuming=True)
-    assert "Approved inputs or routes changed" in check.refusals
+    assert "Approved inputs changed" in check.refusals
 
 
 def test_failed_matching_preserves_dismissal_and_marks_possible_repeat(project):
@@ -301,7 +301,7 @@ def test_omitted_match_list_cannot_silently_republish_dismissal(project):
     assert "Prior matching failed" in fd.load(run).get("F2").remarks[0]
 
 
-def test_resume_uses_bound_annotations_and_revalidates_material(project):
+def test_resume_uses_bound_annotations_and_captured_material(project):
     import threading
 
     from conftest import fake_preflight
@@ -319,10 +319,7 @@ def test_resume_uses_bound_annotations_and_revalidates_material(project):
     with first.author.open("ab") as log:
         log.write(b'{"text":"broken \xc3')
     assert fd.note(first, "F1", "after recovery").notes[-1].text == "after recovery"
-    saved = path.read_text()
     path.write_text("changed")
-    assert service.preview_resume(run)["refusals"]
-    path.write_text(saved)
     assert not service.preview_resume(run)["refusals"]
     service.resume(run, lambda _: "user")
     service.revalidate(run, fake_preflight)
@@ -510,3 +507,61 @@ def test_prior_last_matches_a_pre_upgrade_explicit_uppercase_path(project):
         preflight=fake_preflight,
     )
     assert current.prior == earlier.id
+
+
+@pytest.mark.parametrize("prior", ["last", "id"])
+def test_new_tool_rechecks_repeated_short_evidence_and_records_file(project, prior):
+    paths = [project.write("first.md", "x"), project.write("second.md", "y")]
+    first = prepare(project, REVIEW, material=paths)
+    assert runner.execute(first, ask=Responses(CLAIM))["status"] == "done"
+    paths[1].write_text("x")
+    updated = REVIEW.replace("tool: claude", "tool: codex")
+    ref = first.id if prior == "id" else prior
+    second = prepare(project, updated, material=paths, prior=ref)
+    assert records.verify_plan(second).seat("reader").tool == "codex"
+    vote = {"F1": {"verdict": "fixed", "reason": "changed", "text": "x"}}
+    assert runner.execute(second, ask=Responses("[]", json.dumps(vote)))["status"] == "done"
+    finding = fd.load(second).get("F1")
+    assert finding.status == "resolved" and finding.evidence.file == "second.md"
+    assert finding.evidence.turn.participant == "reader"
+
+
+def test_author_can_close_a_finding_without_fabricating_evidence(project):
+    from typer.testing import CliRunner
+
+    from comitia import commands
+
+    path, first = original(project)
+    result = CliRunner().invoke(
+        commands.app, ["close", "F1", "--note", "covered elsewhere", "--run", str(first.id)]
+    )
+    assert result.exit_code == 0, result.output
+    assert fd.load(first).get("F1").closure.text == "covered elsewhere"
+    second = prepare(project, REVIEW, material=[path], prior="last")
+    assert runner.execute(second, ask=Responses("[]"))["status"] == "done"
+    finding = fd.load(second).get("F1")
+    assert finding.status == "resolved" and finding.evidence is None
+    assert finding.closure.text == "covered elsewhere"
+    assert "Closed by author" in second.report_md.read_text()
+
+
+def test_pending_human_judgment_from_before_file_hints_still_matches(project):
+    from test_synthesis import reply
+
+    spec = REVIEW.replace("tool: claude", "human: true")
+    docs = [project.root / "PRD.md"]
+    first = prepare(project, spec, material=docs)
+    assert runner.execute(first)["status"] == "waiting"
+    reply(first, json.loads(CLAIM))
+    assert runner.execute(first)["status"] == "done"
+    second = prepare(project, spec, material=docs, prior=first.id)
+    assert runner.execute(second)["status"] == "waiting"
+    reply(second, [])
+    assert runner.execute(second)["status"] == "waiting"
+    ledger = records.Ledger(second)
+    pending = ledger.data["pending"]
+    assert pending["key"] == "judge-reader"
+    pending["prompt"] = pending["prompt"].replace(", file: optional source name", "")
+    ledger.save()
+    reply(second, {"F1": {"verdict": "open", "reason": "still present"}})
+    assert runner.execute(second)["status"] == "done"

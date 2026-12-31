@@ -75,7 +75,7 @@ class Participant(Contract):
     effort: EffortLevel | None = None
     # Preserve existing v2 approval hashes for recipes without alternatives.
     capacity_candidates: tuple[CapacityCandidate, ...] = Field(
-        default=(), max_length=6, exclude_if=lambda choices: not choices
+        default=(), exclude_if=lambda choices: not choices
     )
     instructions: str | None = None
     persona: str | None = None
@@ -117,7 +117,7 @@ class Lead(Contract):
     effort: EffortLevel | None = None
     # Preserve existing v2 approval hashes for recipes without alternatives.
     capacity_candidates: tuple[CapacityCandidate, ...] = Field(
-        default=(), max_length=6, exclude_if=lambda choices: not choices
+        default=(), exclude_if=lambda choices: not choices
     )
     instructions: str | None = None
 
@@ -157,7 +157,7 @@ class Exchange(Contract):
         "independent", "consultation", "panel", "discussion", "debate", "critique", "delphi"
     ]
     visibility: Literal["shared", "private"] = "private"
-    max_rounds: int = Field(default=4, ge=1, le=20)
+    max_rounds: int = Field(default=4, ge=1)
     reviser: str | None = None
     minimum: int = Field(default=3, ge=2)
     statistic: Literal["mean", "median"] = "median"
@@ -241,7 +241,7 @@ def validate_fields(fields: Mapping[str, str], values: Any) -> None:
 
 
 class Recipe(Contract):
-    participants: dict[str, Participant] = Field(min_length=1, max_length=17)
+    participants: dict[str, Participant] = Field(min_length=1)
     exchange: Exchange
     lead: Lead | None = None
     synthesizer: Synthesizer | None = None
@@ -254,7 +254,7 @@ class Recipe(Contract):
     require_blocked: tuple[RestrictionChannel, ...] = ()
     approval: Approval | None = None
     turn_timeout: int = Field(default=900, ge=1, le=21600)
-    attempts: int = Field(default=2, ge=1, le=4)
+    attempts: int = Field(default=2, ge=1)
 
     def model_post_init(self, context: Any) -> None:
         # Earlier v2 plans could contain an unused stance. Keep their exact
@@ -324,8 +324,8 @@ class Recipe(Contract):
             raise ValueError("lead, all and synthesizer are reserved")
         mode = self.exchange.type
         count = len(self.roles) - int(bool(self.lead))
-        if count < 1 or count > 16:
-            raise ValueError("expected 1–16 participants besides the lead")
+        if count < 1:
+            raise ValueError("expected at least one participant besides the lead")
         if mode in {"independent", "delphi"} and self.lead:
             raise ValueError(f"{mode} has no lead")
         if mode in {"consultation", "panel"} and not self.lead:
@@ -387,4 +387,5 @@ def parse(text: str) -> Recipe:
 
 
 def render(recipe: Recipe) -> str:
-    return yaml.safe_dump(recipe.model_dump(mode="json", exclude_defaults=True), sort_keys=False)
+    data = recipe.model_dump(mode="json", exclude_defaults=True, exclude={"providers"})
+    return yaml.safe_dump(data, sort_keys=False)

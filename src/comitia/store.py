@@ -78,7 +78,7 @@ def write_json(path: Path, value: Any) -> None:
     write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
-def write_text(path: Path, text: str) -> None:
+def write_text(path: Path, text: str, *, mode: int | None = None) -> None:
     """Replace ``path`` atomically, so a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, filename = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -86,6 +86,8 @@ def write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+        if mode is not None:
+            temporary.chmod(mode)
         for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
             try:
                 os.replace(temporary, path)
@@ -204,11 +206,15 @@ def find_run(root: Path, reference: str | int) -> RunFolder:
 # -- plans shown to the user ------------------------------------------------
 
 
-def record_shown(root: Path, plan_id: str) -> None:
-    """Remember that ``check`` showed this plan, so ``run --plan`` can require it."""
-    path = prepare_project_store(root) / "shown" / plan_id
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(now() + "\n", encoding="utf-8")
+def record_shown(root: Path, plan_id: str, routes: dict[str, Any] | None = None) -> None:
+    """A check may be followed by a launch after the observed routes change."""
+    write_json(prepare_project_store(root) / "shown" / plan_id, routes)
+
+
+def shown_routes(root: Path, plan_id: str) -> Any:
+    if not isinstance(plan_id, str) or not re.fullmatch("[0-9a-f]{12}", plan_id):
+        raise StoreError("Invalid plan ID")
+    return read_json(project_store(root) / "shown" / plan_id)
 
 
 def was_shown(root: Path, plan_id: str) -> bool:

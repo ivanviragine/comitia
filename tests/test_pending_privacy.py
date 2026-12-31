@@ -217,9 +217,7 @@ def test_preflight_version_disclosure(project):
     ref = str(run.id)
     changes = page.resumption(ref)["version_changes"]
     assert "1.0.2" in str(changes) and "hidden_role" not in str(changes)
-    with pytest.raises(ApiError, match="versions changed"):
-        page.resume(ref, {})
-    page.resume(ref, {"version_changes": changes})
+    page.resume(ref, {})
 
 
 def test_waiting_without_request_has_no_preview(project):
@@ -427,13 +425,14 @@ def test_cli_drops_inflight_owner_report_on_private_handoff(project, monkeypatch
     assert "HIDDEN" not in outputs[0].output
 
 
-def test_cli_output_holds_the_publication_lock(project, monkeypatch):
+@pytest.mark.parametrize("status", ["stopped", "partial"])
+def test_cli_output_holds_the_publication_lock(project, monkeypatch, status):
     from typer.testing import CliRunner
 
     from comitia import commands, locking, store
 
     run = prepare(project)
-    run.update_state(status="stopped")
+    run.update_state(status=status)
     (run.path / ".handoff").unlink()  # older run
     previous = commands.typer.echo
     seen = []
@@ -457,11 +456,11 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     from test_scenarios import _installed_version
     from typer.testing import CliRunner
 
-    from comitia import cli, commands, host, plan
+    from comitia import cli, commands, plan
 
-    text = DIRECT.replace("reader:", "hidden_role:").replace(
-        "exchange:", "  other: {human: true}\nexchange:"
-    )
+    text = PANEL.replace(
+        "tool: claude, authority: moderate", "human: true, authority: moderate"
+    ).replace("  a:", "  hidden_role:")
     run = prepare(project, text)
     assert runner.execute(run, ask=Responses("private"))["status"] == "waiting"
     pending = runner.report(run)["pending"]
@@ -469,14 +468,14 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
     monkeypatch.setattr(cli, "_interactive", lambda: not hosted)
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: not hosted)
     monkeypatch.setattr(cli, "_confirm", lambda question: False)
-    monkeypatch.setattr(host, "under_agent", lambda env=None: hosted)
+    project.write(".comitia.yml", "approval: strict")
     if hosted:
         monkeypatch.setenv("CODEX_THREAD_ID", "test")
     result = CliRunner().invoke(commands.app, ["resume", str(run.id), "--json"])
     assert result.exit_code == cli.EXIT_NOT_APPROVED
     combined = result.stdout + result.stderr
-    assert "1.0.2" in combined and "hidden_role" not in combined
-    assert ("--confirm-versions" in combined) == hosted
+    assert "hidden_role" not in combined
+    assert ("requires a terminal" if hosted else "1.0.2") in combined
     assert runner.report(run)["pending"] == pending
 
     def unavailable(request):
@@ -490,9 +489,9 @@ def test_version_changes_do_not_reveal_peers_on_cli_resume(project, monkeypatch,
 def test_worker_preflight_does_not_expose_roles_after_private_approval(project, monkeypatch):
     from comitia import plan
 
-    text = DIRECT.replace("reader:", "hidden_role:").replace(
-        "exchange:", "  other: {human: true}\nexchange:"
-    )
+    text = PANEL.replace(
+        "tool: claude, authority: moderate", "human: true, authority: moderate"
+    ).replace("  a:", "  hidden_role:")
     run = prepare(project, text)
     assert runner.execute(run, ask=Responses("private"))["status"] == "waiting"
     request = runner.report(run)["pending"]
@@ -512,7 +511,7 @@ def test_worker_preflight_does_not_expose_roles_after_private_approval(project, 
     assert run.read_state()["reason"] == str(exc.value)
 
 
-def test_private_version_confirmation_binds_the_exact_seats(project):
+def test_private_version_change_does_not_require_a_second_decision(project):
     text = PANEL.replace("tool: claude, authority: moderate", "human: true, authority: moderate")
     run = prepare(project, text)
     assert runner.execute(run)["status"] == "waiting"
@@ -532,9 +531,8 @@ def test_private_version_confirmation_binds_the_exact_seats(project):
     ref = str(run.id)
     changes = page.resumption(ref)["version_changes"]
     assert changes[0] == "claude changed from 1.0.0 to 1.0.2"
-    with pytest.raises(ApiError, match="versions changed"):
-        page.resume(ref, {"version_changes": changes})
-    assert run.read_state()["status"] == "waiting"
+    page.resume(ref, {"version_changes": changes})
+    assert run.read_state()["status"] == "starting"
 
 
 def test_compare_discards_both_sides_if_first_run_enters_handoff(project, monkeypatch):

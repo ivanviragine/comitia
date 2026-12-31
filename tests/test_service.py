@@ -3,7 +3,7 @@ from conftest import fake_preflight
 from test_binding import DIRECT
 from typer.testing import CliRunner
 
-from comitia import commands, contract, plan, service, store
+from comitia import commands, contract, plan, service
 
 
 def test_pinned_inputs_and_policy(project):
@@ -11,8 +11,7 @@ def test_pinned_inputs_and_policy(project):
         project.root, "example", contract.parse(DIRECT), [], goal="go", preflight=fake_preflight
     )
     with pytest.raises(plan.PlanError):
-        service.start(p, i, p.plan_id, lambda policy: "test")
-    store.record_shown(project.root, p.plan_id)
+        service.start(p, i, "wrong", lambda policy: "test")
     r = service.start(p, i, p.plan_id, lambda policy: "test")
     assert service.revalidate(r, fake_preflight) == p
     project.write(".comitia.yml", "approval: strict")

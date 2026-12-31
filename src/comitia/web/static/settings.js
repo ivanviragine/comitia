@@ -63,9 +63,9 @@ export function exchangeControls(spec,paint) {
         paint();
       }),
       choose("Reply visibility",["private","shared"],x.visibility||"private",value=>{x.visibility=value;paint();}),
-      !["independent","debate"].includes(x.type) ? number(x.type==="panel" || x.type==="consultation"?"Question limit":"Rounds",x,"max_rounds",4,1,20) : null,
+      !["independent","debate"].includes(x.type) ? number(x.type==="panel" || x.type==="consultation"?"Question limit":"Rounds",x,"max_rounds",4,1) : null,
       x.type==="critique" ? choose("Reviser",["",...seats],x.reviser||"",value=>{if(value)x.reviser=value;else delete x.reviser;paint();},v=>v||"Choose a participant") : null,
-      x.type==="delphi" ? [number("Minimum responses",x,"minimum",3,2,16),
+      x.type==="delphi" ? [number("Minimum responses",x,"minimum",3,2),
         choose("Statistic",["median","mean"],x.statistic||"median",v=>x.statistic=v),
         number("Precision",x,"precision",2,0,8)] : null),
     x.type==="debate" ? h("p",{},"Three phases · Opening, rebuttal and closing.",
@@ -76,18 +76,14 @@ export function exchangeControls(spec,paint) {
 }
 
 export function policy(spec,project,paint) {
-  const limit=Array.isArray(spec.providers);
   const defaults=["responses","shared_turns","aggregate","verdict"];
   return h("section",{class:"card stack","data-area":"policy"},h("h2",{},"Access and limits"),
     h("p",{class:"hint"},"Requested access only. The checked plan applies project policy, earlier restrictions and tool capabilities."),
     h("div",{class:"grid g2"},number("Turn timeout in seconds",spec,"turn_timeout",900,1,21600),
-      number("Attempts per turn",spec,"attempts",2,1,4),
-      choose("Approval",["","host","strict","none"],spec.approval||"",v=>{if(v)spec.approval=v;else delete spec.approval;},v=>v||"Project default"),
-      choose("Provider access",["default","limit"],limit?"limit":"default",v=>{
-        if(v==="limit")spec.providers=[];else delete spec.providers;paint();
-      },v=>v==="limit"?"Only selected providers":"No additional restriction")),
+      number("Attempts per turn",spec,"attempts",2,1),
+      choose("Approval",["","strict","none"],spec.approval==="host"?"none":spec.approval||"",v=>{if(v)spec.approval=v;else delete spec.approval;},v=>v||"Project default"),
+    ),
     h("div",{class:"grid g2"},
-      limit ? checklist("Permitted providers",spec,"providers",Object.keys(project.companies)) : null,
       checklist("Required blocks",spec,"require_blocked",project.channels,[],project.always_blocked),
       checklist("Permitted for reuse",spec,"reuse_inputs",evidence,defaults)),
     h("h3",{},"Parameters"),

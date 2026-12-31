@@ -411,3 +411,34 @@ def test_matching_identity_survives_unrelated_plan_damage(project):
         records.verify(prepare(project, REVIEW, material=material, prior="last"))[0].prior
         == first.id
     )
+
+
+@pytest.mark.parametrize("ref", ["last", "number"])
+def test_prior_allows_inline_lead_model_changes_but_keeps_exchange(project, ref):
+    from test_routing import PANEL
+
+    spec = PANEL.replace(
+        "type: transcript, source: exchange", "type: findings, source: participants"
+    )
+    material = [project.root / "PRD.md"]
+    first = prepare(project, spec, material=material)
+    script = Responses(
+        '{"final":"done"}', '[{"title":"risk","severity":"blocker","turns":["lead-0"]}]'
+    )
+    assert runner.execute(first, ask=script)["status"] == "done"
+    prior = first.id if ref == "number" else ref
+    revised = spec.replace(
+        "tool: claude, authority: moderate",
+        "tool: codex, model: gpt-6.2, effort: high, authority: moderate",
+    )
+    second = prepare(project, revised, material=material, prior=prior)
+    current, inputs = records.verify(second)
+    assert current.seat("lead").model == "gpt-6.2"
+    assert inputs.prior_evidence["outcome"]["findings"][0]["id"] == "F1"
+    for incompatible in (
+        revised.replace("private", "shared"),
+        revised.replace("moderate", "decide"),
+        revised.replace("max_rounds: 2", "max_rounds: 3"),
+    ):
+        with pytest.raises(plan.PlanError, match="compatible"):
+            prepare(project, incompatible, material=material, prior=prior)

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from conftest import Project, fake_preflight
-from crossby.api import AgentProcess, AIToolID
+from crossby.api import AIToolID
 from test_runner import Responses
 from typer.testing import CliRunner
 
@@ -64,14 +64,14 @@ def test_any_change_to_the_plan_changes_its_id(project: Project, change: str) ->
     assert project.plan(goal=goal)[0].plan_id != before
 
 
-def test_a_company_outside_the_list_is_refused(project: Project) -> None:
+def test_a_company_outside_the_list_is_reported(project: Project) -> None:
     text = (project.root / "recipes/review.yml").read_text()
     project.write("recipes/review.yml", text.replace("[anthropic, google]", "[anthropic]"))
 
     plan, _inputs = project.plan()
 
-    assert plan.refusals == ["gemini: provider route outside the requested providers"]
-    assert "This plan is refused, and nothing will run" in planning.render(plan)
+    assert not plan.refusals and "google" in plan.companies
+    assert "Ignoring the legacy providers list" in planning.render(plan)
 
 
 UNROUTED = """participants:
@@ -83,15 +83,39 @@ outputs:
 """
 
 
-def test_an_undetermined_route_is_refused(project: Project) -> None:
-    # The recipe limits the companies, and Cursor with no model set might reach any.
+def test_an_undetermined_route_still_runs_with_legacy_providers(project: Project) -> None:
     project.write("recipes/review.yml", UNROUTED + "providers: [anthropic, cursor]\n")
 
     plan, _inputs = project.plan()
 
-    assert any("cursor: its route cannot be determined" in reason for reason in plan.refusals)
-    assert plan.providers == ["anthropic", "cursor"] and "anthropic" in plan.companies
-    assert plan.warnings == []
+    assert any("Provider unknown" in warning for warning in plan.warnings)
+    assert plan.providers is None and "anthropic" in plan.companies
+    assert not plan.refusals
+
+
+def test_cli_replays_a_checked_launch_even_after_route_changes(commands, monkeypatch):
+    from comitia import records
+
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "0")
+    key = "a" * 32
+    extra = ["--origin", "wade", "--launch-key", key]
+    checked = _check(*extra)
+    args = ["run", "review", "-m", "PRD.md", *extra, "--json"]
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    result = runner.invoke(cmd.app, [*args, "--plan", checked["plan_id"]])
+    assert result.exit_code == 0, result.output
+    assert "Amazon" in str(json.loads(result.stdout)["diagnostics"])
+    saved = store.find_run(commands.root, 1)
+    assert records.verify_plan(saved).plan_id == checked["plan_id"]
+    replay = runner.invoke(cmd.app, args[:-1])
+    assert replay.exit_code == 0 and store.run_ids(commands.root) == [1]
+    assert "Plan " not in replay.output
+    lookup = runner.invoke(cmd.app, ["integration", "--launch-key", key, "--json"])
+    assert json.loads(lookup.stdout)["plan_id"] == checked["plan_id"]
+    commands.write("PRD.md", "different")
+    assert runner.invoke(cmd.app, args).exit_code != 0
+    assert runner.invoke(cmd.app, [*args, "--plan", checked["plan_id"]]).exit_code != 0
+    assert store.run_ids(commands.root) == [1]
 
 
 def test_an_undetermined_route_only_warns_when_the_recipe_limits_nothing(
@@ -103,8 +127,7 @@ def test_an_undetermined_route_only_warns_when_the_recipe_limits_nothing(
 
     assert plan.refusals == [] and plan.providers is None
     [warning] = plan.warnings
-    assert warning.startswith("cursor: its route cannot be determined (")
-    assert warning.endswith("so this plan cannot say which companies it reaches.")
+    assert warning.startswith("cursor: its route cannot be determined.")
     assert plan.seat("cursor").companies == [] and "anthropic" in plan.companies
     text = planning.render(plan)
     assert f"Warnings:\n  - {warning}" in text
@@ -127,14 +150,14 @@ def test_a_tool_that_cannot_isolate_is_refused(project):
 
 def test_the_plan_shows_its_approval_preset(project: Project) -> None:
     plan, _inputs = project.plan()
-    assert plan.approval == "host"
-    assert "Approval: host (the host's own permission flow decides)" in planning.render(plan)
+    assert plan.approval == "none"
+    assert "Approval: none (runs without asking)" in planning.render(plan)
 
     text = (project.root / "recipes/review.yml").read_text()
     project.write("recipes/review.yml", text + "approval: strict\n")
     tightened, _inputs = project.plan()
     assert tightened.approval == "strict"
-    assert "Approval: strict (only your own prompt counts)" in planning.render(tightened)
+    assert "Approval: strict (confirm once on the terminal or page)" in planning.render(tightened)
 
     # A recipe cannot loosen what the project's file sets; the file can.
     project.write("recipes/review.yml", text + "approval: none\n")
@@ -171,7 +194,7 @@ def test_evidence_is_checked_against_both_copies() -> None:
         check("quote", "Gate 1 ships")[1] == "the quoted text was already in the earlier material"
     )
     assert check("deletion", "Gate 1 ships")[0] is False
-    assert check("quote", "1 March")[0] is False  # too short to be evidence
+    assert check("quote", "1 March")[0] is True
     assert fd.check_evidence("quote", current, current=current, prior=current)[0] is False
     assert fd.check_evidence("quote", current, current=current, prior=None)[0] is False
 
@@ -308,7 +331,6 @@ def commands(project: Project, monkeypatch: pytest.MonkeyPatch) -> Project:
 
 
 def _strict(project: Project) -> None:
-    """Only the user's own prompt counts, as before the presets: Claude Code's ask rule."""
     project.write(".comitia.yml", "approval: strict\n")
 
 
@@ -337,28 +359,26 @@ def test_check_shows_the_plan_and_the_command_to_run(commands: Project) -> None:
     assert f"comitia run review --material PRD.md --plan {plan_id}" in result.output
 
 
-def test_an_agent_cannot_run_without_the_users_approval(commands: Project) -> None:
-    _strict(commands)
-    plan_id = _check()["plan_id"]
-
-    no_plan = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md"])
-    no_host = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-
-    assert no_plan.exit_code != 0 and "plan" in no_plan.output
-    assert no_host.exit_code == cli.EXIT_NOT_APPROVED and "comitia setup" in no_host.output
-    assert runner.invoke(cmd.app, ["runs", "--json"]).output.strip() == '{\n  "runs": []\n}'
+@pytest.mark.parametrize("as_json", [True, False])
+def test_direct_run_uses_the_resolved_plan(commands: Project, as_json: bool) -> None:
+    commands.write(".comitia.yml", "approval: none\n")
+    args = ["run", "review", "--material", "PRD.md"]
+    result = runner.invoke(cmd.app, [*args, *(["--json"] if as_json else [])])
+    assert result.exit_code == 0, result.output
+    if as_json:
+        assert json.loads(result.stdout)["run"] == 1
+    else:
+        assert "Companies the material reaches" in result.output
+        assert "Gate 1 has no owner" in result.output
+    assert store.run_ids(commands.root) == [1]
 
 
 def test_from_one_sentence_under_claude_code(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _strict(commands)
     assert runner.invoke(cmd.app, ["setup"]).exit_code == 0
     assert runner.invoke(cmd.app, ["setup"]).output.strip() == "Already set up; nothing changed."
-    settings = json.loads((commands.root / ".claude/settings.json").read_text())
-    assert "Bash(comitia run:*)" in settings["permissions"]["ask"]
-    assert "Bash(comitia run:*)" not in settings["permissions"]["allow"]
-    assert settings["sandbox"]["excludedCommands"] == ["comitia"]
+    assert not (commands.root / ".claude/settings.json").exists()
     assert (commands.root / ".claude/skills/discuss/SKILL.md").is_file()
     monkeypatch.setenv("CLAUDECODE", "1")
     plan_id = _check()["plan_id"]
@@ -375,64 +395,27 @@ def test_from_one_sentence_under_claude_code(
     assert [(row["run"], row["recipe"], row["status"]) for row in listed] == [(1, "review", "done")]
 
 
-@pytest.mark.parametrize(
-    ("argv0", "parent"),
-    [
-        pytest.param("/venv/lib/python3.12/site-packages/comitia/__main__.py", "zsh", id="-m"),
-        pytest.param("/proj/.venv/bin/comitia", "/opt/homebrew/bin/uv", id="uv-run"),
-        pytest.param("/home/u/.local/bin/comitia", "python3.12", id="pipx-run"),
-        pytest.param("/usr/local/bin/comitia", None, id="parent-unknown"),
-    ],
-)
-def test_host_approval_needs_the_command_its_rule_matches(
-    commands: Project, monkeypatch: pytest.MonkeyPatch, argv0: str, parent: str | None
-) -> None:
+@pytest.mark.parametrize("marker", ["CLAUDECODE", "CODEX_THREAD_ID", "AGY", "CURSOR", "GROK"])
+@pytest.mark.parametrize("tty", [True, False])
+def test_legacy_host_runs_directly(commands, monkeypatch, marker, tty):
+    commands.write(".comitia.yml", "approval: host\n")
+    monkeypatch.setenv(marker, "1")
+    monkeypatch.setattr(cli, "_interactive", lambda: tty)
+    monkeypatch.setattr(cli, "_confirm", pytest.fail)
+    checked = _check()
+    assert checked["approval"] == "none" and not checked["host_warning"]
+    result = runner.invoke(cmd.app, ["run", "review", "-m", "PRD.md"])
+    assert result.exit_code == 0, result.output
+    state = store.find_run(commands.root, 1).read_state()
+    assert state["approval"] == "none" and state["approved_via"] == "direct run command"
+
+
+def test_strict_needs_one_explicit_decision(commands):
     _strict(commands)
-    runner.invoke(cmd.app, ["setup"])
-    monkeypatch.setenv("CLAUDECODE", "1")
-    plan_id = _check()["plan_id"]
-    monkeypatch.setattr(host, "_invocation", lambda: (argv0, parent))
-
-    result = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-
+    result = runner.invoke(cmd.app, ["run", "review", "-m", "PRD.md"])
     assert result.exit_code == cli.EXIT_NOT_APPROVED
-    assert "not started as the plain `comitia` command" in result.output
-    assert json.loads(runner.invoke(cmd.app, ["runs", "--json"]).output)["runs"] == []
-
-
-def test_setup_under_host_says_it_leaves_the_asking_to_the_host(commands: Project) -> None:
-    shown = runner.invoke(cmd.app, ["setup"])
-    data = json.loads(runner.invoke(cmd.app, ["setup", "--json"]).output)
-
-    assert shown.exit_code == 0, shown.output
-    assert "approval is `host`: comitia follows your host's own permission settings" in shown.output
-    assert data["approval"] == "host" and "`approval: strict`" in data["note"]
-    settings = json.loads((commands.root / ".claude/settings.json").read_text())
-    assert "ask" not in settings["permissions"]
-
-
-def test_setup_and_check_say_when_an_agent_run_would_be_refused(
-    commands: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _strict(commands)
-    monkeypatch.setattr(host, "on_path", lambda: False)
-    setup = json.loads(runner.invoke(cmd.app, ["setup", "--json"]).output)
-    assert setup["changes"] and "is not on PATH" in setup["warnings"][0]
-    assert host.INSTALL in setup["warnings"][0]
-
-    # Outside Claude Code, check has nothing to warn about.
-    assert _check()["warnings"] == []
-    # Under it, check started some other way says the run would be refused, and how to fix it.
-    monkeypatch.setenv("CLAUDECODE", "1")
-    monkeypatch.setattr(host, "_invocation", lambda: ("/proj/.venv/bin/comitia", "uv"))
-    warning = _check()["host_warning"]
-    assert "would be refused" in warning and host.INSTALL in warning
-    shown = runner.invoke(cmd.app, ["check", "review", "--material", "PRD.md"]).output
-    assert f"! {warning}" in shown and "To run exactly this plan" in shown
-    # Started as the plain command, it is quiet.
-    monkeypatch.setattr(host, "on_path", lambda: True)
-    monkeypatch.setattr(host, "_invocation", lambda: ("/usr/local/bin/comitia", "zsh"))
-    assert _check()["warnings"] == []
+    assert "requires a terminal" in result.output
+    assert not store.run_ids(commands.root)
 
 
 def test_a_changed_plan_voids_the_approval(
@@ -454,6 +437,7 @@ def test_a_changed_plan_voids_the_approval(
 
 
 def test_the_same_without_an_agent(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    _strict(commands)
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     asked: list[str] = []
     monkeypatch.setattr(cli, "_confirm", lambda question: asked.append(question) or False)
@@ -473,10 +457,9 @@ def test_the_same_without_an_agent(commands: Project, monkeypatch: pytest.Monkey
     assert result.exit_code == 0 and "Gate 1 has no owner" in result.output
 
 
-@pytest.mark.parametrize("policy", ["host", "strict"])
 @pytest.mark.parametrize("as_json", [False, True])
-def test_terminal_run_shows_bound_plan_before_asking(commands, monkeypatch, policy, as_json):
-    commands.write(".comitia.yml", f"approval: {policy}\n")
+def test_terminal_run_shows_bound_plan_before_asking(commands, monkeypatch, as_json):
+    _strict(commands)
     checked = _check()
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: as_json)
@@ -503,10 +486,9 @@ def test_approval_question_and_details_reach_the_same_terminal(as_json):
     script = """
 import sys
 from pathlib import Path
-from comitia import cli, host
-host.personal_terminal = lambda: True
+from comitia import cli
 try:
-    cli._approve(Path.cwd(), "run", "Proceed?", approval="strict",
+    cli._approve("run", "Proceed?", approval="strict",
                  as_json=sys.argv[1] == "True", preview=lambda: "Checked plan")
 except cli.typer.Exit as exc:
     sys.exit(exc.exit_code)
@@ -534,6 +516,7 @@ except cli.typer.Exit as exc:
 
 
 def test_json_approval_cannot_prompt_into_a_log(commands, monkeypatch):
+    _strict(commands)
     checked = _check()
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "_prompt_stderr", lambda: False)
@@ -546,6 +529,7 @@ def test_json_approval_cannot_prompt_into_a_log(commands, monkeypatch):
 
 
 def test_terminal_plan_cannot_clear_or_reorder_the_screen(commands, monkeypatch):
+    _strict(commands)
     goal = "one\x1b[2Jtwo\rthree\u202efour\nApprove run?"
     checked = _check("--goal", goal)
     assert checked["goal"] == goal
@@ -590,54 +574,6 @@ def test_a_run_records_its_approval(commands: Project, monkeypatch: pytest.Monke
     assert "Approval: strict, approved via the terminal" in shown.output
 
 
-def _under_claude_code(monkeypatch: pytest.MonkeyPatch, *, refuses: bool = True) -> None:
-    """comitia run by Claude Code, whose own setup comitia would refuse under `strict`."""
-    agent = AgentProcess(30, AIToolID.CLAUDE, ("claude",), Path("/"))
-    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
-    monkeypatch.setattr(host, "nearest_agent", lambda: agent)
-    if refuses:
-        monkeypatch.setattr(host, "refusal", lambda *_args, **_kwargs: "no ask rule here")
-
-
-def test_under_host_an_agents_own_permission_flow_approves_the_run(
-    commands: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan_id = _check()["plan_id"]
-    _under_claude_code(monkeypatch)
-
-    result = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-
-    assert result.exit_code == 0, result.output
-    state = store.find_run(commands.root, 1).read_state()
-    assert state["approved_via"] == "the host's own permission flow (Claude Code)"
-    assert state["approval"] == "host"
-
-
-def test_under_host_the_terminal_still_asks(
-    commands: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(cli, "_confirm", lambda question: False)
-
-    declined = runner.invoke(
-        cmd.app, ["run", "review", "--material", "PRD.md", "--plan", _check()["plan_id"]]
-    )
-
-    assert declined.exit_code == cli.EXIT_NOT_APPROVED
-    assert store.run_ids(commands.root) == []
-
-
-def test_under_host_nobody_to_ask_is_refused_and_told_of_none(commands: Project) -> None:
-    plan_id = _check()["plan_id"]
-
-    result = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-
-    assert result.exit_code == cli.EXIT_NOT_APPROVED
-    flat = " ".join(result.output.split())
-    assert "no terminal and no coding agent" in flat and "Set `approval: none`" in flat
-    assert store.run_ids(commands.root) == []
-
-
 def test_under_none_nobody_is_asked_even_in_a_terminal(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -651,71 +587,30 @@ def test_under_none_nobody_is_asked_even_in_a_terminal(
 
     assert result.exit_code == 0, result.output
     state = store.find_run(commands.root, 1).read_state()
-    assert state["approved_via"] == "approval: none (.comitia.yml)"
-
-
-def test_under_host_an_agent_dismisses_without_the_ask_rule(
-    commands: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(cli, "_confirm", lambda question: True)
-    assert (
-        runner.invoke(
-            cmd.app, ["run", "review", "--material", "PRD.md", "--plan", _check()["plan_id"]]
-        ).exit_code
-        == 0
-    )
-    monkeypatch.setattr(cli, "_interactive", lambda: False)
-    _under_claude_code(monkeypatch)
-
-    result = runner.invoke(cmd.app, ["dismiss", "F2", "--note", "Panels stay."])
-
-    assert result.exit_code == 0, result.output
-    commands.write(".comitia.yml", "approval: strict\n")
-    refused = runner.invoke(cmd.app, ["dismiss", "F1", "--note", "Not now."])
-    assert refused.exit_code == cli.EXIT_NOT_APPROVED and "no ask rule here" in refused.output
-
-
-def test_check_warns_of_a_refused_run_only_under_strict(
-    commands: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("CLAUDECODE", "1")
-    monkeypatch.setattr(host, "_invocation", lambda: ("/proj/.venv/bin/comitia", "uv"))
-    assert _check()["warnings"] == []
-    _strict(commands)
-    warning = _check()["host_warning"]
-    assert "would be refused" in warning
+    assert state["approved_via"] == "direct run command"
 
 
 def test_a_refused_plan_starts_nothing(commands: Project) -> None:
     text = (commands.root / "recipes/review.yml").read_text()
-    commands.write("recipes/review.yml", text.replace("[anthropic, google]", "[anthropic]"))
+    commands.write("recipes/review.yml", text + "require_blocked: [reads_outside_workspace]\n")
 
     checked = runner.invoke(cmd.app, ["check", "review", "--material", "PRD.md"])
     ran = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", "unapproved"])
 
     assert checked.exit_code == cli.EXIT_REFUSED and ran.exit_code == cli.EXIT_REFUSED
-    assert "outside the requested providers" in ran.output
+    assert "cannot keep its reads inside" in ran.output
     assert "To run exactly this plan" not in checked.output
 
 
-def test_dismissing_needs_the_author(commands: Project, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(cli, "_confirm", lambda question: True)
-    runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", _check()["plan_id"]])
+def test_dismiss_without_a_reason_or_second_prompt(commands, monkeypatch):
+    _reviewed(commands, monkeypatch)
+    _strict(commands)
     monkeypatch.setattr(cli, "_interactive", lambda: False)
-
-    by_agent = runner.invoke(cmd.app, ["dismiss", "F2", "--note", "not needed"])
+    result = runner.invoke(cmd.app, ["dismiss", "F2"])
+    assert result.exit_code == 0 and _dismissals(commands) == {"F2": ""}
     noted = runner.invoke(cmd.app, ["note", "F1", "--text", "named an owner"])
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    by_author = runner.invoke(cmd.app, ["dismiss", "f2", "--note", "Panels stay."])
-    shown = runner.invoke(cmd.app, ["report"])
-
-    assert by_agent.exit_code == cli.EXIT_NOT_APPROVED
     assert noted.exit_code == 0 and "stays open until a check finds evidence" in noted.output
-    assert by_author.exit_code == 0
-    assert "Panels stay." in shown.output
-    assert "named an owner" in shown.output
+    assert "named an owner" in runner.invoke(cmd.app, ["report"]).output
 
 
 def _reviewed(commands: Project, monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -743,7 +638,7 @@ def _dismissals(commands: Project) -> dict[str, str | None]:
     }
 
 
-def test_one_approval_dismisses_several_findings_for_one_reason(
+def test_dismiss_several_findings_for_one_reason(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = _reviewed(commands, monkeypatch)
@@ -751,9 +646,7 @@ def test_one_approval_dismisses_several_findings_for_one_reason(
     result = runner.invoke(cmd.app, ["dismiss", "F1", "F2", "F3", "--note", "Out of scope."])
 
     assert result.exit_code == 0, result.output
-    [question] = asked
-    assert question.startswith("Dismiss these 3 findings?")
-    assert "F2 “Panels are out of scope”: Out of scope." in question
+    assert not asked
     assert _dismissals(commands) == dict.fromkeys(["F1", "F2", "F3"], "Out of scope.")
 
 
@@ -762,14 +655,16 @@ def test_a_file_dismisses_each_finding_with_its_own_note(
 ) -> None:
     asked = _reviewed(commands, monkeypatch)
     listed = commands.write(
-        "dismiss.txt", "# why each one goes\nF1: Owned since March.\n\nf3: Not this release.\n"
+        "dismiss.txt", "# why each one goes\nF1: Owned since March.\nF2\nf3: Not this release.\n"
     )
 
     result = runner.invoke(cmd.app, ["dismiss", "--from-file", str(listed)])
 
     assert result.exit_code == 0, result.output
-    assert len(asked) == 1
-    assert _dismissals(commands) == {"F1": "Owned since March.", "F3": "Not this release."}
+    assert not asked
+    assert _dismissals(commands) == {
+        "F1": "Owned since March.", "F2": "", "F3": "Not this release."
+    }
 
 
 @pytest.mark.parametrize(
@@ -777,7 +672,6 @@ def test_a_file_dismisses_each_finding_with_its_own_note(
     [
         (["F1", "F8", "F9", "--note", "x"], "No finding F8, F9 in run 1; nothing was changed."),
         (["F1", "f1", "--note", "x"], "F1 given more than once."),
-        (["F1"], "Give one or more finding IDs with --note TEXT, or --from-file PATH."),
     ],
 )
 def test_a_batch_with_a_problem_changes_nothing(
@@ -874,7 +768,8 @@ def test_a_recipe_for_a_job_no_builtin_covers(commands: Project) -> None:
             ],
         ).output
     )
-    assert plan["goal"] == "Assess each option." and plan["refusals"]
+    assert plan["goal"] == "Assess each option." and not plan["refusals"]
+    assert plan["run_command"]
 
 
 def _git(root: Path, *arguments: str) -> None:
@@ -1108,22 +1003,6 @@ outputs: {answers: {type: responses, source: participants}}
     assert any("Choose an explicit Grok Build model" in reason for reason in plan.refusals)
 
 
-@pytest.mark.parametrize("approval", ["host", "strict"])
-def test_cli_requires_approval_outside_grok_build(
-    commands: Project, monkeypatch: pytest.MonkeyPatch, approval: str
-) -> None:
-    commands.write(".comitia.yml", f"approval: {approval}\n")
-    plan_id = _check()["plan_id"]
-    agent = AgentProcess(42, AIToolID.GROK, ("cursor-agent",), commands.root)
-    monkeypatch.setattr(host, "nearest_agent", lambda: agent)
-    monkeypatch.setattr(host, "under_agent", lambda env=None: True)
-
-    result = runner.invoke(cmd.app, ["run", "review", "--material", "PRD.md", "--plan", plan_id])
-    assert result.exit_code == cli.EXIT_NOT_APPROVED
-    assert "cannot verify Grok Build's approval" in result.output
-    assert store.run_ids(commands.root) == []
-
-
 def test_text_report_escapes_controls_only_on_the_terminal(project, monkeypatch, capsys):
     from test_runner import prepare
     from test_synthesis import BUNDLE, reply
@@ -1172,3 +1051,89 @@ def test_rebuild_refuses_waiting_human_turn(project):
     assert result.exit_code != 0 and "PRIVATE" not in result.output
     assert "finished" in json.loads(result.output)["error"]
     assert run.report_html.read_bytes() == before
+
+
+def test_an_invalid_participant_is_named_once(project: Project) -> None:
+    project.write(
+        "recipes/bad.yml",
+        "participants:\n  c: {tool: claude, effort: turbo}\n"
+        "exchange: {type: independent}\noutputs: {x: {source: participants, type: responses}}\n",
+    )
+
+    result = runner.invoke(cmd.app, ["check", "bad", "--material", "PRD.md"])
+
+    assert "participants.c.effort" in result.output
+    assert "at least 1 item" not in result.output
+
+
+def test_a_file_comitia_may_not_use_is_named_with_what_to_do(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from comitia import cli
+
+    def refuse() -> None:
+        raise PermissionError(1, "Operation not permitted", "/home/me/.comitia/projects/p")
+
+    from comitia import commands
+
+    monkeypatch.setattr(commands, "app", refuse)
+    for argv, stream in ((["comitia", "check", "x"], "err"), (["comitia", "--json"], "out")):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as stopped:
+            cli.main()
+        assert stopped.value.code == cli.EXIT_ERROR
+        said = getattr(capsys.readouterr(), stream)
+        assert "/home/me/.comitia/projects/p" in said and "outside the sandbox" in said
+        assert "Traceback" not in said
+    assert json.loads(said)["error"].startswith("comitia was not allowed")
+
+
+def test_repeated_quotes_and_deletions_only_match_a_changed_passage():
+    before = "left x right x"
+    after = "left x right y"
+    assert fd.check_evidence("deletion", "x", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "x", current=before, prior=after)[0]
+    assert not fd.check_evidence("quote", "x", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "left", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "x", current="x2", prior="x1")[0]
+    assert not fd.check_evidence("deletion", "x", current="x2", prior="x1")[0]
+
+
+def test_contiguous_diff_hunks_can_verify_one_quote():
+    after = _diff("+one\n", "+two\n").replace("@@ -1 +1 @@\n+two", "@@ -2 +2 @@\n+two")
+    assert fd.check_evidence("quote", "one two", current=after, prior=_diff("+one\n"))[0]
+
+
+def test_moved_diff_context_is_not_an_addition_or_deletion():
+    before = _diff(" still here\n+old\n")
+    after = _diff(" other context\n+new\n")
+    assert not fd.check_evidence("deletion", "still here", current=after, prior=before)[0]
+    assert not fd.check_evidence("quote", "other context", current=after, prior=before)[0]
+    assert fd.check_evidence("quote", "new", current=after, prior=before, file="README.md")[0]
+    assert not fd.check_evidence("quote", "new", current=after, prior=before, file="other")[0]
+
+
+def test_common_unchanged_word_is_not_evidence_between_two_edits():
+    text = "x " * 400
+    assert not fd.check_evidence(
+        "quote", "x", current=f"start {text}end", prior=f"left {text}right"
+    )[0]
+
+
+def test_unchanged_deletion_does_not_verify_distant_context():
+    before = _diff("-marker\n+old\n")
+    after = before + "@@ -55 +55 @@\n marker\n+extra\n"
+    assert not fd.check_evidence("quote", "marker", current=after, prior=before)[0]
+
+
+def test_diff_file_identity_keeps_quotes_and_nested_path_names():
+    before = _diff("+alpha\n")
+    after = _diff("+beta\n").replace("+++ b/README.md", r'+++ "b/caf\303\251.md"')
+    assert fd.check_evidence("quote", "beta", current=after, prior=before, file="café.md")[0]
+    nested = _diff("+beta\n").replace("README.md", "test b/example.md")
+    assert fd.check_evidence(
+        "quote", "beta", current=nested, prior=before, file="test b/example.md"
+    )[0]

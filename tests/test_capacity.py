@@ -99,7 +99,7 @@ def test_fixed_seats_and_synthesizer_share_one_pool(project, quota):
     assert "Limiting window" in plan.render(p)
     assert p.preview()["capacity"]["pools"] and "capacity" not in p.dump()
     api.preview_capacity.assert_called_once()
-    assert contract.parse(contract.render(p.spec)) == p.spec
+    assert "providers:" not in contract.render(p.spec)
     quota["grok"] = 77
     refreshed, _ = check(project)
     assert refreshed.plan_id == p.plan_id
@@ -119,7 +119,7 @@ def test_recheck_wont_reseat_after_approval(project, quota):
     assert proposed.plan_id != approved.plan_id
     for resuming in (False, True):
         checked = plan.recheck(approved, inputs, preflight=enforced, resuming=resuming)
-        assert any("exceeds current quota" in error for error in checked.refusals)
+        assert not checked.refusals
     assert records.verify_plan(run).seat("first").tool == "grok"
 
 
@@ -139,27 +139,50 @@ def test_resume_counts_only_unfinished_calls_and_keeps_original_assignment(proje
     assert len(targets) == 1 and targets[0].workflow == capacity.REVIEW_WORKFLOW
 
 
-def test_provider_allowlist_applies_before_quota_probe(project, quota):
+def test_legacy_providers_do_not_exclude_candidates(project, quota):
     p, _ = check(project, PANEL.replace("[xai, google, openai]", "[xai, openai]"))
-    assert not p.refusals and p.seat("first").tool == "grok"
+    assert not p.refusals and p.providers is None
     targets = api.preview_capacity.call_args.args[0]
-    assert all(t.tool is not api.AIToolID.ANTIGRAVITY_CLI for t in targets)
+    assert any(t.tool is api.AIToolID.ANTIGRAVITY_CLI for t in targets)
 
 
-def test_allocation_limit_refuses_instead_of_sampling(project, quota, monkeypatch):
+def test_allocation_search_samples_without_changing_seat_count(project, quota, monkeypatch):
     monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 1)
     p, _ = check(project)
-    assert "Compared 0 of 2 allocations" in plan.render(p)
-    assert any("exceed the exact preview limit" in reason for reason in p.refusals)
+    assert "Compared 1 of 2 allocations" in plan.render(p)
+    assert not p.refusals and p.max_sessions == 14
 
 
-def test_candidate_requires_verified_pool_but_fixed_recipes_skip_probes(project, quota):
+def test_large_assignment_is_repeatable_and_honors_explicit_counts(project, quota, monkeypatch):
+    monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 17)
+    role = (
+        "{tool: grok, model: grok-4.7, "
+        "capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}"
+    )
+    text = "participants:\n" + "".join(f"  reader{i}: {role}\n" for i in range(17))
+    text += (
+        "attempts: 5\nexchange: {type: discussion, max_rounds: 21}\n"
+        "outputs: {record: {source: exchange, type: transcript}}\n"
+    )
+    first, _ = check(project, text)
+    second, _ = check(project, text)
+    assert not first.refusals
+    assert first.capacity.total_allocations == 2**17
+    assert first.capacity.searched_allocations == 17
+    assert len(first.participants) == 17 and first.max_sessions == 17 * 21 * 5
+    assert first.plan_id == second.plan_id
+    with pytest.raises(ValueError):
+        contract.parse(text.replace("attempts: 5", "attempts: 0"))
+
+
+def test_low_quota_is_advisory_and_fixed_recipes_skip_probes(project, quota):
     p, _ = project.plan()
     assert p.capacity is None
     api.preview_capacity.assert_not_called()
     quota.update({"grok": 0, "antigravity-cli": 0})
-    refused, _ = check(project)
-    assert any("verified headroom" in reason for reason in refused.refusals)
+    low, _ = check(project)
+    assert not low.refusals and low.capacity.exceeded
+    assert "exceeds current quota" in plan.render(low)
 
 
 def test_approved_assignment_is_probed_before_each_dispatch(project, quota, monkeypatch):
@@ -180,10 +203,19 @@ outputs: {views: {type: responses, source: participants}}
     measure.assert_called_once()
     other = engine.prepare(project.root, p, inputs)
     quota["grok"] = 0
-    assert runner.execute(other, ask=script)["status"] == "failed"
-    assert records.Ledger(other).data["calls"] == {}
-    assert runner.report(other)["actions"] == ["report", "resume"]
-    assert len(script.prompts) == 1
+    script.answers.append("still works")
+    assert runner.execute(other, ask=script)["status"] == "done"
+    assert "Quota is low" in str(runner.report(other)["diagnostics"])
+    assert len(script.prompts) == 2
+
+
+def test_unavailable_readings_use_the_configured_binding(project, quota):
+    api.preview_capacity.side_effect = OSError("quota disconnected")
+    proposed, _ = check(project)
+    assert not proposed.refusals and proposed.seat("first").tool == "grok"
+    assert "Quota probe failed" in plan.render(proposed)
+    before = capacity.before_launch(proposed.seat("first"), project.root, "review")
+    assert before.status == "unknown"
 
 
 def test_human_candidate_and_empty_model_are_invalid():
@@ -202,8 +234,8 @@ def test_missing_alternative_quota_is_explained(project, quota):
     p, _ = check(
         project, PANEL.replace("antigravity-cli, model: gemini-4-neon", "codex, model: gpt-6")
     )
-    assert p.refusals
-    assert "first · codex · gpt-6 · No verified model mapping" in plan.render(p)
+    assert not p.refusals and p.seat("first").tool == "codex"
+    assert "No verified model mapping" in plan.render(p)
 
 
 def test_skip_releases_quota_before_browser_approval(project, quota):
@@ -221,8 +253,7 @@ outputs: {views: {type: responses, source: participants}}
     quota["grok"] = 0
     page = web.Service(project.root, can_approve=True, preflight=enforced, spawn=lambda _: None)
     ref = str(run.id)
-    with pytest.raises(web.ApiError, match="quota"):
-        page.resumption(ref, "retry")
+    assert page.resumption(ref, "retry")["resume_work"]["max_sessions"] == 1
     from comitia import service
 
     preview = page.resumption(ref, "skip")
@@ -258,7 +289,7 @@ def test_shared_samples_do_not_serialize_other_providers(project, quota):
     assert list(answers) == ["first", "second", "third"] and len(seen) == 2
 
 
-def test_exhausted_speaker_releases_synthesis_quota(project, quota):
+def test_retry_accounts_for_speaker_and_synthesis_quota(project, quota):
     from comitia import service
 
     text = """participants:
@@ -282,10 +313,11 @@ outputs:
     run.update_state(status="stopped")
     quota.update({"grok": 0, "antigravity-cli": 0})
     dry = service.preview_resume(run, preflight=enforced)
-    assert dry["todo"] == [] and dry["max_sessions"] == 0 and not dry["refusals"], dry
+    assert dry["todo"] == ["response-analyst", "synthesis"] and dry["max_sessions"] == 2
+    assert not dry["refusals"] and "Quota" in str(dry["changes"])
+    quota.update({"grok": 100, "antigravity-cli": 100})
     service.resume(run, lambda _: "terminal", preflight=enforced)
-    assert runner.execute(run, ask=Responses())["status"] == "partial"
-    assert runner.report(run)["outputs"]["summary"]["status"] == "missing"
+    assert runner.execute(run, ask=Responses("new", '{"summary":"ok"}'))["status"] == "done"
 
 
 def test_capacity_excludes_a_writer_with_no_selected_material(project, quota):
@@ -312,7 +344,7 @@ outputs:
         goal="go?",
         preflight=enforced,
     )
-    assert supplied.refusals
+    assert not supplied.refusals and supplied.capacity.exceeded
 
 
 def test_capacity_excludes_judging_a_review_with_no_claims(project, quota):
@@ -335,10 +367,20 @@ outputs:
     )
     assert not next_plan.refusals
     assert sum(pool.sessions for pool in next_plan.capacity.pools) == 1
+    changed = contract.parse(spec.model_dump_json().replace('"grok-4.7"', '"custom"'))
+    changed.participants["reader"] = changed.participants["reader"].model_copy(
+        update={"tool": "codex", "capacity_candidates": ()}
+    )
+    for ref in ("last", first.id):
+        fresh, _ = plan.bind(
+            project.root, "panel", changed, material, prior=ref, preflight=enforced
+        )
+        assert not fresh.refusals and fresh.seat("reader").tool == "codex"
+
 
 
 @pytest.mark.parametrize("role", ["synthesizer", "delphi"])
-def test_quota_requires_both_isolation_and_a_verified_pool(project, quota, role):
+def test_quota_cannot_override_missing_isolation(project, quota, role):
     from conftest import fake_preflight
 
     chosen = (
@@ -348,6 +390,7 @@ def test_quota_requires_both_isolation_and_a_verified_pool(project, quota, role)
     if role == "synthesizer":
         text = f"""participants: {{reader: {{human: true}}}}
 exchange: {{type: independent}}
+require_blocked: [reads_outside_workspace]
 synthesizer: {{{chosen}, inputs: [responses]}}
 outputs: {{result: {{type: summary, source: synthesizer}}}}
 """
@@ -359,7 +402,7 @@ outputs: {{result: {{type: aggregate, source: exchange}}}}
     blocked, _ = plan.bind(
         project.root, "quota", contract.parse(text), [], goal="go?", preflight=fake_preflight
     )
-    assert any("isolation" in r and "Remove capacity_candidates" in r for r in blocked.refusals)
+    assert any("cannot keep its reads" in r for r in blocked.refusals)
     api.preview_capacity.assert_not_called()
     # A tool that can enforce both constraints remains eligible.
     possible, _ = check(project, text)
@@ -407,6 +450,7 @@ def test_claude_candidates_respect_isolation_and_shared_limits(project, monkeypa
     if role == "synthesizer":
         recipe = f"""participants: {{reader: {{human: true}}}}
 exchange: {{type: independent}}
+require_blocked: [reads_outside_workspace]
 synthesizer: {{{choice}, inputs: [responses]}}
 outputs: {{result: {{type: summary, source: synthesizer}}}}
 """
@@ -433,10 +477,9 @@ outputs: {{result: {{type: aggregate, source: exchange}}}}
     seat = approved.seat(seats[0])
     assert capacity.before_launch(seat, workspace, "review").status == "available"
     usage["seven_day"] = 100
-    with pytest.raises(capacity.LaunchRefusedError, match="Quota unavailable"):
-        capacity.before_launch(seat, workspace, "review")
-    assert plan.recheck(approved, inputs, preflight=enforced).refusals
-    assert check(project, recipe)[0].refusals
+    assert not capacity.has_headroom(capacity.before_launch(seat, workspace, "review"))
+    assert not plan.recheck(approved, inputs, preflight=enforced).refusals
+    assert not check(project, recipe)[0].refusals
 
 
 @pytest.mark.parametrize("visibility", ["shared", "private"])
@@ -473,5 +516,62 @@ outputs: {{issues: {{source: participants, type: findings}}}}
     run.update_state(status="stopped")
     quota.update({"grok": 0, "antigravity-cli": 0})
     preview = service.preview_resume(run, preflight=enforced)
-    assert bool(preview["refusals"]) == (visibility == "shared")
+    assert not preview["refusals"]
     assert ("judge-peer" in preview["todo"]) == (visibility == "shared")
+
+
+def test_sampling_can_split_identical_choices_across_quota_pools(project, quota, monkeypatch):
+    monkeypatch.setattr(capacity, "MAX_CAPACITY_ALLOCATIONS", 4)
+    quota.update({"grok": 4, "antigravity-cli": 45})
+    role = (
+        "{tool: grok, model: grok-4.7, "
+        "capacity_candidates: [{tool: antigravity-cli, model: gemini-4-neon}]}"
+    )
+    text = "participants:\n" + "".join(f"  reader{i}: {role}\n" for i in range(4))
+    text += (
+        "attempts: 1\nexchange: {type: independent}\n"
+        "outputs: {record: {source: participants, type: responses}}\n"
+    )
+    p, _ = check(project, text)
+    assert not p.capacity.exceeded
+    assert [seat.tool for seat in p.participants].count("grok") == 1
+
+
+def test_exceeded_choices_prefer_the_smallest_shortfall(project, quota):
+    quota.update({"grok": 39, "antigravity-cli": 0})
+    p, _ = check(project)
+    assert not p.refusals and p.capacity.exceeded
+    assert p.seat("first").tool == "grok"
+
+
+def test_large_panel_budget_counts_rounds_without_expanding_them(project, quota):
+    from comitia import service
+
+    text = PANEL.replace("max_rounds: 2", "max_rounds: 1000000")
+    p, inputs = check(project, text)
+    assert not p.refusals and p.max_sessions == 6000002
+    assert sum(pool.sessions for pool in p.capacity.pools) == 4000002
+    run = engine.prepare(project.root, p, inputs)
+    ledger = records.Ledger(run)
+    ledger.begin("lead-0", "lead", "dispatch", 2)
+    ledger.finish("lead-0", value={"to": ["first"], "question": "go?"})
+    run.update_state(status="stopped")
+    work = service.preview_resume(run, preflight=enforced)
+    assert work["max_sessions"] == 5999998
+    assert "reply-1-first (999999 rounds)" in work["todo"]
+
+
+def test_sample_includes_known_available_choices_even_when_one_is_listed_last(project, quota):
+    quota["antigravity-cli"] = 0
+    grok, agy = "tool: grok, model: grok-4.7", "tool: antigravity-cli, model: gemini-4-neon"
+    text = "participants:\n"
+    for i in range(13):
+        primary, backup = (agy, grok) if i == 11 else (grok, agy)
+        text += f"  reader{i}: {{{primary}, capacity_candidates: [{{{backup}}}]}}\n"
+    text += (
+        "attempts: 1\nexchange: {type: independent}\n"
+        "outputs: {record: {source: participants, type: responses}}\n"
+    )
+    p, _ = check(project, text)
+    assert p.capacity.searched_allocations == 4096
+    assert all(seat.tool == "grok" for seat in p.participants)

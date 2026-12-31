@@ -33,6 +33,14 @@ class _ReviewIdentity(BaseModel):
     pr_revisions: list[dict[str, Any]] = Field(default_factory=list)
 
 
+def _review_roles(spec: contract.Recipe) -> dict[str, Any]:
+    """Purpose, identity and authority stay stable across backend changes."""
+    return {
+        name: role.model_dump(exclude={"tool", "model", "effort", "capacity_candidates"})
+        for name, role in spec.effective_roles.items()
+    }
+
+
 def _compatible(
     folder: store.RunFolder,
     old: plan.Plan | _ReviewIdentity,
@@ -52,12 +60,15 @@ def _compatible(
         and old.spec
         and "findings" in old.spec.kinds
         and "findings" in spec.kinds
-        and old.spec.lead == spec.lead
-        and old.spec.effective_roles == spec.effective_roles
+        and old.spec.lead_id == spec.lead_id
+        and (old.spec.lead and old.spec.lead.authority) == (spec.lead and spec.lead.authority)
+        and _review_roles(old.spec) == _review_roles(spec)
         and old.spec.exchange == spec.exchange
         and old.origin == origin
         and (origin is not None or wanted is None or _origins(folder.root, old.material) == wanted)
-        and folder.read_state().get("status") in {"partial", "done"}
+        # An existing child pins a verified generation. Its parent may
+        # currently be recovering an unrelated call.
+        and (wanted is None or folder.read_state().get("status") in {"partial", "done"})
     )
 
 
@@ -184,12 +195,12 @@ def load_prior_evidence(
     old, inputs = records.verify(folder)
     if revisions and not (old.destination or old.pr_revisions):
         raise plan.PlanError("Earlier review lacks PR repository identities. Start a fresh review.")
-    # A verified human-only recheck already pinned both runs and the parent's
+    # A verified recheck already pinned both runs and the parent's
     # seal. Do not try to rediscover their identities from mutable diff sidecars.
     wanted = None if captured_only and captured is not None else _origins(root, items)
     if not _compatible(folder, old, spec, wanted, revisions, origin):
         raise plan.PlanError("Incompatible prior run for these findings")
-    sealed = records.Ledger(folder).snapshot()
+    sealed = records.Ledger(folder).snapshot(captured["digest"] if captured else None)
     if sealed.get("run") != folder.id or sealed.get("plan") != old.plan_id:
         raise plan.PlanError("Prior exchange does not match its review")
     # Recheck sealed evidence and origins, freezing only the approved author overlay.
@@ -286,6 +297,7 @@ class Vote(BaseModel):
     reason: str
     kind: Literal["quote", "deletion"] = "quote"
     text: str = ""
+    file: str | None = None
     matches: list[StrictInt] = Field(default_factory=list)
 
 
@@ -308,7 +320,7 @@ def recheck(
     outcome.run = work.run.id
     current = next(
         (r["value"] for r in reversed(work.rows) if r["kind"] == "artifact"),
-        tuple(work.inputs.material.values()),
+        None,
     )
     votes: dict[str, list[fd.Evidence]] = {}
     disputed: set[str] = set()
@@ -394,6 +406,15 @@ def recheck(
             },
         ]
         targets[who] = earlier
+        # Older human requests must still match the exact prompt already shown.
+        optional = ", file: optional source name"
+        pending = work.data.get("pending") or {}
+        saved = work.data["calls"].get(key, {})
+        if pending.get("key") == key:
+            if optional not in pending["prompt"].partition(visibility.EVIDENCE_HEADER)[0]:
+                optional = ""
+        elif saved.get("prompt_sha") and not saved.get("evidence_sha"):
+            optional = ""
         tasks[who] = partial(
             work.call,
             who,
@@ -402,7 +423,7 @@ def recheck(
             "Compare with the prior revision. Use original_by_finding to locate each finding's "
             "source in originals. Return JSON keyed by finding ID "
             "with {verdict: fixed or open, reason, kind: quote or deletion, "
-            "text: exact relevant evidence}."
+            f"text: exact relevant evidence{optional}}}."
             + (
                 " In each verdict add matches, a list of the 1-based numbers in fresh that "
                 "repeat this issue even if reworded. Only link your own findings. Use [] "
@@ -442,15 +463,31 @@ def recheck(
             if target.status != "open":
                 continue
             target.turns.append(turn)
-            valid, why = fd.check_evidence(
-                vote.kind,
-                vote.text,
-                current=current,
-                prior=tuple(before["origins"][fid].values()),
-            )
-            if vote.verdict == "fixed" and valid:
+            origins = before["origins"][fid]
+            if current is not None:
+                comparisons = [(name, current, old) for name, old in origins.items()]
+            else:
+                comparisons = [
+                    (item.evidence_name, work.inputs.material[item.copy_name], old)
+                    for item, old in zip(work.plan.material, origins.values(), strict=True)
+                ]
+            why: str | None = "unknown source"
+            for name, new, old in comparisons:
+                valid, why = fd.check_evidence(
+                    vote.kind, vote.text, current=new, prior=old,
+                    file=None if vote.file == name else vote.file,
+                )
+                if valid:
+                    break
+            if vote.verdict == "fixed" and why is None:
                 votes.setdefault(fid, []).append(
-                    fd.Evidence(kind=vote.kind, text=vote.text, turn=turn, run=work.run.id)
+                    fd.Evidence(
+                        kind=vote.kind,
+                        text=vote.text,
+                        turn=turn,
+                        run=work.run.id,
+                        file=vote.file or name,
+                    )
                 )
             else:
                 disputed.add(fid)

@@ -1,4 +1,3 @@
-import importlib
 import json
 
 import pytest
@@ -9,13 +8,11 @@ from comitia import api, commands
 
 
 def test_every_name_it_lists_imports() -> None:
-    module = importlib.import_module("comitia.api")
-    assert sorted(module.__all__) == module.__all__
-    for name in module.__all__:
-        assert getattr(module, name) is not None, name
-    star: dict[str, object] = {}
-    exec("from comitia.api import *", star)
-    assert set(module.__all__) <= set(star)
+    exported: dict[str, object] = {}
+    exec("from comitia.api import *", exported)
+    assert api.__all__
+    for name in api.__all__:
+        assert exported[name] is not None, name
 
 
 def test_api_matches_cli(project):

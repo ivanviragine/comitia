@@ -133,7 +133,7 @@ outputs:
             == "waiting"
         )
     pending = runner.report(run)["pending"]
-    assert pending["expires"] == 0
+    assert pending["obsolete"]
     service.resume(run, lambda _: "user")
     assert runner.execute(run, ask=Responses())["status"] == "partial"
     assert records.Ledger(run).data["pending"] is None

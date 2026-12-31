@@ -81,7 +81,11 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
     ("POST", re.compile(r"/api/runs"), lambda s, a, p: s.start(p)),
     ("GET", re.compile(r"/api/runs/(\d+)"), lambda s, a, p: s.run(a[0], poll=p.get("poll") == "1")),
     ("GET", re.compile(r"/api/runs/(\d+)/material"), lambda s, a, p: s.material(a[0])),
-    ("GET", re.compile(r"/api/runs/(\d+)/turns/([^/]+)"), lambda s, a, p: s.turn(a[0], a[1])),
+    (
+        "GET",
+        re.compile(r"/api/runs/(\d+)/turns/([^/]+)"),
+        lambda s, a, p: s.turn(a[0], a[1], _query(p, "source")),
+    ),
     ("POST", re.compile(r"/api/runs/(\d+)/stop"), lambda s, a, p: s.stop(a[0])),
     (
         "GET",
@@ -96,6 +100,11 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         "POST",
         re.compile(r"/api/runs/(\d+)/findings/([^/]+)/dismiss"),
         lambda s, a, p: s.dismiss(a[0], a[1], p),
+    ),
+    (
+        "POST",
+        re.compile(r"/api/runs/(\d+)/findings/([^/]+)/close"),
+        lambda s, a, p: s.dismiss(a[0], a[1], p, close=True),
     ),
     (
         "POST",

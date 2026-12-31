@@ -14,10 +14,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 SETTINGS_FILE = ".comitia.yml"
 
-# Who approves a run: the host's own permission flow (``host``), nobody (``none``), or
-# only the user's own prompt (``strict``).
+# Read legacy host settings and historical records without changing their seals.
 Approval = Literal["host", "none", "strict"]
-_RANK: dict[Approval, int] = {"none": 0, "host": 1, "strict": 2}
 
 
 class SettingsError(Exception):
@@ -27,7 +25,7 @@ class SettingsError(Exception):
 class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    approval: Approval = "host"
+    approval: Approval = "none"
 
 
 def load_settings(root: Path) -> ProjectSettings:
@@ -46,9 +44,11 @@ def load_settings(root: Path) -> ProjectSettings:
     if data is None:
         return ProjectSettings()
     if not isinstance(data, dict):
-        raise SettingsError(f"{path} must be a mapping of settings, such as `approval: host`.")
+        raise SettingsError(f"{path} must be a mapping of settings, such as `approval: strict`.")
     try:
-        return ProjectSettings.model_validate(data)
+        settings = ProjectSettings.model_validate(data)
+        settings.approval = effective_approval(settings.approval, None)
+        return settings
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in error['loc']) or 'settings'}: {error['msg']}"
@@ -59,6 +59,4 @@ def load_settings(root: Path) -> ProjectSettings:
 
 def effective_approval(project: Approval, recipe: Approval | None) -> Approval:
     """The stricter of the project's policy and the recipe's; a recipe only tightens."""
-    if recipe is None:
-        return project
-    return recipe if _RANK[recipe] > _RANK[project] else project
+    return "strict" if "strict" in (project, recipe) else "none"

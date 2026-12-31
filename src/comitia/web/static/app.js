@@ -242,12 +242,24 @@ async function viewNew(mine) {
   const chips = h("div", { class: "chips" });
   const suggestion = h("p", { class: "hint" });
   const browser = h("div", { class: "browser", hidden: true });
-  const showPlan = h("button", { class: "primary", type: "button", onclick: check }, "Show the plan");
+  const showPlan = h("button", { type: "button", onclick: check }, "Show the plan");
+  const startRun = h("button", { class: "primary", type: "button", onclick: () => {
+    try {
+      const input = payload();
+      if (!input.origin) throw Error("Reload and choose an available recipe.");
+      invalidate();
+      approve(undefined, startRun, input, epoch);
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+  }}, "Run now");
 
   function invalidate() {
     ++epoch;
     planBox.replaceChildren();
     problem.hidden = true;
+    startRun.disabled = false;
     showPlan.disabled = false;
     showPlan.textContent = "Show the plan";
   }
@@ -390,6 +402,15 @@ async function viewNew(mine) {
     try {
       const started = await api("POST", "/api/runs", { ...input, plan_id: planId });
       if (mine !== view) return;
+      if (started.confirmation) {
+        starting = form.inert = false;
+        startRun.disabled = false;
+        planBox.replaceChildren(planCard(started.confirmation, {
+          origin:input.origin, onApprove:(id,b) => approve(id,b,input,ticket)
+        }));
+        planBox.scrollIntoView({behavior:"smooth", block:"nearest"});
+        return;
+      }
       refreshRecent();
       location.hash = `#/run/${started.run}`;
     } catch (error) {
@@ -478,12 +499,12 @@ async function viewNew(mine) {
     h("label",{class:"field"},h("span",{},"Parameters · JSON"),
       h("input",{value:state.params,oninput:e=>{state.params=e.target.value;invalidate();}})),
     ),
-    h("div", { class: "row" }, showPlan, h("span", { class: "hint" }, "Starts no model. You approve the plan before anything runs.")),
+    h("div", { class: "row" }, startRun, showPlan),
     problem,
   );
 
   if (!show(mine, page(
-    head("New run", "Choose a recipe and provide a goal or material. Nothing runs until you approve the plan."),
+    head("New run", "Choose a recipe and provide a goal or material. Preview the plan whenever you like."),
     warning ? h("p", { class: "notice" }, warning) : null,
     form, planBox,
   ))) return;
@@ -529,8 +550,8 @@ function planCard(result, { onApprove, origin }) {
       refused
         ? h("span", { class: "hint" }, "Change the recipe or the tools' setup, then show the plan again.")
         : result.can_approve
-          ? h("span", { class: "hint" }, `Runs exactly this plan: at most ${plan.max_sessions} sessions on your own accounts. If anything changes first, it asks again.`)
-          : h("span", { class: "hint" }, "This plan requires approval from a terminal. Start comitia ui in your terminal."),
+          ? h("span", { class: "hint" }, `Runs exactly this plan: at most ${plan.max_sessions} sessions on your own accounts. If the inputs change, review the new plan.`)
+          : h("span", { class: "hint" }, "This page is read-only."),
     ),
   );
 }
@@ -580,7 +601,7 @@ async function viewSetup(mine) {
   if (mine !== view) return;
   const host = project.host;
   const strict = project.approval === "strict";
-  const configured = host.skill_installed && (!strict || host.asks_before_runs);
+  const configured = host.skill_installed;
   const mark = (ok, yes, no) => h("p", { class: "row" }, h("span", { class: `dot ${ok ? "done" : "failed"}` }), ok ? yes : no);
   const result = h("div", {});
   const button = h("button", { class: configured ? "" : "primary", type: "button" },
@@ -612,23 +633,14 @@ async function viewSetup(mine) {
       h("h3", {}, "Use it from Claude Code"),
       h("p", { class: "muted" }, "Ask Claude Code to review a document or convene a panel. Check the plan before starting."),
       mark(host.skill_installed, "The current discuss skill is installed.", "Install or update the discuss skill in this project."),
-      strict ? mark(host.asks_before_runs, "Claude Code prompts for approval and blocks wrapped commands.",
-        "Set up the approval rules and hook before using strict mode from Claude Code.")
-        : h("p", { class: "small" }, project.approval === "none"
-          ? "This project allows unattended runs. Existing host rules still apply."
-          : "Claude Code uses its own permission settings. A recipe can require strict approval."),
+      h("p", { class: "small" }, strict ? "Confirm once before starting a run." : "Runs start directly unless the recipe requests confirmation."),
       mark(host.on_path, "Comitia is on PATH.", host.install_help),
       h("div", {}, button),
       result,
-      h("p", { class: "hint" }, "Claude Code applies a project's rules only after you accept its trust dialog there, so open it in this project once."),
     ),
     h("section", { class: "card stack" },
       h("h3", {}, "This page"),
-      mark(project.can_approve,
-        project.from_terminal
-          ? "You started this page in a terminal and can approve runs here."
-          : "You can approve runs here unless the plan requires strict approval. Start comitia ui in your terminal for strict plans.",
-        "Start comitia ui in your terminal to approve actions under the current policy."),
+      mark(project.can_approve, "You can start runs here.", "This page is read-only."),
       h("dl", { class: "kv" },
         h("dt", {}, "Project"), h("dd", {}, h("code", {}, project.root)),
         h("dt", {}, "Runs are kept in"), h("dd", {}, h("code", {}, project.store)),
@@ -707,7 +719,7 @@ function loadWorkspace() {
     project = data;
     document.title = `comitia · ${data.name}`;
     label.textContent = data.root;
-    note.textContent = "Start comitia ui in your terminal to approve runs and dismiss findings under this policy.";
+    note.textContent = "This page is read-only.";
     note.hidden = data.can_approve;
     return data;
   }).catch(error => {

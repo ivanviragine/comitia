@@ -83,3 +83,29 @@ def test_seat_named_owner_cannot_cite_the_callers_initial_draft():
         visibility.row("v1", "owner", "artifact", "revision"),
     ]
     assert visibility.own_turns(rows, "owner") == {"v1"}
+
+
+def test_invalid_reference_keeps_valid_neighbors_provisional(project):
+    from comitia import findings, service
+
+    run = prepare(project, REVIEW)
+    items = [
+        {"title": "first", "severity": "advice"},
+        {"title": "second", "severity": "blocker", "turns": ["another-speaker"]},
+        {"title": "third", "severity": "advice"},
+    ]
+    assert runner.execute(run, ask=Responses(json.dumps(items), "{"))["status"] == "partial"
+    data = runner.report(run)
+    assert "claim 2 (invalid turn reference)" in str(data["diagnostics"])
+    claims = data["outputs"]["views"]["value"]
+    assert [c["title"] for c in claims] == ["first", "third"]
+    assert all(c["provisional"] for c in claims)
+    assert not records.Ledger(run).reviewed
+    findings.dismiss(run, "F2", "third is fine")
+    service.resume(run, lambda _: "terminal")
+    del items[1]["turns"]
+    assert runner.execute(run, ask=Responses(json.dumps(items)))["status"] == "done"
+    by_id = findings.load(run)
+    assert by_id.get("F2").title == "third" and by_id.get("F2").status == "dismissed"
+    assert by_id.get("F3").title == "second" and by_id.get("F3").status == "open"
+    assert all(not c.provisional for c in by_id.findings)

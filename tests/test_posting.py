@@ -166,7 +166,7 @@ def test_mismatched_confirmation_is_refused_with_fresh_preview(reviewed, monkeyp
         assert "Nothing was posted" in result.output and f"--confirm {fresh}" in result.output
 
 
-def test_posting_needs_approval_and_is_recorded(
+def test_confirmed_digest_posts_once_without_a_terminal(
     reviewed: tuple[Project, dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project, _live = reviewed
@@ -178,26 +178,14 @@ def test_posting_needs_approval_and_is_recorded(
 
     monkeypatch.setattr(posting, "_gh", gh)
 
-    # An agent with nothing to ask the user cannot post.
+    project.write(".comitia.yml", "approval: strict")
+    monkeypatch.setattr(cli, "_confirm", pytest.fail)
     monkeypatch.setattr(cli, "_interactive", lambda: False)
     preview = json.loads(runner.invoke(cmd.app, ["post", "--json"]).output)
     assert not preview["posted"] and not sent
     confirm = ["post", "--confirm", preview["digest"]]
-    refused = runner.invoke(cmd.app, confirm)
-    assert refused.exit_code == cli.EXIT_NOT_APPROVED and sent == []
-
-    # In a terminal the user sees the whole post, and declining sends nothing.
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(cli, "_confirm", lambda question: False)
-    declined = runner.invoke(cmd.app, confirm)
-    assert declined.exit_code == cli.EXIT_NOT_APPROVED and sent == []
-    assert "Comment on app/tokens.py line 11:" in declined.output
-
-    monkeypatch.setattr(cli, "_confirm", lambda question: True)
-    monkeypatch.setattr(cli, "_prompt_stderr", lambda: True)
     posted = runner.invoke(cmd.app, [*confirm, "--json"])
     assert posted.exit_code == 0, posted.output
-    assert "Comment on app/tokens.py line 11:" in posted.stderr
     result = json.loads(posted.stdout)
     assert result["posted"] and result["url"].endswith("pullrequestreview-1")
     [(arguments, payload)] = sent
@@ -216,7 +204,7 @@ def test_posting_needs_approval_and_is_recorded(
 
     folder = store.find_run(project.root, "last")
     [entry] = posting.posts(folder)
-    assert entry["approved_via"] == "the terminal" and entry["digest"] == result["digest"]
+    assert entry["approved_via"] == "--confirm" and entry["digest"] == result["digest"]
     assert entry["findings"] == ["F1", "F2"] and entry["comments"] == 1
     # Previewing again shows the previous delivery.
     again = posting.compose(project.root, folder)
@@ -273,7 +261,7 @@ def test_the_page_posts_only_what_it_showed(
     assert shown["pr"] == 12 and shown["findings"] == ["F1", "F2"] and len(shown["comments"]) == 1
     assert "#### `app/tokens.py` line 11" in shown["markdown"]
     # A page that was not started from a terminal can look, not post.
-    with pytest.raises(web.ApiError, match="terminal"):
+    with pytest.raises(web.ApiError, match="read-only"):
         viewer.post("1", {"digest": shown["digest"]})
     # What goes out is what was shown: a pull request that moved is a different post.
     live["text"] = DIFF + "+one more line\n"
@@ -288,7 +276,7 @@ def test_the_page_posts_only_what_it_showed(
     )
     assert done["url"].endswith("pullrequestreview-2") and "comments" not in sent[0]
     [entry] = service.run("1")["posts"]
-    assert entry["findings"] == ["F2"] and entry["approved_via"] == "the page (approval: host)"
+    assert entry["findings"] == ["F2"] and entry["approved_via"] == "page confirmation"
 
 
 def test_post_preview_escapes_terminal_controls_without_changing_the_body():

@@ -11,7 +11,7 @@ from contextlib import contextmanager, suppress
 from typing import Any
 
 from comitia import locking, store, visibility
-from comitia.plan import Inputs, Plan, PlanError, _hash, has_contribution
+from comitia.plan import Inputs, Plan, PlanError, _hash, attempts_left, has_contribution
 from comitia.settings import Approval, effective_approval
 
 
@@ -111,6 +111,8 @@ class Ledger:
             raise store.StoreError("Invalid run ledger")
         request = self.data.get("pending")
         if isinstance(request, dict) and isinstance(request.get("prompt"), str):
+            if request.pop("expires", None) == 0:
+                request["obsolete"] = True
             self._restrict_saved_prompt(request)
 
     def _restrict_saved_prompt(self, request: dict[str, Any]) -> None:
@@ -139,7 +141,7 @@ class Ledger:
                 own = visibility.own_turns(rows, "owner")
                 if not own:
                     request.update(
-                        expires=0, prompt="No contribution to cite. Resume without a reply."
+                        obsolete=True, prompt="No contribution to cite. Resume without a reply."
                     )
                     return
                 old = ", ".join(sorted(own | {"v0"}))
@@ -163,11 +165,11 @@ class Ledger:
             except store.StoreError:
                 # Show the waiting state without displaying an unverifiable prompt.
                 return dict(
-                    request, expires=0, instructions=None, prompt=WRITER_DAMAGED, blocked=True
+                    request, instructions=None, prompt=WRITER_DAMAGED, blocked=True
                 )
             return dict(
                 request,
-                expires=0,
+                obsolete=True,
                 instructions=None,
                 prompt="No synthesis is needed. Resume without a reply.",
             )
@@ -193,9 +195,7 @@ class Ledger:
         # final audience check and write. Never hold this over a provider call.
         gate = self.run.path / ".handoff"
         if self.data["pending"] is not None or not gate.exists():
-            with locking.exclusive(
-                gate, cancel=self.cancel, timeout=locking.HANDOFF_TIMEOUT_SECONDS
-            ):
+            with locking.exclusive(gate, cancel=self.cancel):
                 store.write_json(self.path, self.data)
         else:
             store.write_json(self.path, self.data)
@@ -217,6 +217,14 @@ class Ledger:
             if call["state"] == "started" and plan.seat(call["role"]).tool != "human"
         ]
 
+    def reviewer_family(self, plan: Plan, who: str) -> str | None:
+        """Prefer the actual claim session, including an unknown custom model."""
+        sessions = self.data["calls"].get(f"claims-{who}", {}).get("sessions")
+        if sessions and "route" in sessions[-1]:
+            family: str | None = sessions[-1]["route"]["family"]
+            return family
+        return plan.seat(who).family
+
     def begin(
         self, key: str, role: str, phase: str, limit: int, *, attempt_id: str | None = None
     ) -> None:
@@ -224,13 +232,16 @@ class Ledger:
         attempts = call.get("attempts", 0)
         if call.get("state") == "started":
             raise store.StoreError(f"{key} has an uncertain outcome. No automatic replay.")
-        if call.get("state") == "committed" or attempts >= limit:
+        if call.get("state") == "committed" or attempts_left(call, limit) <= 0:
             raise store.StoreError(f"{key} cannot run again")
         # Keep observed session metadata across retries, never rejected answers.
         self.data["calls"][key] = {
             "role": role,
             "phase": phase,
             "attempts": attempts + 1,
+            "retry_from": call.get("retry_from", 0),
+            **({"final_only": True} if call.get("final_only") else {}),
+            **{k: call[k] for k in ("provisional", "gaps", "fragment_sha") if k in call},
             "sessions": call.get("sessions", []),
             "attempt_ids": list(call.get("attempt_ids", [])) + ([attempt_id] if attempt_id else []),
             "refused_ids": list(call.get("refused_ids", [])),
@@ -269,6 +280,10 @@ class Ledger:
         call = self.data["calls"][key]
         if call["state"] != "started":
             raise store.StoreError("No pending attempt")
+        if not error:
+            call.pop("provisional", None)
+            call.pop("gaps", None)
+            call.pop("fragment_sha", None)
         call.update(
             state="failed" if error else "committed",
             value=copy.deepcopy(value),
@@ -277,6 +292,35 @@ class Ledger:
             **copy.deepcopy(metadata),
         )
         self.save()
+
+    @property
+    def retryable(self) -> set[str]:
+        """A human handoff or an uncertain dispatch is a different decision from a retry."""
+        if self.data["pending"] is not None:
+            return set()
+        return {
+            key for key, call in self.data["calls"].items()
+            if call["state"] == "failed" and call.get("failure_code") != "uncertain"
+        }
+
+    def reopen(self, turns: dict[str, Any]) -> None:
+        """Keep the previous generation readable by children already bound to it."""
+        sealed = self.data.get("sealed")
+        if not sealed:
+            return
+        current = self.snapshot()
+        # A repair may withdraw a provisional claim with notes. Never recycle its ID.
+        last_id = self.data.get("last_finding", 0)
+        for row in current["records"]:
+            if row["kind"] == "claims":
+                last_id = max(last_id, int(row["id"][1:]))
+        self.data["last_finding"] = last_id
+        self.data.setdefault("history", {})[sealed["digest"]] = dict(
+            sealed, incomplete=self.incomplete, reviewed=self.reviewed, turns=turns
+        )
+        self.data["previous"] = sealed["digest"]
+        self.data["sealed"] = None
+        self.data["outputs"] = {}
 
     @property
     def incomplete(self) -> bool:
@@ -317,6 +361,10 @@ class Ledger:
             "providers": plan.providers,
             "visibility": plan.visibility,
         }
+        if self.data.get("previous"):
+            # A successful reviewer returning no findings can change coverage
+            # without adding any rows to the sealed exchange.
+            body.update(incomplete=self.incomplete, reviewed=self.reviewed)
         sealed = {"body": body, "digest": digest(body)}
         if self.data["sealed"] and self.data["sealed"] != sealed:
             # Pre-fix v2 workers used a null audience for revision reasons.
@@ -337,8 +385,13 @@ class Ledger:
         self.save()
         return sealed
 
-    def snapshot(self, expected: str | None = None) -> dict[str, Any]:
+    def generation(self, expected: str | None = None) -> tuple[dict[str, Any], bool, bool]:
         sealed = self.data.get("sealed")
+        earlier = expected is not None and (
+            not isinstance(sealed, dict) or sealed.get("digest") != expected
+        )
+        if earlier:
+            sealed = self.data.get("history", {}).get(expected)
         if (
             not isinstance(sealed, dict)
             or not isinstance(sealed.get("body"), dict)
@@ -346,4 +399,11 @@ class Ledger:
             or (expected is not None and expected != sealed["digest"])
         ):
             raise store.StoreError("Missing or changed exchange")
-        return dict(copy.deepcopy(sealed["body"]))
+        body = dict(copy.deepcopy(sealed["body"]))
+        if earlier:
+            coverage = body if "reviewed" in body else sealed
+            return body, coverage["reviewed"], coverage["incomplete"]
+        return body, self.reviewed, self.incomplete
+
+    def snapshot(self, expected: str | None = None) -> dict[str, Any]:
+        return self.generation(expected)[0]

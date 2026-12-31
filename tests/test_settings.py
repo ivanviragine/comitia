@@ -15,10 +15,10 @@ def _write(root: Path, text: str) -> Path:
     return path
 
 
-def test_no_file_means_host(tmp_path: Path) -> None:
-    assert load_settings(tmp_path).approval == "host"
+def test_no_file_means_none(tmp_path: Path) -> None:
+    assert load_settings(tmp_path).approval == "none"
     _write(tmp_path, "")
-    assert load_settings(tmp_path).approval == "host"
+    assert load_settings(tmp_path).approval == "none"
 
 
 def test_the_file_sets_the_preset(tmp_path: Path) -> None:
@@ -50,8 +50,8 @@ def test_an_invalid_file_is_an_error_naming_it(tmp_path: Path, text: str, proble
 @pytest.mark.parametrize(
     ("project", "recipe", "effective"),
     [
-        ("none", "host", "host"),
-        ("host", "none", "host"),
+        ("none", "host", "none"),
+        ("host", "none", "none"),
         ("strict", "none", "strict"),
         ("none", None, "none"),
         ("host", "strict", "strict"),

@@ -29,7 +29,6 @@ from comitia.recipe import AgentConfig, catalog_identity
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
 
 PLAN_VERSION = 2
-FILE_LIST_LIMIT = 300
 READ_ONLY = frozenset({RestrictionChannel.FILE_EDITS, RestrictionChannel.SHELL_WRITES})
 PERSONA_INSTRUCTIONS = "instructions.md"
 SKILL_FILE = "SKILL.md"
@@ -98,14 +97,22 @@ class PlanSeat(_Model):
     # MCP servers the seat gets for this run; their tools are pre-approved.
     mcp: list[McpItem] = Field(default_factory=list)
 
+    # Crossby built-ins are separate from recipe-supplied servers and shell commands.
+    inspection: dict[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)
+
     @property
     def needs_file_list(self) -> bool:
-        return (
-            self.tool != "human"
-            and self.role != "synthesizer"
-            and (self.folder == "project" or self.project)
-            and not api.has_search_tool(AIToolID(self.tool), search_commands=self.commands)
-        )
+        return bool(self.inspection and self.inspection["search"] == "inventory")
+
+
+def inspection_methods(info: api.Inspection | None) -> dict[str, str] | None:
+    """Session folders are temporary. Only report how the project can be inspected."""
+    if info is None:
+        return None
+    methods: dict[str, str] = {"git": info.git, "search": info.search}
+    if info.server:
+        methods["server"] = info.server
+    return methods
 
 
 class Plan(_Model):
@@ -136,8 +143,6 @@ class Plan(_Model):
     turn_timeout: float
     max_sessions: int
     refusals: list[str] = Field(default_factory=list)
-    # What the plan cannot say but does not refuse for, such as a route it cannot read
-    # when the recipe asks for no `providers`.
     warnings: list[str] = Field(default_factory=list)
     # A consultation or panel: who leads, the most messages it may send the others,
     # and in a panel whether each sees the others' replies.
@@ -214,6 +219,81 @@ def _hash(plan: Plan) -> str:
     body.pop("plan_id")
     canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]
+
+
+class _Route(_Model):
+    inspection: dict[str, str] | None = None
+    version: str | None = None
+    family: str | None
+    companies: list[str]
+    route_source: str | None
+
+
+class Observations(_Model):
+    """Observed routes and versions. Never persist the project inputs here."""
+
+    routes: list[_Route]
+    notices: list[tuple[int, str]]
+
+    @classmethod
+    def capture(cls, plan: Plan) -> Observations:
+        return cls(
+            routes=[
+                _Route(
+                    family=s.family,
+                    companies=s.companies,
+                    route_source=s.route_source,
+                    version=s.version,
+                    inspection=s.inspection,
+                )
+                for s in plan.seats
+            ],
+            notices=[
+                (i, note)
+                for i, note in enumerate(plan.warnings)
+                if ": its route cannot be determined" in note
+            ],
+        )
+
+    def restore(self, fresh: Plan, plan_id: str) -> Plan | None:
+        """Accept the original plan only when every other bound input still matches."""
+        if len(self.routes) != len(fresh.seats):
+            return None
+        original = fresh.model_copy(deep=True)
+        for seat, route in zip(original.seats, self.routes, strict=True):
+            seat.inspection = route.inspection
+            if "version" in route.model_fields_set:
+                seat.version = route.version
+            seat.family = route.family
+            seat.companies = route.companies
+            seat.route_source = route.route_source
+        original.companies = sorted({c for s in original.seats for c in s.companies})
+        original.warnings = [
+            w for w in fresh.warnings if ": its route cannot be determined" not in w
+        ]
+        for i, notice in self.notices:
+            if not 0 <= i <= len(original.warnings):
+                return None
+            if ": its route cannot be determined" not in notice:
+                return None
+            original.warnings.insert(i, notice)
+        original.plan_id = plan_id
+        return original if _hash(original) == plan_id else None
+
+
+def matches(saved: Plan, fresh: Plan) -> bool:
+    restored = Observations.capture(saved).restore(fresh, saved.plan_id)
+    return restored is not None and restored.dump() == saved.dump()
+
+
+def checked_plan(fresh: Plan, plan_id: str) -> Plan | None:
+    if plan_id == fresh.plan_id:
+        return fresh
+    try:
+        data = store.shown_routes(Path(fresh.root), plan_id)
+        return Observations.model_validate(data).restore(fresh, plan_id)
+    except (ValueError, store.StoreError):
+        return None
 
 
 def _display_path(path: Path, root: Path) -> str:
@@ -404,9 +484,15 @@ def _mcp(root: Path, participant: AgentConfig) -> tuple[dict[str, dict[str, Any]
     return chosen, items
 
 
-def load_mcp(root: Path, plan: Plan) -> dict[str, dict[str, dict[str, Any]]]:
+def load_mcp(
+    root: Path, plan: Plan, remaining: set[str] | None = None
+) -> dict[str, dict[str, dict[str, Any]]]:
     """Each seat's MCP servers for a run, only if they are still what its plan showed."""
-    wanted = {seat.id: seat.mcp for seat in plan.seats if seat.mcp}
+    wanted = {
+        seat.id: seat.mcp
+        for seat in plan.seats
+        if seat.mcp and (remaining is None or seat.id in remaining)
+    }
     if not wanted:
         return {}
     defined = mcp_servers(root)
@@ -434,7 +520,8 @@ def _write_skills(folder: Path, skills: dict[str, dict[str, str]]) -> tuple[Path
 
 
 def workspace_for(
-    seat_id: str, tool: AIToolID, *, root: Path, own_folder: Path | None, inputs: Inputs
+    seat_id: str, tool: AIToolID, *, root: Path, own_folder: Path | None, inputs: Inputs,
+    inspection_root: Path | None = None,
 ) -> Any:
     """The crossby workspace a seat answers from.
 
@@ -453,6 +540,11 @@ def workspace_for(
                 tempfile.TemporaryDirectory(prefix=".skills-", dir=own_folder.parent)
             )
             skills = _write_skills(Path(staging), captured)
+        servers = {
+            name: MCPServerConfig(**entry) for name, entry in inputs.mcp.get(seat_id, {}).items()
+        }
+        if inspection_root is not None:
+            servers = api.inspection_servers(tool, inspection_root, servers)
         return api.provision(
             api.OwnedWorkspaceSpec(
                 path=own_folder,
@@ -460,10 +552,7 @@ def workspace_for(
                 instructions=inputs.instructions.get(seat_id),
                 skills=skills,
                 files=inputs.persona_files.get(seat_id, {}),
-                mcp_servers={
-                    name: MCPServerConfig(**entry)
-                    for name, entry in inputs.mcp.get(seat_id, {}).items()
-                },
+                mcp_servers=servers,
             )
         )
 
@@ -484,7 +573,6 @@ def _seat(
     home: Path | None,
     refusals: list[str],
     warnings: list[str],
-    restricted: bool,
     skills: list[SkillItem] | None = None,
     mcp: list[McpItem] | None = None,
     quota_stack: ExitStack | None = None,
@@ -499,8 +587,9 @@ def _seat(
     # the recipe asks for one, the seat may still read the project.
     project = own and not isolated
     # Asked for in the recipe; it takes effect only on a tool that needs it to search.
-    wanted = seat.search_commands
-    seat_required = required - {RestrictionChannel.SHELL_WRITES} if wanted else required
+    wanted = seat.search_commands and seat.tool is not AIToolID.ANTIGRAVITY_CLI
+    inspect = root.resolve() if not isolated and role == "participant" else None
+    inspection = None
     try:
         if seat.tool is AIToolID.GROK and seat.effort is not None and not seat.model:
             raise ValueError("Choose an explicit Grok Build model to set reasoning effort.")
@@ -513,6 +602,7 @@ def _seat(
                 root=root,
                 own_folder=Path(scratch) / "seat" if own else None,
                 inputs=inputs,
+                inspection_root=inspect if RestrictionChannel.MCP_TOOLS not in required else None,
             )
             if own:
                 lifetime.callback(api.cleanup, workspace)
@@ -521,22 +611,16 @@ def _seat(
             try:
                 found = api.route(seat.tool, seat.model, project=workspace.path, env=env, home=home)
                 family, companies, source = found.family, list(found.companies), found.source
-            except api.RouteError as exc:
-                if restricted:
-                    # The recipe limits the companies: an unknown route might break that limit.
-                    refusals.append(f"{seat_id}: its route cannot be determined: {exc}.")
-                else:
-                    warnings.append(
-                        f"{seat_id}: its route cannot be determined ({exc}), so this plan "
-                        "cannot say which companies it reaches."
-                    )
+            except (api.RouteError, OSError):
+                warnings.append(f"{seat_id}: its route cannot be determined. Provider unknown.")
 
             probe = AskRequest(
                 backend=CliBackend(tool=seat.tool, model=seat.model, effort=seat.effort),
                 prompt="preflight",
                 workspace=workspace,
                 timeout_seconds=timeout,
-                require_blocked=seat_required,
+                require_blocked=required,
+                inspection_root=inspect,
                 readable_dirs=(root.resolve(),) if project else (),
                 allow_search_commands=wanted,
             )
@@ -544,6 +628,7 @@ def _seat(
             if paths is not None and not report.unmet:
                 paths.append(workspace.path)
         version = report.provenance.installed_version
+        inspection = inspection_methods(report.inspection)
         restrictions = {item.channel.value: item.state.value for item in report.restrictions}
         for item in report.unmet:
             what = (
@@ -590,6 +675,7 @@ def _seat(
         folder="own" if own else "project",
         project=project and not reads_blocked,
         commands=commands,
+        inspection=inspection,
         reads=reads,
         instructions_sha=digest,
         restrictions=dict(sorted(restrictions.items())),
@@ -620,9 +706,9 @@ def _preview(text: str, limit: int = 100) -> str:
 
 
 _APPROVAL_MEANS: dict[str, str] = {
-    "host": "the host's own permission flow decides",
+    "host": "legacy host setting",
     "none": "runs without asking",
-    "strict": "only your own prompt counts",
+    "strict": "confirm once on the terminal or page",
 }
 
 
@@ -705,10 +791,12 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
             names = ", ".join(api.company_name(company) for company in seat.companies)
             lines.append(f"    sends the material to: {names}  [{seat.route_source}]")
         else:
-            lines.append("    sends the material to: could not be determined")
+            lines.append("    sends the material to: unknown")
         lines.append(f"    can read: {seat.reads}")
-        if seat.needs_file_list:
-            lines.append(f"    receives up to {FILE_LIST_LIMIT} project paths for navigation")
+        if access := seat.inspection:
+            lines.append(f"    built-in inspection: Git {access['git']}, search {access['search']}")
+            if seat.needs_file_list:
+                lines.append("    receives a path to the full project inventory")
         for skill in seat.skills:
             lines.append(
                 f"    skill: {skill.name} from {skill.path} "
@@ -734,12 +822,7 @@ def render(plan: Plan, instructions: Mapping[str, str] | None = None) -> str:
     reached = (
         ", ".join(api.company_name(company) for company in plan.companies) or "none determined"
     )
-    asked = (
-        f" (the recipe asks for: {', '.join(plan.providers)})"
-        if plan.providers is not None
-        else " (the recipe lists no `providers`)"
-    )
-    lines.append(f"Companies the material reaches: {reached}{asked}")
+    lines.append(f"Companies the material reaches: {reached}")
     lines.append(f"Required blocks: {', '.join(plan.require_blocked)}")
     lines.append(
         f"Sessions: at most {plan.max_sessions}, each up to {_duration(plan.turn_timeout)}"
@@ -762,6 +845,7 @@ def terminal_lines(lines: Iterable[str]) -> str:
 
 class Recheck(BaseModel):
     refusals: list[str]
+    quota_warning: str | None = None
     requires_new_plan: bool = False
     versions: dict[str, str | None] = Field(default_factory=dict)
 
@@ -797,27 +881,34 @@ def recheck(
         approved_plan=plan,
         approved_inputs=inputs,
         previous_calls=calls,
-        captured_only=resuming and bool(plan.seats) and all(s.tool == "human" for s in plan.seats),
+        captured_only=resuming,
     )
     errors = list(fresh.refusals)
     current = effective_approval(plan.approval, approved)
     if effective_approval(current, fresh.approval) != current:
         errors.append("Required approval changed. Check again.")
     fresh.approval = plan.approval
-    versions: dict[str, str | None] = {}
-    if resuming:
-        # Only installed version drift may be reapproved. Check every other bound field.
-        for old, new in zip(plan.seats, fresh.seats, strict=False):
-            if new.version != old.version:
-                versions[old.id] = new.version
-                new.version = old.version
-    changed = _hash(fresh) != plan.plan_id
+    versions = {
+        old.id: new.version
+        for old, new in zip(plan.seats, fresh.seats, strict=False)
+        if new.version != old.version
+    }
+    changed = not matches(plan, fresh)
     # A failed probe can itself change the hash. Only diagnose input drift
     # when the new preflight otherwise succeeded.
     requires_new_plan = changed and not errors
     if changed:
-        errors.append("Approved inputs or routes changed")
-    return Recheck(refusals=errors, versions=versions, requires_new_plan=requires_new_plan)
+        errors.append("Approved inputs changed")
+    warning = None
+    if fresh.capacity and plan.format != "delphi":
+        if fresh.capacity.exceeded:
+            warning = "Quota may be too low for the estimated usage. Trying the selected tools."
+        elif fresh.capacity.unknown:
+            warning = "Quota or expected usage is unknown. Trying the selected tools."
+    return Recheck(
+        refusals=errors, versions=versions,
+        requires_new_plan=requires_new_plan, quota_warning=warning,
+    )
 
 
 def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
@@ -828,6 +919,11 @@ def has_contribution(spec: contract.Recipe, turns: Iterable[str]) -> bool:
     return any(k != "synthesis" for k in turns)
 
 
+def attempts_left(call: dict[str, Any], allowance: int) -> int:
+    """The current recovery gets its own allowance, while usage counts every attempt."""
+    return allowance + int(call.get("retry_from", 0)) - int(call.get("attempts", 0))
+
+
 def schedule(
     spec: contract.Recipe,
     seats: list[PlanSeat],
@@ -835,8 +931,10 @@ def schedule(
     prior: int | None,
     calls: dict[str, Any] | None = None,
     prior_evidence: dict[str, Any] | None = None,
+    *,
+    repeats: dict[str, int] | None = None,
 ) -> dict[str, str]:
-    """Possible call IDs and their occupants. Committed choices narrow the upper bound."""
+    """Possible call IDs and occupants. Count unstarted rounds once when budgeting."""
     seen = calls or {}
 
     def exhausted(key: str, who: str) -> bool:
@@ -845,7 +943,7 @@ def schedule(
             return False
         if call.get("state") == "started" and spec.roles[who].human:
             return False
-        return bool(call.get("skip") or call.get("attempts", 0) >= spec.attempts)
+        return bool(call.get("skip") or attempts_left(call, spec.attempts) <= 0)
 
     slots: dict[str, str] = {}
     lead, rounds = spec.lead_id, spec.exchange.max_rounds
@@ -860,20 +958,27 @@ def schedule(
                 key = f"lead-{n}"
                 slots[key] = lead
                 dispatch = seen.get(key, {}).get("value") or {}
-                if "final" in dispatch or n == rounds or exhausted(key, lead):
+                if (
+                    "final" in dispatch or seen.get(key, {}).get("final_only")
+                    or n == rounds or exhausted(key, lead)
+                ):
                     break
-                for who in dispatch.get("to", members):
-                    slots[f"reply-{n}-{who}"] = who
+                current = {f"reply-{n}-{who}": who for who in dispatch.get("to", members)}
+                slots.update(current)
+                if repeats is not None and key not in seen:
+                    repeats.update(dict.fromkeys(current, rounds - n))
+                    repeats[key] = rounds - n
+                    slots[f"lead-{rounds}"] = lead
+                    break
         else:
             for n in range(rounds):
                 if spec.exchange.type == "critique":
                     reviser = spec.exchange.reviser
                     assert reviser
-                    for who in members:
-                        if who != reviser:
-                            slots[f"critique-{n}-{who}"] = who
+                    current = {f"critique-{n}-{who}": who for who in members if who != reviser}
                     key = f"v{n + 1}"
-                    slots[key] = reviser
+                    current[key] = reviser
+                    slots.update(current)
                     if exhausted(key, reviser):
                         # A failed revision returns before the closing verdict.
                         lead = None
@@ -890,6 +995,9 @@ def schedule(
                         < spec.exchange.minimum
                     ):
                         break
+                if repeats is not None and current.keys().isdisjoint(seen):
+                    repeats.update(dict.fromkeys(current, rounds - n))
+                    break
             if lead:
                 slots["closing-lead"] = lead
     contributors = {who for k, who in slots.items() if not exhausted(k, who)}
@@ -937,6 +1045,27 @@ def schedule(
         if not has_contribution(spec, possible):
             del slots["synthesis"]
     return slots
+
+
+def unfinished(plan: Plan, inputs: Inputs, calls: dict[str, Any]) -> set[str]:
+    """A completed role may still owe a later vote or synthesis."""
+    from comitia.records import Ledger
+
+    assert plan.spec
+    rows = None
+    if plan.source is not None:
+        parent = Ledger(store.find_run(Path(plan.root), plan.source))
+        rows = parent.snapshot(plan.source_digest)["records"]
+    slots = schedule(
+        plan.spec, plan.seats, rows, plan.prior, calls, inputs.prior_evidence, repeats={}
+    )
+    return {
+        who
+        for key, who in slots.items()
+        if (call := calls.get(key, {})).get("state") != "committed"
+        and not call.get("skip")
+        and attempts_left(call, plan.spec.attempts) > 0
+    }
 
 
 def bind(
@@ -1008,11 +1137,13 @@ def bind(
             )
         folder = store.find_run(root, source)
         parent, _ = verify(folder)
-        if control.turn_state(folder)[0] != "owner":
-            raise PlanError("Cannot reuse a source during a private turn.")
         assert parent.spec
         ledger = Ledger(folder)
-        snapshot = ledger.snapshot()
+        pinned_digest = approved_plan.source_digest if approved_plan else None
+        archived = pinned_digest in ledger.data.get("history", {})
+        if not archived and control.turn_state(folder)[0] != "owner":
+            raise PlanError("Cannot reuse a source during a private turn.")
+        snapshot, reviewed, incomplete = ledger.generation(pinned_digest)
         source_rows = snapshot["records"]
         if (
             snapshot["plan"] != parent.plan_id
@@ -1045,15 +1176,14 @@ def bind(
             )
         ):
             raise PlanError("Cannot establish a blind human reviewer")
-        if not ledger.reusable:
+        if approved_plan is None and not ledger.reusable:
             raise PlanError("Source has no completed contributions to reuse")
-        incomplete = ledger.incomplete
         if spec.synthesizer:
             supplied = {row["kind"] for row in snapshot["records"]}
             # A successful review can legitimately yield an empty list of claims.
             empty_review = (
                 "claims" in spec.synthesizer.inputs
-                and ledger.reviewed
+                and reviewed
                 and (parent.format == "independent" or parent.visibility == "shared")
             )
             visible = {r["kind"] for r in visibility.synthesizer_view(spec, snapshot["records"])}
@@ -1113,8 +1243,7 @@ def bind(
     except (ValueError, SettingsError) as exc:
         raise PlanError(str(exc)) from exc
     if captured_only:
-        # A human-only resume has no live workspace consumer. The run's plan,
-        # inputs and material copies were verified before this recheck.
+        # records.verify already checked the original material and captured inputs.
         assert approved_plan is not None and approved_inputs is not None
         items, texts = approved_plan.material, approved_inputs.material
         revisions = (
@@ -1138,7 +1267,7 @@ def bind(
         or source is not None
         or len(items) != 1
         or revisions
-        or diffs.source(root, items[0].path) is not None
+        or (not captured_only and diffs.source(root, items[0].path) is not None)
     ):
         raise PlanError("An integration requires one local file, an origin and a launch key")
     if spec.exchange.type == "critique" and source is None and len(items) != 1:
@@ -1167,14 +1296,12 @@ def bind(
         from comitia.records import saved_approval
 
         # Use the resolved plan. The recipe alone omits inherited restrictions.
-        if parent.providers is not None and (
-            spec.providers is None or set(spec.providers) - set(parent.providers)
-        ):
-            raise PlanError("Source provider restriction must be preserved")
         approval = effective_approval(approval, saved_approval(folder, parent))
         required = required.union(RestrictionChannel(c) for c in parent.require_blocked)
     refusals: list[str] = []
     warnings: list[str] = []
+    if spec.providers is not None and (not approved_plan or approved_plan.providers is None):
+        warnings.append("Ignoring the legacy providers list. Destinations depend on each tool.")
     if incomplete:
         warnings.append("Some source contributions are missing. This run will remain partial.")
     seats: list[PlanSeat] = []
@@ -1185,6 +1312,14 @@ def bind(
         if warning := visibility.exchange_warning(spec, visible):
             warnings.append(warning)
         speakers[contract.SYNTHESIZER_ID] = spec.synthesizer
+    remaining = set(speakers)
+    if captured_only:
+        assert approved_plan and approved_inputs
+        remaining = unfinished(approved_plan, approved_inputs, previous_calls or {})
+        inputs.instructions = approved_inputs.instructions
+        inputs.skills = approved_inputs.skills
+        inputs.persona_files = approved_inputs.persona_files
+        inputs.mcp = load_mcp(root, approved_plan, remaining)
     flexible = {who for who, role in speakers.items() if role.capacity_candidates}
     groups: list[list[capacity.Option]] = []
     preview = None
@@ -1192,12 +1327,12 @@ def bind(
         for who, role in speakers.items():
             is_synthesizer = who == contract.SYNTHESIZER_ID
             label = "synthesizer" if is_synthesizer else "participant"
-            if role.instructions:
-                if captured_only:
-                    assert approved_inputs is not None
-                    inputs.instructions[who] = approved_inputs.instructions[who]
-                else:
-                    inputs.instructions[who] = _instructions(root, role.instructions)
+            if who not in remaining:
+                assert approved_plan
+                groups.append([capacity.Option(approved_plan.seat(who))])
+                continue
+            if role.instructions and not captured_only:
+                inputs.instructions[who] = _instructions(root, role.instructions)
             if role.tool is None:
                 groups.append(
                     [
@@ -1232,16 +1367,26 @@ def bind(
             )
             skills: list[SkillItem] = []
             servers: list[McpItem] = []
-            if role.persona:
-                inputs.instructions[who], inputs.persona_files[who] = _persona(root, participant)
-            if role.skills:
-                inputs.skills[who], skills = _skills(root, participant)
-            if role.mcp:
-                inputs.mcp[who], servers = _mcp(root, participant)
+            if captured_only:
+                assert approved_plan
+                recorded = approved_plan.seat(who)
+                skills, servers = recorded.skills, recorded.mcp
+            else:
+                if role.persona:
+                    inputs.instructions[who], inputs.persona_files[who] = _persona(
+                        root, participant
+                    )
+                if role.skills:
+                    inputs.skills[who], skills = _skills(root, participant)
+                if role.mcp:
+                    inputs.mcp[who], servers = _mcp(root, participant)
+            saved = approved_plan.seat(who) if approved_plan else None
             isolated = (
-                is_synthesizer
-                or RestrictionChannel.READS_OUTSIDE_WORKSPACE in required
+                RestrictionChannel.READS_OUTSIDE_WORKSPACE in required
                 or spec.exchange.type == "delphi"
+                or (parent is not None and parent.format == "delphi")
+                # Keep previously isolated writers inside their approved folder on resume.
+                or (saved is not None and saved.folder == "own" and not saved.project)
             )
             blocked = (
                 required.union({RestrictionChannel.READS_OUTSIDE_WORKSPACE})
@@ -1263,7 +1408,9 @@ def bind(
                 variants = list(dict.fromkeys(choices))
                 # Never change the approved occupant on resume, or attribute a
                 # recheck or extracted finding to a different reviewer.
-                fixed = approved_plan or (parent if who != contract.SYNTHESIZER_ID else None)
+                fixed = approved_plan or (
+                    parent if prior is None and who != contract.SYNTHESIZER_ID else None
+                )
                 if fixed:
                     pinned = fixed.seat(who)
                     variants = [
@@ -1294,20 +1441,18 @@ def bind(
                     home=None,
                     refusals=errors,
                     warnings=notes,
-                    restricted=spec.providers is not None,
                     skills=skills,
                     mcp=servers,
                     quota_stack=stack if flexible else None,
                     paths=paths,
                 )
-                if spec.providers is not None and set(seat.companies) - set(spec.providers):
-                    errors.append(f"{who}: provider route outside the requested providers")
                 group.append(capacity.Option(seat, paths[0] if paths else None, errors, notes))
             groups.append(group)
 
         chosen = tuple(group[0] for group in groups)
         if flexible:
             calls_so_far = previous_calls or {}
+            repeats: dict[str, int] = {}
             slots = schedule(
                 spec,
                 [item.seat for item in chosen],
@@ -1315,6 +1460,7 @@ def bind(
                 prior,
                 calls_so_far,
                 inputs.prior_evidence,
+                repeats=repeats,
             )
             # Keep the approved upper bound stable, but do not reserve quota
             # for calls the captured inputs already rule out.
@@ -1329,7 +1475,7 @@ def bind(
             demand: dict[str, dict[str, int]] = {}
             for key, who in slots.items():
                 call = calls_so_far.get(key, {})
-                left = spec.attempts - call.get("attempts", 0)
+                left = attempts_left(call, spec.attempts) * repeats.get(key, 1)
                 if (
                     speakers[who].human
                     or call.get("state") == "committed"
@@ -1340,9 +1486,7 @@ def bind(
                 kind = capacity.workflow(spec.exchange.type, key)
                 counts = demand.setdefault(who, {})
                 counts[kind] = counts.get(kind, 0) + left
-            chosen, preview = capacity.allocate(
-                groups, flexible, demand, refusals, pinned=approved_plan is not None
-            )
+            chosen, preview = capacity.allocate(groups, demand, refusals)
         for selected in chosen:
             seats.append(selected.seat)
             if not flexible:
@@ -1351,7 +1495,10 @@ def bind(
     exchange_type = spec.exchange.type
     rounds = 1 if exchange_type == "independent" else spec.exchange.max_rounds
 
-    by_role = Counter(schedule(spec, seats, source_rows, prior).values())
+    by_role: Counter[str] = Counter()
+    repeats = {}
+    for key, who in schedule(spec, seats, source_rows, prior, repeats=repeats).items():
+        by_role[who] += repeats.get(key, 1)
 
     def sessions(seat: PlanSeat) -> int:
         return 0 if seat.tool == "human" else by_role[seat.id]
@@ -1377,7 +1524,7 @@ def bind(
         material=items,
         seats=seats,
         companies=sorted({c for s in seats for c in s.companies}),
-        providers=list(spec.providers) if spec.providers is not None else None,
+        providers=approved_plan.providers if approved_plan else None,
         require_blocked=sorted(c.value for c in required),
         turn_timeout=spec.turn_timeout,
         lead=spec.lead_id,

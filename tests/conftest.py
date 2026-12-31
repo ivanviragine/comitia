@@ -122,31 +122,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
     home.mkdir()
     monkeypatch.setenv(store.HOME_ENV, str(tmp_path / "comitia-home"))
     monkeypatch.setattr(service.api, "preflight", fake_preflight)
-    # The simulated terminal must not inherit its test runner’s host markers.
-    monkeypatch.delenv("AI_AGENT", raising=False)
-    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
-    monkeypatch.delenv("CODEX_SANDBOX", raising=False)
-    monkeypatch.delenv("CLAUDECODE", raising=False)
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    # As when an agent runs the plain command Claude Code's rule matches, in a
-    # Claude Code started in this project, on a machine with no managed settings.
-    monkeypatch.setattr(host, "_invocation", lambda: ("/usr/local/bin/comitia", "/bin/zsh"))
-    monkeypatch.setattr(
-        host,
-        "_host",
-        lambda: host.Host(root.resolve()) if os.environ.get("CLAUDECODE") == "1" else None,
-    )
-    monkeypatch.setattr(host, "_MANAGED", ())
-    # No agent above the tests unless one says so; Claude Code's own checks still apply.
-    # Nor any unread parent: the tests' answers never depend on what runs them.
-    monkeypatch.setattr(host, "nearest_agent", lambda: None)
-    monkeypatch.setattr(host, "agent_ancestors", lambda: ())
-    monkeypatch.setattr(host, "_parents_unreadable", lambda: False)
-    monkeypatch.setattr(host, "under_agent", lambda env=None: False)
-    # setup never touches the real Codex configuration.
-    monkeypatch.setattr(host, "setup_codex", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(host, "setup_antigravity", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(host, "setup_cursor", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(host, "on_path", lambda: True)
     monkeypatch.chdir(root)
     made = Project(root, home)

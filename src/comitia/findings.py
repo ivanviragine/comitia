@@ -1,14 +1,17 @@
 """Findings: one point a participant raises, with an identity that lasts from run to run.
 
-A finding keeps its ID, its verdicts and any dismissal across runs. It becomes
-resolved only with evidence this module checks against the run's own copy of
-the material; a participant (or the author's agent) saying "fixed" never counts.
+Findings keep their IDs and author decisions across runs. Automatic resolution
+requires verified evidence. An author can also record a manual closure.
 """
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
+from contextlib import suppress
+from difflib import SequenceMatcher
+from itertools import count, zip_longest
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,8 +21,6 @@ from comitia import locking, store
 
 Status = Literal["open", "resolved", "dismissed"]
 Severity = Literal["blocker", "advice"]
-# Shorter quotes match too easily to be evidence of anything.
-MIN_EVIDENCE_CHARS = 12
 _QUOTE_MARKS = " \t\n\"'`“”‘’…."
 
 
@@ -42,6 +43,7 @@ class Evidence(_Model):
 
     kind: Literal["quote", "deletion"]
     text: str
+    file: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # The turn that said this evidence addresses the finding.
     turn: TurnRef
     run: int
@@ -77,6 +79,7 @@ class Finding(_Model):
     severity: Severity = "advice"
     status: Status = "open"
     first_run: int
+    provisional: bool = Field(default=False, exclude_if=lambda value: not value)
     # A citation on its own does not prove the wording or quotes were replaced.
     refreshed_in: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # True when this run raised it for the first time.
@@ -88,6 +91,7 @@ class Finding(_Model):
     history: list[HistoryEntry] = Field(default_factory=list)
     objections: list[Objection] = Field(default_factory=list)
     dismissal: Dismissal | None = None
+    closure: Note | None = Field(default=None, exclude_if=lambda value: value is None)
     notes: list[Note] = Field(default_factory=list)
     # The words of the material its reviewers quoted the last time they raised it.
     quotes: list[str] = Field(default_factory=list)
@@ -172,8 +176,16 @@ class Outcome(_Model):
             original.notes = finding.notes
             if finding.status == "dismissed" and finding.dismissal:
                 original.status, original.dismissal = finding.status, finding.dismissal
+                original.evidence = None
+                original.closure = None
                 if not any(e.status == "dismissed" for e in original.history):
                     original.history.extend(e for e in finding.history if e.status == "dismissed")
+            if finding.closure and not original.closure:
+                original.status, original.closure = "resolved", finding.closure
+                original.evidence = None
+                original.history.extend(
+                    e for e in finding.history if e.note == "closed by the author"
+                )
             self.findings[index] = original
 
     def get(self, finding_id: str) -> Finding:
@@ -192,73 +204,132 @@ def normalise(text: str) -> str:
     return " ".join(text.split())
 
 
-_DIFF_FILE = re.compile(r"^diff --git ", re.MULTILINE)
-_DIFF_HUNK = re.compile(r"^@@ ", re.MULTILINE)
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def _readings(text: str) -> tuple[str, ...]:
-    """The normalised texts a quote or a deletion is looked for in.
+def _passages(text: str, *, markers: bool, base: bool = False) -> dict[str, str]:
+    """Read a diff as revised files, preserving breaks where lines are missing."""
+    if not re.search(r"^diff --git ", text, re.M) or not re.search(r"^@@ ", text, re.M):
+        return {"": "" if base else normalise(text)}
+    files: dict[str, list[str]] = {}
+    lines: list[str] = []
+    path = ""
+    next_line = None
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            path = line
+            next_line = None
+        elif next_line is None and line.startswith(("--- ", "+++ ")):
+            if line[4:] == "/dev/null":
+                continue
+            path = line[4:].split("\t", 1)[0]
+            if path.startswith('"') and path.endswith('"'):
+                with suppress(ValueError):
+                    path = codecs.escape_decode(path[1:-1].encode())[0].decode()
+            path = path.removeprefix("b/" if line.startswith("+++") else "a/")
+        elif match := _HUNK.match(line):
+            lines = files.setdefault(path, [])
+            start = int(match[1 if base else 2])
+            if next_line is not None and start != next_line:
+                lines.append("\0")
+            next_line = start
+        elif next_line is not None and line[:1] in ("-" if base else "+", " "):
+            lines.append(line if markers else line[1:])
+            next_line += 1
+    return {name: normalise("\n".join(lines)) for name, lines in files.items()}
 
-    Plain material has one reading. A unified diff is read as the text it
-    leaves: once as written, with its markers and headers but without its
-    removed lines, so a quote copied from the diff with its "+" still matches;
-    and once per hunk without line markers, so a quote may wrap across lines
-    of one hunk. Hunk headers keep hunks and files apart in the first reading,
-    so no reading joins them, and text only on removed lines is in neither.
-    """
-    if not (_DIFF_FILE.search(text) and _DIFF_HUNK.search(text)):
-        return (normalise(text),)
-    lines = text.splitlines()
-    readings = [normalise("\n".join(line for line in lines if not line.startswith("-")))]
-    hunks: list[list[str]] = [[]]
-    for line in lines:
-        if line.startswith(("diff --git ", "@@ ")):
-            hunks.append([])
-        elif line[:1] in ("+", " ") and not line.startswith("+++"):
-            hunks[-1].append(line[1:])
-    readings.extend(normalise("\n".join(hunk)) for hunk in hunks if hunk)
-    return tuple(readings)
+
+def _changed(wanted: str, before: str, after: str) -> bool:
+    """An occurrence must overlap an edit, even when another copy survives."""
+    if after == before or wanted not in after:
+        return False
+    if after.count(wanted) > before.count(wanted):
+        return True
+    # Keep each contiguous occurrence as one token. A neighboring character
+    # changing inside the same word does not make an unchanged quote new.
+    parts = re.compile(f"({re.escape(wanted)})| ")
+    old = [part for part in parts.split(before) if part]
+    new = [part for part in parts.split(after) if part]
+    # Trim unchanged runs before matching, especially in generated files.
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    while len(old) > start and len(new) > start and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    old, new = old[start:], new[start:]
+    # Give repeated quotes stable anchors. SequenceMatcher otherwise ignores
+    # a frequent token and mistakes an unchanged block for one large edit.
+    def anchors(tokens: list[str]) -> list[str | int]:
+        occurrences = count()
+        return [next(occurrences) if token == wanted else token for token in tokens]
+
+    matcher = SequenceMatcher(None, anchors(old), anchors(new))
+    return any(
+        wanted in new[start:end]
+        for tag, _, _, start, end in matcher.get_opcodes()
+        if tag in {"insert", "replace"}
+    )
 
 
 def check_evidence(
-    kind: str, text: str, *, current: str | tuple[str, ...], prior: str | tuple[str, ...] | None
+    kind: str,
+    text: str,
+    *,
+    current: str | tuple[str, ...],
+    prior: str | tuple[str, ...] | None,
+    file: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Whether ``text`` is real evidence of a change; ``(ok, why not)``.
-
-    ``prior`` is the material as it was when the finding was raised. A quote
-    must be text of the revised material that the earlier material did not
-    have. A deletion must be text the earlier material had and the revised
-    material does not. Unchanged material therefore never yields evidence.
-    """
+    """Verify a contiguous addition or deletion in one file or draft."""
     if prior is None:
         return False, "the earlier run's copy of the material is gone"
-    wanted = normalise(text.strip(_QUOTE_MARKS))
-    if len(wanted) < MIN_EVIDENCE_CHARS:
-        return False, f"the evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-
-    # A phrase must appear in a single file or draft. Joining captures can
-    # manufacture a quote across the boundary between unrelated versions.
-    def readings(sources: str | tuple[str, ...]) -> tuple[str, ...]:
-        if isinstance(sources, str):
-            return _readings(sources)
-        return tuple(item for source in sources for item in _readings(source))
-
-    now, before = readings(current), readings(prior)
-    if now == before:
-        return False, "the material did not change"
+    wanted = normalise(text.strip(_QUOTE_MARKS)) or normalise(text)
+    if not wanted:
+        return False, "missing evidence"
+    if kind not in {"quote", "deletion"}:
+        return False, f"`{kind}` is not a kind of evidence"
+    now = (current,) if isinstance(current, str) else current
+    old = (prior,) if isinstance(prior, str) else prior
+    found = False
+    # A single revised draft may have several cited predecessors.
+    if len(now) == 1:
+        now *= len(old)
+    if len(old) == 1:
+        old *= len(now)
+    for new_text, old_text in zip_longest(now, old, fillvalue=""):
+        markers = wanted.startswith("+")
+        left, right = (old_text, new_text) if kind == "quote" else (new_text, old_text)
+        source, target = (_passages(t, markers=markers) for t in (left, right))
+        for name, passage in target.items():
+            if file and file != name:
+                continue
+            if wanted not in passage:
+                continue
+            found = True
+            before = source.get(name, "")
+            if not _changed(wanted, before, passage):
+                continue
+            if name:
+                # A moving diff window can hide unchanged context. Look for a
+                # real edit on either side before treating that as a fix.
+                base = _passages(right, markers=markers, base=True).get(name, "")
+                removed = _passages(left, markers=markers, base=True).get(name, "")
+                restored = removed.count(wanted) - before.count(wanted)
+                remaining = base.count(wanted) - passage.count(wanted)
+                if restored <= remaining and not _changed(wanted, base, passage):
+                    continue
+            return True, None
     if kind == "quote":
-        if not any(wanted in reading for reading in now):
-            return False, "the quote is not in the revised material"
-        if any(wanted in reading for reading in before):
-            return False, "the quoted text was already in the earlier material"
-        return True, None
-    if kind == "deletion":
-        if not any(wanted in reading for reading in before):
-            return False, "the text cited as deleted was not in the earlier material"
-        if any(wanted in reading for reading in now):
-            return False, "the text cited as deleted is still in the material"
-        return True, None
-    return False, f"`{kind}` is not a kind of evidence"
+        return False, (
+            "the quoted text was already in the earlier material"
+            if found
+            else "the quote is not in the revised material"
+        )
+    return False, (
+        "the text cited as deleted is still in the material"
+        if found
+        else "the text cited as deleted was not in the earlier material"
+    )
 
 
 # -- the author's log --------------------------------------------------------
@@ -283,9 +354,19 @@ def apply_annotations(run: store.RunFolder, outcome: Outcome) -> Outcome:
             continue
         if entry.get("kind") == "dismiss":
             finding.status = "dismissed"
+            finding.closure = None
+            finding.evidence = None
             finding.dismissal = Dismissal(note=str(entry["text"]), at=str(entry["at"]))
             finding.history.append(
                 HistoryEntry(run=run.id, status="dismissed", note="dismissed by the author")
+            )
+        elif entry.get("kind") == "close":
+            finding.status = "resolved"
+            finding.dismissal = None
+            finding.evidence = None
+            finding.closure = Note(text=str(entry["text"]), at=str(entry["at"]))
+            finding.history.append(
+                HistoryEntry(run=run.id, status="resolved", note="closed by the author")
             )
         elif entry.get("kind") == "note":
             finding.notes.append(Note(text=str(entry["text"]), at=str(entry["at"])))
@@ -329,7 +410,21 @@ def _append(run: store.RunFolder, entry: dict[str, Any]) -> None:
         handle.write(line)
 
 
-def dismiss(run: store.RunFolder, finding_id: str, note: str) -> Finding:
+def close(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
+    """Resolve by the author's decision without manufacturing a verifier vote."""
+    from comitia import records
+
+    with records.lease(run):
+        finding = load(run).get(finding_id)
+        if finding.status != "open":
+            raise FindingError(f"{finding.id} is already {finding.status}.")
+        _append(
+            run, {"kind": "close", "finding": finding.id, "text": note.strip(), "at": store.now()}
+        )
+        return load(run).get(finding.id)
+
+
+def dismiss(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
     """Record the author's dismissal; later runs keep the finding dismissed and show it."""
     return dismiss_many(run, [(finding_id, note)])[0]
 
@@ -344,8 +439,6 @@ def dismiss_many(run: store.RunFolder, pairs: list[tuple[str, str]]) -> list[Fin
             raise FindingError("Choose one or more distinct findings.")
         entries = []
         for finding_id, note in pairs:
-            if not note.strip():
-                raise FindingError("A dismissal needs a note saying why.")
             finding = current.get(finding_id)
             if finding.status != "open":
                 raise FindingError(

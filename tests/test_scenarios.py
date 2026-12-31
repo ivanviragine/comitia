@@ -93,76 +93,16 @@ def _installed_version(monkeypatch, version):
     monkeypatch.setattr(service.api, "preflight", updated)
 
 
-@pytest.mark.parametrize("policy", ["host", "strict"])
-def test_hosted_resume_binds_approval_to_version_changes(project, monkeypatch, policy):
-    import shlex
-
+def test_unattended_strict_resume_requires_confirmation(project, monkeypatch):
     from test_runner import prepare
 
-    from comitia import host
-
-    project.write(".comitia.yml", f"approval: {policy}")
-    first, second = prepare(project), prepare(project)
-    for folder in [first, second]:
-        folder.update_state(status="stopped")
-    _installed_version(monkeypatch, "1.0.2")
-
-    launches = []
-    monkeypatch.setattr(host, "under_agent", lambda *args: True)
-    monkeypatch.setattr(host, "agent_name", lambda: "test agent")
-    monkeypatch.setattr(host, "refusal", lambda *args, **kwargs: None)
-    monkeypatch.setattr(host, "approved_via", lambda: "strict ask rule")
-    monkeypatch.setattr(commands, "launch", lambda folder, *args: launches.append(folder.id))
-
-    def invoke(folder, *args):
-        return CliRunner().invoke(commands.app, ["resume", str(folder.id), "--json", *args])
-
-    result = invoke(first)
-    assert result.exit_code == 3
-    message = json.loads(result.stdout)["error"]
-    assert "1.0.0 to 1.0.2" in message
-    confirmation = shlex.split(message.split("\n")[-1])
-    assert len(confirmation) == 2 and confirmation[0] == "--confirm-versions"
-    assert "reader (claude) changed from 1.0.0 to 1.0.2" in message
-    assert all(item in confirmation[1] for item in ("reader", "claude", "1.0.0", "1.0.2"))
-    hidden = confirmation[1].split("reader")[0]
-    assert invoke(first, "--confirm-versions", hidden).exit_code == 3
-    altered = confirmation[1].replace("1.0.2", "1.0.4")
-    assert invoke(first, "--confirm-versions", altered).exit_code == 3
-    assert invoke(second, *confirmation).exit_code == 3
-    _installed_version(monkeypatch, "1.0.3")
-    assert invoke(first, *confirmation).exit_code == 3
-    _installed_version(monkeypatch, "1.0.0")
-    assert invoke(first, *confirmation).exit_code == 3
-    assert not launches
-    for folder in (first, second):
-        assert folder.read_state()["status"] == "stopped"
-        assert "approved_versions" not in folder.read_state()
-    _installed_version(monkeypatch, "1.0.2")
-    assert invoke(first, *confirmation).exit_code == 0
-    assert launches == [first.id]
-    assert first.read_state()["approved_versions"] == {"reader": "1.0.2"}
-
-
-@pytest.mark.parametrize("policy", ["host", "strict"])
-def test_unattended_resume_requires_an_approver_before_offering_confirmation(
-    project, monkeypatch, policy
-):
-    from test_runner import prepare
-
-    from comitia import host
-
-    project.write(".comitia.yml", f"approval: {policy}")
+    project.write(".comitia.yml", "approval: strict")
     folder = prepare(project)
     folder.update_state(status="stopped")
-
     _installed_version(monkeypatch, "1.0.2")
-    monkeypatch.setattr(host, "refusal", lambda *args, **kwargs: "No eligible host")
     result = CliRunner().invoke(commands.app, ["resume", str(folder.id), "--json"])
     assert result.exit_code == 3
-    error = json.loads(result.stdout)["error"]
-    assert ("Nobody here can approve" if policy == "host" else "No eligible host") in error
-    assert "--confirm-versions" not in error
+    assert "requires a terminal" in json.loads(result.stdout)["error"]
     assert folder.read_state()["status"] == "stopped"
 
 

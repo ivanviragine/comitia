@@ -54,6 +54,23 @@ def start_chair(page, service):
     return str(service.runs()["runs"][0]["run"])
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_direct_start_once(browser_page, project, strict):
+    page, service, _ask = browser_page
+    if strict:
+        project.write(".comitia.yml", "approval: strict")
+    page.get_by_text("I’ll lead").click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
+    page.get_by_text("Run now", exact=True).evaluate("button => {button.click(); button.click()}")
+    if strict:
+        approve = page.get_by_text("Approve and run", exact=True)
+        expect(approve).to_be_visible()
+        assert not service.runs()["runs"]
+        approve.click()
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    assert len(service.runs()["runs"]) == 1
+
+
 @pytest.mark.parametrize("immediate", [False, True])
 def test_chair(browser_page, immediate):
     page, service, ask = browser_page
@@ -351,7 +368,7 @@ def test_composer_locks_during_preflight(browser_page):
     expect(page.locator(".compose")).to_have_js_property("inert", False)
 
 
-def test_fallback_and_expired(browser_page):
+def test_fallback_and_late_reply(browser_page):
     from comitia import records, store
 
     page, service, _ = browser_page
@@ -368,11 +385,11 @@ def test_fallback_and_expired(browser_page):
     page.reload()
     page.get_by_label("Reply", exact=True).fill("Test")
     assert not page.evaluate("sessionStorage.length")
-    req["expires"] = 0
+    req["expires"] = 1
     ledger.save()
-    page.get_by_text("Refresh expired request").click()
-    expect(page.get_by_label("Question", exact=True)).to_have_value("")
-    assert service.run(ref)["pending"]["id"] != req["id"]
+    page.reload()
+    expect(page.get_by_label("Reply", exact=True)).to_be_enabled()
+    assert service.run(ref)["pending"]["id"] == req["id"]
 
 
 def test_one_private_question(browser_page, project):
@@ -583,7 +600,8 @@ def test_live_feed_preserves_rows(browser_page, project):
     assert first.evaluate("node => node.isConnected")
 
 
-def test_review_and_annotations(browser_page, project):
+@pytest.mark.parametrize("action", ["Dismiss", "Close"])
+def test_review_and_annotations(browser_page, project, action):
     from test_claims import CLAIM, REVIEW
     from test_runner import prepare
 
@@ -598,10 +616,11 @@ def test_review_and_annotations(browser_page, project):
     expect(page.locator(".outcome")).to_contain_text("Checked by owner")
     page.get_by_text("Show as Markdown…").click()
     expect(page.get_by_text("Copy as Markdown")).to_be_visible()
-    page.once("dialog", lambda dialog: dialog.accept("No longer applicable"))
-    page.get_by_text("Dismiss", exact=True).click()
+    page.get_by_label("Dismissal reason for F1").fill("No longer applicable")
+    page.get_by_text(action, exact=True).click()
     expect(page.locator(".outcome")).to_contain_text("No longer applicable")
-    assert service.run(str(run.id))["report"]["findings"][0]["status"] == "dismissed"
+    expected = "dismissed" if action == "Dismiss" else "resolved"
+    assert service.run(str(run.id))["report"]["findings"][0]["status"] == expected
 
 
 @pytest.mark.parametrize("publish", [False, True])
@@ -936,7 +955,8 @@ def test_build_and_check_panel(browser_page, project):
     expect(page.locator(".exchange")).to_contain_text("Separate summary")
 
 
-def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
+@pytest.mark.parametrize("strict", [True, False])
+def test_browser_confirms_remaining_work_before_resuming(browser_page, project, strict):
     from test_runner import prepare
 
     page, _service, ask = browser_page
@@ -950,13 +970,15 @@ def test_browser_confirms_remaining_work_before_resuming(browser_page, project):
         seen.append(dialog.message)
         dialog.dismiss()
 
-    page.once("dialog", decline)
-    resume = page.get_by_text("Approve and resume", exact=True)
-    resume.click()
-    expect(resume).to_be_enabled()
-    assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
-    assert run.read_state()["status"] == "stopped"
-    page.once("dialog", lambda dialog: dialog.accept())
+    resume = page.get_by_text("Resume", exact=True)
+    if strict:
+        project.write(".comitia.yml", "approval: strict")
+        page.once("dialog", decline)
+        resume.click()
+        expect(resume).to_be_enabled()
+        assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
+        assert run.read_state()["status"] == "stopped"
+        page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response(
         lambda r: r.url.endswith("/resume") and r.request.method == "POST"
     ) as saved:

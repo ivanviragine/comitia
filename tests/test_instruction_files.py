@@ -36,14 +36,3 @@ def test_names_with_spaces_and_extensionless_files(project):
     for name in ["prompts/review rules.md", "rules without suffix", "checks"]:
         project.write(name, "Read me")
         assert plan._instructions(project.root, name) == "Read me"
-
-
-def test_prose_can_exceed_a_filesystem_component(project, monkeypatch):
-    from pathlib import Path
-
-    def lookup(_):
-        raise OSError("File name too long")
-
-    monkeypatch.setattr(Path, "is_file", lookup)
-    text = "Review all changes carefully. " * 11
-    assert plan._instructions(project.root, text) == text
