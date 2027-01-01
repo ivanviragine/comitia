@@ -37,7 +37,7 @@ KINDS: dict[str, type | tuple[type, ...]] = {
 }
 
 
-# What a participant can look like in the browser. The drawings are in web/static/faces.js.
+# What a participant can look like in the browser. Crossby draws them, see web/static/faces.js.
 ICONS = (
     "analyst",
     "architect",

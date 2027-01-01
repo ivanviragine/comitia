@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import fake_preflight
+from crossby import api
 from test_claims import CLAIM, REVIEW
 from test_routing import PANEL
 from test_runner import Responses, prepare
@@ -17,9 +18,12 @@ ICON = REVIEW.replace("tool: claude", "tool: claude, icon: architect")
 
 
 def test_every_icon_is_drawn():
+    """The page has a color for each, and Crossby a drawing."""
     script = (Path(web.__file__).parent / "static" / "faces.js").read_text(encoding="utf-8")
-    drawn = script.split("const ICONS = {", 1)[1].split("\n};", 1)[0]
-    assert tuple(re.findall(r"^  (\w+): \[", drawn, re.MULTILINE)) == contract.ICONS
+    colors = script.split("const ICONS = {", 1)[1].split("\n};", 1)[0]
+    assert tuple(re.findall(r'(\w+): "\d"', colors)) == contract.ICONS
+    drawn = set(re.findall(r'^  (\w+): "[Mm]', api.icons_script().decode(), re.MULTILINE))
+    assert drawn >= {*contract.ICONS, "lead", "synthesizer"}
 
 
 def test_an_icon_survives_the_editor():
