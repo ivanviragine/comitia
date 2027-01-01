@@ -967,6 +967,26 @@ def test_yaml_comments_and_conflicts(browser_page, project):
     expect(page.get_by_label("Attempts per turn")).to_have_value("3")
 
 
+def test_save_waits_for_a_tab_switch(browser_page, project):
+    from test_binding import DIRECT
+
+    page, _, _ = browser_page
+    project.write("recipes/manual.yml", DIRECT)
+    page.goto(page.url.split("#")[0] + "#/recipe/manual")
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.get_by_label("Recipe YAML")).to_be_visible()
+    # Save before the server has answered the switch.
+    page.evaluate(
+        "() => {for (const label of ['Form', 'Save'])"
+        " [...document.querySelectorAll('#stage button')]"
+        ".find(b => b.textContent === label).click()}"
+    )
+    expect(page.get_by_text("Saved · manual", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Form")).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_label("Attempts per turn")).to_be_visible()
+    expect(page.get_by_text("changed during validation")).to_have_count(0)
+
+
 def test_invalid_form_keeps_original_and_name(browser_page, project):
     from test_binding import DIRECT
 
