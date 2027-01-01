@@ -18,30 +18,48 @@ Claude Code · Codex CLI · Antigravity CLI · Cursor · Grok Build
 2. **Discuss.** Press **Reply to each other**, **Where do you disagree?** or **Sum up**, or write your own message. Send it to everyone or to one of them.
 3. **Decide.** Write down what you decided. Comitia saves it with the whole conversation, so you can come back to why.
 
-The agents can read your project. Comitia blocks them from editing files or changing them through a shell. [Access and providers](docs/running.md#access-and-providers)
+The agents can read your project. Comitia blocks them from editing files or changing them through a shell. [Access and providers](https://github.com/ivanviragine/comitia/blob/main/docs/running.md#access-and-providers)
 
 ## First run
 
+[Install all four tools](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#install-the-four-commands-together) · [Copy the suite install prompt](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#install-with-an-assistant) · [AI CLI downloads and sign-in](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#choose-an-ai-cli)
+
+For Comitia alone, use **Python 3.11+** and [uv](https://docs.astral.sh/uv/getting-started/installation/). Start in your project folder.
+
 ```sh
 uv tool install comitia
+comitia setup --check
 comitia ui
 ```
 
-Your browser opens on a new chat. You need **Python 3.11+**, [uv](https://docs.astral.sh/uv/getting-started/installation/) and at least one AI tool you're signed in to. Comitia uses your own accounts and quota. To see what's ready on your computer, run `comitia setup --check`. [Sign-in, requirements and platforms](docs/setup.md)
+**Before signing in**, you can open the browser, edit recipes, read saved reports, install the `discuss` skill and [run a human-only discussion](https://github.com/ivanviragine/comitia/blob/main/docs/setup.md#choose-a-recipe-you-can-run).
 
-To install from a checkout instead, run `uv tool install .` in it. Coming from 0.x? [Move your settings first](#upgrading-from-0x).
+**For AI chat**, sign in to one supported CLI. **For a recipe**, sign in to every tool it uses. Run `comitia recipe list --details` to see what's missing. For example, `plan-codex` uses only Codex, while `prd-review` needs both Claude Code and Antigravity CLI.
+
+Preview a document review with Codex by replacing `docs/prd.md` with a file in your project. The check sends nothing to a model. Run the review only when you're ready to use your quota.
+
+```sh
+comitia check plan-codex --material docs/prd.md
+comitia run plan-codex --material docs/prd.md
+```
+
+[Sign-in, requirements and platforms](https://github.com/ivanviragine/comitia/blob/main/docs/setup.md) · [Upgrading from 0.x](#upgrading-from-0x)
+
+To install from a checkout instead, run `uv tool install .` in it.
 
 <details>
 <summary>Ask a coding assistant to install Comitia</summary>
 
 ```text
-Set up Comitia for this project. Check my platform, existing tools and PATH.
-If missing, show the plan and ask before running this command.
-uv tool install comitia
-Verify comitia --version and check its help for available setup checks.
-If my workflow needs AI, help me choose one supported CLI and show its
-official install command. Let me sign in privately. Ask before changing
-project files, enabling hooks, querying accounts or making model calls.
+Set up Comitia for this project. Check my OS, uv, PATH and existing installs.
+Show the plan and ask before changes. If Comitia is missing, install it
+with uv tool install comitia after approval.
+Run comitia --version, comitia setup --check and comitia recipe list --details.
+Explain which features work now. Ask which recipe I want, then show official
+install and sign-in steps for each missing CLI. Let me sign in privately.
+If I want the discuss skill, replace codex with my chosen host and run
+comitia setup --host codex --preview. Get my approval before removing --preview.
+Ask separately before querying accounts, sending material or calling models.
 ```
 
 </details>
@@ -62,17 +80,17 @@ project files, enabling hooks, querying accounts or making model calls.
 | Read the last result | `comitia report last` |
 | Pick up a run that stopped | `comitia resume 7` |
 
-Each recipe names the AI tools it uses. Run `comitia recipe list --details` to see which ones you're missing. For code review where every finding is challenged before you see it, try [Magoo](https://github.com/ivanviragine/magoo-pr).
+For code review where every finding is challenged before you see it, try [Magoo](https://github.com/ivanviragine/magoo-pr).
 
 ## Check a PRD before anyone builds it
 
 <p align="center">
-  <img src="docs/web-experience/findings.png" alt="Three findings on a plan in Comitia. The first is a blocker, with its explanation, the quoted passage, and buttons to add a note, close or dismiss it." width="720" />
+  <img src="https://raw.githubusercontent.com/ivanviragine/comitia/main/docs/web-experience/findings.png" alt="Three findings on a plan in Comitia. The first is a blocker, with its explanation, the quoted passage, and buttons to add a note, close or dismiss it." width="720" />
 </p>
 
 `prd-review` gives your document to two AI tools that can't see each other's answers. You get one list, blockers first, with the sentence each finding is about.
 
-Fix the document and check it again. Findings keep their number, so you can see that F1 is resolved and F2 is still open. Dismiss one and it stays dismissed. [Work with findings](docs/web-experience/WALKTHROUGH.md#work-through-findings)
+Fix the document and check it again. Findings keep their number, so you can see that F1 is resolved and F2 is still open. Dismiss one and it stays dismissed. [Work with findings](https://github.com/ivanviragine/comitia/blob/main/docs/web-experience/WALKTHROUGH.md#work-through-findings)
 
 ## Pick the kind of discussion
 
@@ -86,7 +104,7 @@ Fix the document and check it again. Findings keep their number, so you can see 
 | Critique | Improving one draft, version by version |
 | Delphi | Private estimates, where only the average or median is shared |
 
-People can take any seat. Chair a panel yourself, add a colleague's estimate to two from AI, or run a discussion with no AI at all. [How each kind works](docs/recipes.md#exchange-types)
+People can take any seat. Chair a panel yourself, add a colleague's estimate to two from AI, or run a discussion with no AI at all. [How each kind works](https://github.com/ivanviragine/comitia/blob/main/docs/recipes.md#exchange-types)
 
 **Nobody decides by accident.** A summary is never passed off as a verdict. Only a person or agent you name as the deciding lead can make the decision, and Comitia keeps their exact words.
 
@@ -96,13 +114,13 @@ People can take any seat. Chair a panel yourself, add a colleague's estimate to 
 comitia setup
 ```
 
-This adds a `discuss` skill to your project. Then type `/discuss` in Claude Code or Antigravity CLI, or `$discuss` in Codex, and say what you need:
+This adds a `discuss` skill for all supported hosts in your project. Then type `/discuss` in Claude Code or Antigravity CLI, or `$discuss` in Codex, and say what you need:
 
 ```text
 /discuss Debate it: should we ship on Friday?
 ```
 
-Add `--host claude` to set up one tool, or `--preview` to see the files first. [Skill setup](docs/hosts.md)
+Add `--host claude` to set up one tool, or `--preview` to see the files first. [Skill setup](https://github.com/ivanviragine/comitia/blob/main/docs/hosts.md)
 
 ## Save how you like to decide
 
@@ -123,7 +141,7 @@ outputs:
 comitia run advice --goal "Where should we test first?"
 ```
 
-[Built-in recipes](docs/recipes.md#choose-a-built-in-recipe) · [Write your own](docs/recipes.md#write-your-own-recipe) · [YAML reference](docs/recipes.md#yaml-reference)
+[Built-in recipes](https://github.com/ivanviragine/comitia/blob/main/docs/recipes.md#choose-a-built-in-recipe) · [Write your own](https://github.com/ivanviragine/comitia/blob/main/docs/recipes.md#write-your-own-recipe) · [YAML reference](https://github.com/ivanviragine/comitia/blob/main/docs/recipes.md#yaml-reference)
 
 ## Before a run starts
 
@@ -135,21 +153,21 @@ Runs are saved in `~/.comitia` on your computer. They include what you attached,
 
 | Guide | What's in it |
 | --- | --- |
-| [Setup](docs/setup.md) | Requirements, sign-in, which tools each recipe needs, platforms |
-| [Browser](docs/web-experience/WALKTHROUGH.md) | Chats, panels, findings and the recipe builder |
-| [Running and following up](docs/running.md) | Commands, access, resuming, rechecks, findings and posting |
-| [Recipes](docs/recipes.md) | Built-in recipes, writing your own and the YAML reference |
-| [Coding agents](docs/hosts.md) | The `discuss` skill and approvals |
-| [Quota and usage](docs/usage.md) | Choosing models by quota, tokens and costs |
-| [Python and integrations](docs/integrations.md) | Using Comitia from your own code |
-| [Releases](docs/releases.md) | Versions and compatibility |
+| [Setup](https://github.com/ivanviragine/comitia/blob/main/docs/setup.md) | Requirements, sign-in, which tools each recipe needs, platforms |
+| [Browser](https://github.com/ivanviragine/comitia/blob/main/docs/web-experience/WALKTHROUGH.md) | Chats, panels, findings and the recipe builder |
+| [Running and following up](https://github.com/ivanviragine/comitia/blob/main/docs/running.md) | Commands, access, resuming, rechecks, findings and posting |
+| [Recipes](https://github.com/ivanviragine/comitia/blob/main/docs/recipes.md) | Built-in recipes, writing your own and the YAML reference |
+| [Coding agents](https://github.com/ivanviragine/comitia/blob/main/docs/hosts.md) | The `discuss` skill and approvals |
+| [Quota and usage](https://github.com/ivanviragine/comitia/blob/main/docs/usage.md) | Choosing models by quota, tokens and costs |
+| [Python and integrations](https://github.com/ivanviragine/comitia/blob/main/docs/integrations.md) | Using Comitia from your own code |
+| [Releases](https://github.com/ivanviragine/comitia/blob/main/docs/releases.md) | Versions and compatibility |
 
 Comitia works with [Crossby](https://github.com/ivanviragine/crossby), which runs the AI tools, [Magoo](https://github.com/ivanviragine/magoo-pr) for code review and [WADE](https://github.com/ivanviragine/wade) for taking a task to a pull request. [Set up all four](https://github.com/ivanviragine/crossby#set-up-all-four-tools)
 
 ## Upgrading from 0.x
 
-Back up your recipes, settings and skills before you upgrade. Version 2 uses a new recipe format, and a leftover `panels:` block in `.comitia.yml` now causes an error. Your old runs stay on disk. [Upgrade steps](docs/upgrading.md)
+Back up your recipes, settings and skills before you upgrade. Version 2 uses a new recipe format, and a leftover `panels:` block in `.comitia.yml` now causes an error. Your old runs stay on disk. [Upgrade steps](https://github.com/ivanviragine/comitia/blob/main/docs/upgrading.md)
 
 ## Contributing
 
-See [Contributing](CONTRIBUTING.md) for the checks and tests. Comitia is [MIT licensed](LICENSE).
+See [Contributing](https://github.com/ivanviragine/comitia/blob/main/CONTRIBUTING.md) for the checks and tests. Comitia is [MIT licensed](https://github.com/ivanviragine/comitia/blob/main/LICENSE).
