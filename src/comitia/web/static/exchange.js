@@ -1,5 +1,18 @@
-import {h} from "./ui.js";
+import {h, modelText, seatTones} from "./ui.js";
 import {conversation} from "./panel.js";
+
+/** Who is speaking: the position they argue, or else the model behind them. */
+export function seatsOf(data) {
+  const roster = data.roster || [];
+  const spec = data.plan?.spec?.participants || {};
+  return {
+    tone: seatTones(roster.map(s => s.id), data.plan?.lead),
+    about: id => {
+      const seat = roster.find(s => s.id === id);
+      return spec[id]?.stance || seat && modelText(seat);
+    },
+  };
+}
 
 function heading(row, format) {
   if (row?.id === "closing-lead") return "Lead’s conclusion";
@@ -9,7 +22,8 @@ function heading(row, format) {
 }
 
 export function transcript(turns, data, live = false) {
-  if (!["debate","discussion"].includes(data.format)) return conversation(turns, data.plan?.lead, live);
+  const seats = seatsOf(data);
+  if (!["debate","discussion"].includes(data.format)) return conversation(turns, data.plan?.lead, live, seats);
   const groups = new Map();
   for (const row of turns) {
     const title = heading(row, data.format) || "Other contributions";
@@ -21,7 +35,7 @@ export function transcript(turns, data, live = false) {
       ? "Speakers see earlier rounds. Replies within a round are independent."
       : "Private exchange · speakers did not see peers’ replies."),
     [...groups].map(([title,rows]) => h("section", {"data-group":title},
-      h("h3", {},title),conversation(rows,data.plan?.lead,live))));
+      h("h3", {},title),conversation(rows,data.plan?.lead,live,seats))));
 }
 
 // The service supplies an ordered snapshot. Reuse only unchanged committed nodes.
@@ -74,8 +88,8 @@ export function responseForm(data, request, action) {
   validate();
   send.classList.add("primary");
   return h("section", {class:"card stack compose"},
-    text ? h("strong", {}, [name,info.round && "Round " + info.round,request.phase,info.base,info.stance].filter(Boolean).join(" · ")) : null,
-    field,send);
+    text ? h("h2", {}, [name,info.round && "Round " + info.round,request.phase,info.base,info.stance].filter(Boolean).join(" · ")) : null,
+    field,h("div", {class:"row end"}, send));
 }
 
 function revise(data, info, action, reply) {
@@ -87,8 +101,9 @@ function revise(data, info, action, reply) {
   const check = () => { send.disabled = !data.can_approve || !text.value.trim() || !reason.value.trim(); };
   check();
   send.addEventListener("revalidate",check);
-  return h("section",{class:"card stack compose",oninput:check},h("h3",{},"Revise ",info.base),
-    text, reason, h("label",{class:"check"},stop," Stop after submitting this version"), send);
+  send.classList.add("primary");
+  return h("section",{class:"card stack compose",oninput:check},h("h2",{},"Revise ",info.base),
+    text, reason, h("div",{class:"row spread"},h("label",{class:"check"},stop," Stop after submitting this version"), send));
 }
 
 function estimate(data,info,action,reply) {
@@ -98,7 +113,8 @@ function estimate(data,info,action,reply) {
   send.disabled = true;
   number.oninput = () => { send.disabled = !data.can_approve || !valid(); };
   send.addEventListener("revalidate",number.oninput);
-  return h("section",{class:"card stack compose"}, h("h3",{},"Private estimate · Round ",info.round),
+  send.classList.add("primary");
+  return h("section",{class:"card stack compose"}, h("h2",{},"Private estimate · Round ",info.round),
     h("p",{class:"hint"},"Enter a finite number with magnitude at most ",info.maximum,". Small groups may reveal individual estimates."),
-    number,send);
+    h("div",{class:"row"},number,send));
 }

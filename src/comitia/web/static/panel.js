@@ -1,8 +1,10 @@
-import {h} from "./ui.js";
+import {h, avatar, countOf} from "./ui.js";
+import {prose} from "./text.js";
 
 export const pretty = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
-export function conversation(turns, chair, live = false) {
+/** `seats` supplies what the page knows about each speaker: a color, a stance or model. */
+export function conversation(turns, chair, live = false, seats = {}) {
   if (!Array.isArray(turns)) return h("p", {class:"notice"}, "Record unavailable");
   const missing = new Set();
   function gaps() {
@@ -18,11 +20,12 @@ export function conversation(turns, chair, live = false) {
     const before = leading ? gaps() : [];
     if (leading && Array.isArray(turn.to)) turn.to.forEach(id => missing.add(id));
     missing.delete(turn.role);
+    const about = Array.isArray(turn.to) ? "asked " + turn.to.join(" and ") : seats.about?.(turn.role);
     return [before, h("article", {class:"message" + (leading ? " leading" : ""), "data-turn":turn.id},
-      h("span", {class:"avatar", "aria-hidden":"true"}, turn.role.slice(0,2).toUpperCase()),
+      avatar(turn.role, leading ? "lead" : seats.tone?.(turn.role) ?? "writer"),
       h("div", {}, h("div", {class:"row"}, h("strong", {}, turn.role),
-        h("span", {class:"hint"}, Array.isArray(turn.to) ? "→ " + turn.to.join(", ") : turn.id)),
-        h("div", {class:"prose"}, pretty(turn.value))))];
+        about ? h("span", {class:"hint"}, about) : null),
+        prose(pretty(turn.value))))];
   });
   return h("div", {class:"conversation"}, rows, live ? null : gaps());
 }
@@ -88,7 +91,7 @@ export function draftFor(project, data, memory) {
   }};
 }
 
-export function composer(data, request, a, draft, action) {
+export function composer(data, request, a, draft, action, seats) {
   const solo = a.kind === "consult";
   const targets = new Set(solo ? a.recipients : draft.value?.to);
   const field = h("textarea", {rows:3, value:draft.value?.text || "", oninput:paint});
@@ -134,7 +137,7 @@ export function composer(data, request, a, draft, action) {
     to.hidden = closing; suggestions.hidden = closing || solo;
     if (solo) to.replaceChildren(h("strong", {}, "Consult " + (a.recipients[0] || "")));
     else to.replaceChildren(h("strong", {}, "To"), ...a.recipients.map((id,index) =>
-      h("button", {type:"button", class:"recipient", "aria-pressed":String(targets.has(id)), onclick:() => toggle(id,index)},
+      h("button", {type:"button", class:"recipient tone-" + seats.tone(id), "aria-pressed":String(targets.has(id)), onclick:() => toggle(id,index)},
         "@" + id, targets.has(id) ? " ×" : " +")));
     const matches = typeof query === "string" ? a.recipients.filter(id => !targets.has(id) && id.startsWith(query)) : [];
     suggestions.replaceChildren(...(matches.length ? matches.map(id => h("button", {onclick:() => toggle(id)}, "Add @" + id)) :
@@ -142,9 +145,12 @@ export function composer(data, request, a, draft, action) {
     field.onkeydown = e => {
       if (e.key === "Enter" && !e.isComposing && typeof query === "string") {
         e.preventDefault(); if (matches.length === 1) toggle(matches[0]);
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+        e.preventDefault(); send.click(); // A disabled button ignores this.
       }
     };
     field.setAttribute("aria-label", closing ? final : "Question");
+    field.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
     field.placeholder = closing ? "Write your " + final.toLowerCase() + "…" : solo ? "Ask a question…" : "Ask a question, or type @ to choose someone…";
     switchMode.textContent = closing ? "Back to question" : solo ? "Close consultation" : "Close panel";
     send.textContent = closing ? "Approve " + final.toLowerCase() : "Approve and ask";
@@ -153,11 +159,12 @@ export function composer(data, request, a, draft, action) {
   }
   paint();
   return h("section", {class:"stack"},
-    conversation(a.history, request.role),
+    a.history.length ? h("div", {class:"card"}, conversation(a.history, request.role, false, seats)) : null,
     h("div", {class:"card stack compose"},
-      h("div", {class:"row spread"}, h("strong", {}, a.remaining ? "Your turn" : "Time to close"),
-        h("span", {class:"hint"}, a.remaining + (a.remaining === 1 ? " question left · " : " questions left · ") +
+      h("div", {class:"row spread"}, h("h2", {}, a.remaining ? "Your turn" : "Time to close"),
+        h("span", {class:"hint"}, countOf(a.remaining, "question") + " left · " +
           (solo ? "Only the selected expert answers" : a.visibility === "shared" ? "Shared with the panel on later turns" : "Directed replies visible to you and their author"))),
       to, field, suggestions,
-      h("div", {class:"row spread"}, discard, h("div", {class:"row"}, switchMode, send))));
+      h("div", {class:"row spread"}, discard, h("div", {class:"row"},
+        h("span", {class:"hint keys"}, h("kbd", {}, "Ctrl"), " or ", h("kbd", {}, "⌘"), " + ", h("kbd", {}, "Enter")), switchMode, send))));
 }

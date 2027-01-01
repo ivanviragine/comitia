@@ -1,35 +1,71 @@
-import {h} from "./ui.js";
+import {h, avatar, countOf, sentence} from "./ui.js";
 import {pretty} from "./panel.js";
-import {transcript} from "./exchange.js";
+import {prose} from "./text.js";
+import {seatsOf, transcript} from "./exchange.js";
 
-function findingList(items, finding, data, state) {
+/** Open blockers first, then other open findings, then the closed ones. IDs keep their order. */
+const urgency = item => (item.status === "open" ? 0 : 2) + (item.severity === "blocker" ? 0 : 1);
+
+function findingList(out, finding, data, state) {
+  const items = out.value;
   if (!Array.isArray(items) || items.some(item => !item || typeof item.id !== "string" || !Array.isArray(item.turns))) {
     return h("p", {class:"notice"}, "Findings unavailable");
   }
   if (!items.length) return h("p", {}, data.status === "done"
-    ? "No recorded claims." : "Incomplete review. No claims recorded so far.");
-  const visible = h("div", {class:"stack"});
+    ? "No findings." : "Incomplete review. No findings so far.");
   const filters = ["all", ...new Set(items.map(f => f.status))];
   if (!filters.includes(state.filter)) state.filter = "all";
-  const picker = h("select", {class:"auto", "aria-label":"Finding status", value:state.filter, onchange:paint},
-    filters.map(key => h("option", {value:key}, key === "all" ? "All findings" : key)));
-  const rows = items.map(finding);
+  const sorted = items.toSorted((a,b) => urgency(a) - urgency(b));
+  // One finding starts open, so the first screen shows the evidence and the actions.
+  const first = sorted[0].status === "open" ? sorted[0].id : null;
+  const rows = new Map(sorted.map(item => [item.id, finding(item, item.id === first)]));
+  const groups = (out.groups || []).map(g => ({...g, members:g.members.filter(id => rows.has(id))}))
+    .filter(g => g.members.length > 1);
+  const grouped = new Set(groups.flatMap(g => g.members));
+  const boxes = [];
+  const placed = sorted.map(item => {
+    if (!grouped.has(item.id)) return rows.get(item.id);
+    const group = groups.find(g => g.members.includes(item.id));
+    if (boxes.some(b => b.group === group)) return null;
+    const box = h("section", {class:"finding-group"},
+      h("h3", {}, group.id, " · Related findings"), group.members.map(id => rows.get(id)));
+    boxes.push({group, box});
+    return box;
+  });
+  const tabs = filters.map(key => h("button", {type:"button", onclick:() => { state.filter = key; paint(); }},
+    key === "all" ? "All" : sentence(key), " ",
+    h("span", {}, key === "all" ? items.length : items.filter(f => f.status === key).length)));
   function paint() {
-    state.filter = picker.value;
-    rows.forEach((row,i) => { row.hidden = state.filter !== "all" && state.filter !== items[i].status; });
+    tabs.forEach((tab,i) => tab.setAttribute("aria-pressed", String(filters[i] === state.filter)));
+    for (const item of items) rows.get(item.id).hidden = state.filter !== "all" && state.filter !== item.status;
+    for (const {group, box} of boxes) box.hidden = group.members.every(id => rows.get(id).hidden);
   }
-  visible.append(...rows);
   paint();
-  return h("div", {class:"stack"},picker,visible);
+  return h("div", {class:"stack"},
+    filters.length > 2 ? h("div", {class:"segments", role:"group", "aria-label":"Finding status"}, tabs) : null,
+    h("div", {class:"findings"}, placed));
 }
+
+/** A self-contained block for an issue, a chat or a coding agent. */
+export function findingMarkdown(item, run) {
+  return [
+    `**${item.id} · ${item.severity} · ${item.title}**`,
+    `Run ${run} · ${item.status} · raised by ${item.raised_by.join(", ")}`,
+    item.detail,
+    ...(item.quotes || []).map(quote => quote.split("\n").map(line => "> " + line).join("\n")),
+  ].filter(Boolean).join("\n\n");
+}
+
+const SMALL_GROUPS = "Small groups can reveal information about individuals.";
 
 function aggregate(row, data) {
   const a = row?.value;
   if (!row?.id || !a || !Number.isFinite(a.value) || !Number.isInteger(a.count) || a.count < 1 || !["mean","median"].includes(a.statistic) || !Number.isInteger(data.precision)) return h("p", {}, "Aggregate unavailable");
-  return h("section", {class:"card stack"},
-    h("h3", {}, row.id," · ",a.statistic," · ",a.count,a.count === 1 ? " estimate" : " estimates"),
+  const round = /^aggregate-(\d+)$/.exec(row.id)?.[1];
+  return h("section", {class:"estimate"},
     h("strong", {class:"aggregate"},String(a.value)),
-    h("p", {class:"hint"}, "Precision · ", data.precision, " decimal places. Small groups can reveal information about individuals."));
+    h("p", {}, round ? `Round ${round} · ` : "", `${a.statistic} of ${countOf(a.count, "estimate")}`,
+      h("span", {class:"hint"}, ` · rounded to ${countOf(data.precision, "decimal place")}`)));
 }
 
 function revisions(rows, data) {
@@ -51,21 +87,24 @@ function revisions(rows, data) {
   return h("div", {class:"stack"}, compare, history,
     rows.filter(r => r?.kind === "shared_turns" && r.value?.critique).map(r =>
       h("details", {class:"card"}, h("summary", {}, r.role, " on ",r.value.version),
-        h("div",{class:"prose"},r.value.critique))),
+        prose(r.value.critique))),
     rows.filter(r => r?.kind === "verdict").map(r => h("div", {class:"prose"},r.role, " · ", r.value)));
 }
 
 export function outputBody(data, out, finding, state) {
   if (out.type === "findings" && out.status === "missing") return h("p",{},"Findings unavailable");
-  if (out.type === "findings") return findingList(out.value, finding, data, state);
+  if (out.type === "findings") return findingList(out, finding, data, state);
   if (out.type === "responses" && Array.isArray(out.value)) {
-    return h("div",{class:"comparison"},out.value.map(row => h("article",{class:"card stack"},
-      h("strong",{},row?.role || "Unknown"),
-      h("span",{class:"hint"},[row?.id,row?.value?.version].filter(Boolean).join(" · ")),
-      h("div",{class:"prose"},pretty(row?.value?.critique ?? row?.value ?? "Unavailable")))));
+    const seats = seatsOf(data);
+    const alone = out.value.length === 1;
+    return h("div",{class:"comparison"},out.value.map(row => h("article",{class:alone ? "stack" : "card stack"},
+      h("div",{class:"row"},avatar(row?.role || "?",seats.tone(row?.role)),h("strong",{},row?.role || "Unknown"),
+        h("span",{class:"hint"},[seats.about(row?.role),row?.value?.version].filter(Boolean).join(" · "))),
+      prose(pretty(row?.value?.critique ?? row?.value ?? "Unavailable")))));
   }
   if (data.format === "delphi") {
-    if (out.type === "aggregate") return aggregate({id:out.refs?.[0],value:out.value},data);
+    if (out.type === "aggregate") return h("div",{class:"stack"},
+      aggregate({id:out.refs?.[0],value:out.value},data), h("p",{class:"hint"},SMALL_GROUPS));
     if (out.type === "transcript") {
       const rows = Array.isArray(out.value) ? out.value.filter(r => r?.kind === "aggregate") : [];
       return h("div",{class:"stack"},rows.length ? rows.map(r => aggregate(r,data)) : "No published aggregates.");
@@ -77,10 +116,17 @@ export function outputBody(data, out, finding, state) {
     }
     if (out.type === "artifact") return h("section", {class:"stack"},
       h("strong", {},[out.refs?.[0],out.refs?.[0] === "v0" ? "Original" : out.refs?.length && data.plan?.spec?.exchange?.reviser,data.plan?.material?.[0]?.path].filter(Boolean).join(" · ")),
-      h("div",{class:"prose"},out.value ?? "Draft unavailable"));
+      prose(out.value ?? "Draft unavailable"));
     if (out.type === "transcript" && Array.isArray(out.value)) return revisions(out.value,data);
   }
   if (out.type === "transcript" && Array.isArray(out.value)) return transcript(out.value,data);
+  const value = resultText(out);
+  return value === null ? h("p", {class:"muted"}, "Unavailable") : prose(value);
+}
+
+/** The exact words of a single result, or null when it has several parts. */
+export function resultText(out) {
+  if (["findings","responses","transcript","aggregate"].includes(out.type)) return null;
   const value = out.source === "lead" ? out.value : out.rendered ?? out.value;
-  return h("div", {class:"prose"}, pretty(value ?? "Unavailable"));
+  return value === null || value === undefined ? null : pretty(value);
 }
