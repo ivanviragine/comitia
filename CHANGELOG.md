@@ -14,6 +14,14 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.7.0](https://github.com/ivanviragine/comitia/compare/v2.6.1...v2.7.0) (2027-01-01)
+
+
+### Features
+
+* **web:** chat with agents from the browser ([#80](https://github.com/ivanviragine/comitia/issues/80)) ([14ec462](https://github.com/ivanviragine/comitia/commit/14ec462b59f22e32326b234bae5f410e52ebc218))
+* **web:** keep unfinished work and add undo for findings ([#78](https://github.com/ivanviragine/comitia/issues/78)) ([21eacd6](https://github.com/ivanviragine/comitia/commit/21eacd622c7a0b4b276952f5c6a818734862cd56))
+
 ## [2.6.1](https://github.com/ivanviragine/comitia/compare/v2.6.0...v2.6.1) (2027-01-01)
 
 
