@@ -65,11 +65,12 @@ def test_a_verified_resolution_stays(project):
         fd.reopen(second, "F1")
 
 
+@pytest.mark.parametrize("decide", [fd.dismiss, fd.close])
 @pytest.mark.parametrize("grouped", [False, True])
-def test_reused_claims_follow_a_reopening(project, grouped):
+def test_reused_claims_follow_a_reopening(project, grouped, decide):
     path, first = original(project)
-    fd.dismiss(first, "F1", "intentional")
-    # The sealed claim of this recheck already carries the dismissal.
+    decide(first, "F1", "intentional")
+    # The sealed claim of this recheck already carries that decision.
     source = prepare(project, REVIEW + "reuse_inputs: [claims]\n", material=[path], prior=first.id)
     assert runner.execute(source, ask=Responses(CLAIM, OPEN))["status"] == "done"
     fd.reopen(source, "F1")
@@ -88,6 +89,8 @@ outputs:
     assert runner.execute(child, ask=script)["status"] == "done"
     assert '"status": "open"' in script.prompts[0]
     assert '"status": "dismissed", "first_run"' not in script.prompts[0]
+    assert '"status": "resolved", "first_run"' not in script.prompts[0]
+    assert "intentional" not in script.prompts[0].split('"history"')[0]
     if grouped:
         assert fd.load(child).get("F1").status == "open"
 

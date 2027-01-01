@@ -1236,7 +1236,8 @@ def bind(
                     sealed = {
                         row["id"]
                         for row in source_rows or []
-                        if row["kind"] == "claims" and row["value"].get("dismissal")
+                        if row["kind"] == "claims"
+                        and (row["value"].get("dismissal") or row["value"].get("closure"))
                     }
                     reopened = [
                         f.id

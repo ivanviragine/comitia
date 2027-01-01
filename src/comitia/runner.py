@@ -1189,6 +1189,7 @@ class Runner:
                         item["value"]["status"] = "dismissed"
                     elif item["kind"] == "claims" and item["id"] in reopened:
                         item["value"].update(status="open", dismissal=None)
+                        item["value"].pop("closure", None)
             if "outcome" in captured:
                 review.restore(self)
                 self.synthesize(empty_claims=empty_claims)

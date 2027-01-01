@@ -1324,8 +1324,8 @@ def finished_review(project, count=3):
 def test_new_run_keeps_what_was_written(browser_page):
     page, service, _ = browser_page
     goal = page.get_by_placeholder("What should we decide or produce?")
-    page.get_by_text("Let them discuss").click()
     goal.fill("How do we move the queue?")
+    page.get_by_text("Let them discuss").click()
     page.get_by_role("link", name="Recipes", exact=True).click()
     expect(page.get_by_role("heading", name="Recipes", exact=True)).to_be_visible()
     page.get_by_role("link", name="New run", exact=True).click()

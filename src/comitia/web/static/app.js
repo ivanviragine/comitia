@@ -390,9 +390,9 @@ async function viewNew(mine) {
   }
 
   function choose(item, mode) {
-    invalidate();
     shortcut = mode;
     if (item) state.recipe = item.name;
+    invalidate(); // This also keeps the form, so it has to see the new choice.
     recipeSelect.value = state.recipe;
     paintMode();
     paintRecipe();
