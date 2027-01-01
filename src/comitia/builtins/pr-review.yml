@@ -1,3 +1,4 @@
+description: Review an important change for correctness, security, design and tests.
 participants:
   correctness:
     tool: codex

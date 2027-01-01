@@ -1,6 +1,7 @@
 /** The list of runs. The controls stay mounted while polling refreshes the rows below them. */
 import {loadPage} from "./api.js";
-import {h, icon, page, head, ago, countOf, statusTag} from "./ui.js";
+import {h, icon, page, head, ago, countOf, sentence, statusTag} from "./ui.js";
+import {outputBody} from "./results.js";
 
 const ACTIVE = new Set(["starting", "running"]);
 const UNFINISHED = new Set(["partial", "failed", "interrupted", "stopped", "unavailable"]);
@@ -158,8 +159,11 @@ export async function comparePage(first, second) {
       run.prior !== null ? ` · against run ${run.prior}` : ""),
     run.participants.length ? h("p", { class: "small" }, run.participants.map((seat) => `${seat.id}: ${seat.model}`).join("  ·  ")) : null,
     run.sessions ? h("p", { class: "small muted" }, run.sessions.description) : null,
-    run.counts ? countTags(run.counts) : h("p", { class: "muted" },
-      run.outputs.map((out) => `${out.type} · ${out.status}`).join(" / ") || "No outputs yet."),
+    run.counts ? countTags(run.counts) : null,
+    run.result ? h("div", { class: "stack conclusion" }, h("h3", {}, sentence(run.result.name)),
+      outputBody(run.result, run.result.output)) : null,
+    run.counts || run.result ? null : h("p", { class: "muted" },
+      run.outputs.map((out) => `${sentence(out.type)} · ${out.status}`).join(" / ") || "No outputs yet."),
     data.related || !run.findings.length ? null : h("ul", { class: "small plain-list" }, run.findings.map((item) =>
       h("li", {}, h("b", {}, item.id), ` ${item.title} `, blocker(item)))),
   );

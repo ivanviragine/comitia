@@ -6,7 +6,9 @@
  * header on every request.
  */
 import {api, loadPage, TOKEN} from "./api.js";
-import {h, avatar, icon, materialLabel, page, head, seatTones, toast, when} from "./ui.js";
+import {setPage, setProject, setWaiting} from "./attention.js";
+import {draft} from "./drafts.js";
+import {h, ask, avatar, icon, materialLabel, page, head, seatTones, toast, when} from "./ui.js";
 import {editor} from "./editor.js";
 import {EXCHANGES, planCard, produces} from "./plan.js";
 import {mountRun} from "./run.js";
@@ -14,7 +16,6 @@ import {comparePage, runsPage} from "./runs.js";
 
 const stage = document.getElementById("stage");
 const ACTIVE = new Set(["starting", "running"]);
-const TITLE = "comitia";
 
 let project = null;
 let workspaceRequest;
@@ -44,11 +45,6 @@ function show(mine, node) {
 
 /* ---------------- sidebar ---------------- */
 
-/** A person working in another tab can see that a run is waiting for them. */
-function paintTitle(waiting = recent.filter((run) => run.status === "waiting").length) {
-  document.title = `${waiting ? `(${waiting}) ` : ""}${TITLE}${project ? ` · ${project.name}` : ""}`;
-}
-
 async function refreshRecent(clear = false) {
   const ticket = ++listTicket;
   let unavailable = false;
@@ -73,7 +69,7 @@ async function refreshRecent(clear = false) {
   badge.hidden = !waiting;
   badge.textContent = waiting;
   badge.title = `${waiting} ${waiting === 1 ? "run needs" : "runs need"} a reply`;
-  paintTitle(waiting);
+  setWaiting(waiting); // A person working in another tab can see that a run needs them.
   runsOpen?.update(unavailable ? null : recent);
   list.replaceChildren(
     ...recent.slice(0, 10).map((run) =>
@@ -123,7 +119,10 @@ function diffSlug(revisions) {
 async function viewNew(mine) {
   const [{ recipes, warning }, { runs }] = await Promise.all([loadPage("GET", "/api/recipes"), loadPage("GET", "/api/runs")]);
   if (mine !== view) return;
-  const given = prefill || {};
+  // Coming back to this page finds what was being written. "Check again" and "Use" start over.
+  const unsaved = draft("new");
+  const kept = prefill ? null : unsaved.read();
+  const given = prefill || kept?.given || {};
   prefill = null;
   const starter = ["second-opinion", "plan-codex", "plan-antigravity", "plan-claude"]
     .map(name => recipes.find(r => r.name === name && r.source === "builtin" && !r.error && r.missing?.length === 0))
@@ -137,23 +136,34 @@ async function viewNew(mine) {
     goal: given.goal || "",
     prior: given.prior ? String(given.prior) : "", exchange: given.exchange || "",
     params: JSON.stringify(given.params || {}),
+    ...kept?.state,
   };
   if (given.recipe && !recipes.some(r => r.name === given.recipe)) {
     recipes.push({name:given.recipe, error:"Recipe unavailable. Choose another recipe."});
   }
   const earlier = runs.filter((run) => run.counts && run.can_recheck);
 
-  let epoch = 0, starting = false, shortcut = "";
+  let epoch = 0, starting = false, shortcut = kept?.shortcut || "";
   const discussion = recipes.find(r => r.name === "discussion" && r.discussion);
   const chair = recipes.find(r => r.name === "human-council" && r.chair);
   const planBox = h("div", {});
-  const problem = h("p", { class: "error", hidden: true });
+  const problem = h("p", { class: "error", role: "alert", hidden: true });
   const recipeNote = h("div", { class: "recipe-note" });
   const chips = h("div", { class: "chips" });
   const suggestion = h("p", { class: "hint" });
   const browser = h("div", { class: "browser", hidden: true });
   const showPlan = h("button", { type: "button", onclick: check }, "Show the plan");
+  /** The one thing every run needs. Say so next to the field instead of after a round trip. */
+  function empty() {
+    if (state.goal.trim() || state.exchange || selectedMaterial()) return false;
+    invalidate();
+    problem.textContent = "Say what you need, or choose something to look at.";
+    problem.hidden = false;
+    form.querySelector("textarea").focus();
+    return true;
+  }
   const startRun = h("button", { class: "primary", type: "button", onclick: () => {
+    if (empty()) return;
     try {
       const input = payload();
       if (!input.origin) throw Error("Reload and choose an available recipe.");
@@ -172,8 +182,14 @@ async function viewNew(mine) {
     startHint.textContent = `${readOnly ? "This page is read-only. " : ""}Showing the plan starts no models.`;
   };
 
+  function remember() {
+    if (["goal", "pr", "diff"].some((key) => state[key].trim()) || state.material.length) unsaved.save({ state, given, shortcut });
+    else unsaved.clear();
+  }
+
   function invalidate() {
     ++epoch;
+    remember();
     planBox.replaceChildren();
     problem.hidden = true;
     paintStart();
@@ -285,7 +301,7 @@ async function viewNew(mine) {
   }
 
   async function check() {
-    if (starting || showPlan.disabled) return;
+    if (starting || showPlan.disabled || empty()) return;
     invalidate();
     const ticket = epoch;
     problem.hidden = true;
@@ -325,6 +341,7 @@ async function viewNew(mine) {
         planBox.scrollIntoView({behavior:"smooth", block:"nearest"});
         return;
       }
+      unsaved.clear();
       refreshRecent();
       location.hash = `#/run/${started.run}`;
     } catch (error) {
@@ -367,13 +384,17 @@ async function viewNew(mine) {
     diffPart.hidden = state.source !== "diff";
   }
 
+  function paintMode() {
+    recipeField.hidden = !!shortcut;
+    form.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === shortcut)));
+  }
+
   function choose(item, mode) {
     invalidate();
     shortcut = mode;
     if (item) state.recipe = item.name;
     recipeSelect.value = state.recipe;
-    recipeField.hidden = !!mode;
-    form.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed",String(b.dataset.mode === mode)));
+    paintMode();
     paintRecipe();
     paintSuggestion();
     form.querySelector("textarea").focus();
@@ -417,15 +438,22 @@ async function viewNew(mine) {
         h("label",{class:"field"},h("span",{},"Parameters · JSON"),
           h("input",{class:"mono",value:state.params,oninput:e=>{state.params=e.target.value;invalidate();}}))),
     ),
-    h("div", { class: "approve" }, startRun, showPlan, startHint),
     problem,
+    h("div", { class: "approve start" }, startRun, showPlan, startHint),
   );
 
   if (!show(mine, page(
     head("New run", "Choose who works on it, then say what you need."),
     warning ? h("p", { class: "notice" }, warning) : null,
+    kept ? h("p", { class: "hint row kept" }, "Kept from before.", h("button", { type: "button", class: "ghost tiny", onclick: () => {
+      unsaved.clear();
+      route();
+    } }, "Start over")) : null,
     form, planBox,
   ))) return;
+  // A shortcut can lose its recipe while this page is closed.
+  if (!form.querySelector(`[data-mode="${shortcut}"]`)) shortcut = "";
+  paintMode();
   paintRecipe();
   paintSource();
   paintMaterial();
@@ -438,8 +466,11 @@ async function viewNew(mine) {
 function recipeAbout(item) {
   const tone = seatTones(item.participants.map((p) => p.id), item.lead);
   const uses = (p) => (p.model || (p.tool === "human" ? "person" : p.tool)) + (p.effort ? ` (${p.effort})` : "");
+  const how = item.format === "independent" && item.participants.length === 1 ? "One participant answers"
+    : EXCHANGES[item.format] || item.format;
   return [
-    h("p", {}, `${EXCHANGES[item.format] || item.format}. Returns ${produces(item.primary_type)}.`),
+    item.description ? h("p", { class: "when" }, item.description) : null,
+    h("p", { class: item.description ? "hint" : null }, `${how}. Returns ${produces(item.primary_type)}.`),
     h("div", { class: "people-line" }, item.participants.map((p) =>
       h("span", { class: "by" }, avatar(p.id, tone(p.id)), p.id, h("span", { class: "hint" }, uses(p))))),
     item.missing.length ? h("p", { class: "missing" }, `Not installed here: ${item.missing.join(", ")}`) : null,
@@ -496,7 +527,8 @@ async function viewSetup(mine) {
     button.disabled = true;
     try {
       const plan = await api("POST", "/api/setup/preview", {});
-      if (plan.changes.length && !confirm("Apply these Claude Code setup changes?\n\n" + plan.changes.join("\n"))) {
+      if (plan.changes.length && !await ask("Set up Claude Code here?",
+        { body: h("ul", { class: "small" }, plan.changes.map((change) => h("li", {}, change))), yes: "Apply" })) {
         button.disabled = false;
         return;
       }
@@ -539,13 +571,13 @@ async function viewSetup(mine) {
 /* ---------------- routing ---------------- */
 
 const ROUTES = [
-  [/^#\/runs$/, viewRuns],
-  [/^#\/new$/, viewNew],
-  [/^#\/run\/(\d+)$/, viewRun],
-  [/^#\/compare\/(\d+)\/(\d+)$/, viewCompare],
-  [/^#\/recipes$/, viewRecipes],
-  [/^#\/recipe\/(.+)$/, viewRecipe],
-  [/^#\/setup$/, viewSetup],
+  [/^#\/runs$/, viewRuns, () => "Runs"],
+  [/^#\/new$/, viewNew, () => "New run"],
+  [/^#\/run\/(\d+)$/, viewRun, (id) => `Run ${id}`],
+  [/^#\/compare\/(\d+)\/(\d+)$/, viewCompare, (a, b) => `Run ${a} and run ${b}`],
+  [/^#\/recipes$/, viewRecipes, () => "Recipes"],
+  [/^#\/recipe\/(.+)$/, viewRecipe, (name) => name === "+new" ? "New recipe" : name],
+  [/^#\/setup$/, viewSetup, () => "Setup"],
 ];
 
 async function viewRun(mine, id) {
@@ -556,7 +588,7 @@ async function viewRun(mine, id) {
     if (mine !== view) return;
     prefill = values;
     location.hash = "#/new";
-  }, workspace.root);
+  }, workspace.root, name => { if (mine === view) setPage(name); });
 }
 
 async function route() {
@@ -577,11 +609,13 @@ async function route() {
     return;
   }
   refreshRecent(true);
-  for (const [pattern, render] of ROUTES) {
+  for (const [pattern, render, title] of ROUTES) {
     const match = pattern.exec(location.hash);
     if (!match) continue;
     try {
-      await render(mine, ...match.slice(1).map(decodeURIComponent));
+      const parts = match.slice(1).map(decodeURIComponent);
+      setPage(title(...parts));
+      await render(mine, ...parts);
     } catch (error) {
       loadError(mine, error);
     }
@@ -604,7 +638,7 @@ function loadWorkspace() {
   label.textContent = "Loading project…";
   workspaceRequest = loadPage("GET", "/api/workspace").then(data => {
     project = data;
-    paintTitle();
+    setProject(data.name);
     // Two worktrees can share a folder name, so the parent folder stays visible.
     label.textContent = data.root.split(/[\\/]/).slice(-2).join("/");
     label.title = data.root;
@@ -632,6 +666,8 @@ function start() {
   }
   for (const link of document.querySelectorAll(".nav a")) link.prepend(icon(link.dataset.nav));
   document.getElementById("new-review").prepend(icon("plus"));
+  // The address after # names the page, so this cannot be a plain link.
+  document.getElementById("skip").onclick = () => stage.focus();
   window.addEventListener("hashchange", route);
   loadWorkspace().catch(() => {}); // Failures are shown in the sidebar.
   route();

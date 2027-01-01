@@ -241,6 +241,10 @@ def validate_fields(fields: Mapping[str, str], values: Any) -> None:
 
 
 class Recipe(Contract):
+    # For people choosing a recipe. Binding drops it, so it never changes a plan.
+    description: str | None = Field(
+        default=None, min_length=1, max_length=300, exclude_if=lambda text: text is None
+    )
     participants: dict[str, Participant] = Field(min_length=1)
     exchange: Exchange
     lead: Lead | None = None

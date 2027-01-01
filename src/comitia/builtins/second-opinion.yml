@@ -1,3 +1,4 @@
+description: Ask one agent a question and get a straight answer.
 participants:
   expert: {tool: claude}
 exchange: {type: independent}

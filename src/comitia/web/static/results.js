@@ -1,4 +1,4 @@
-import {h, avatar, countOf, sentence} from "./ui.js";
+import {h, avatar, copyButton, countOf, sentence} from "./ui.js";
 import {pretty} from "./panel.js";
 import {prose} from "./text.js";
 import {seatsOf, transcript} from "./exchange.js";
@@ -13,7 +13,7 @@ function findingList(out, finding, data, state) {
   }
   if (!items.length) return h("p", {}, data.status === "done"
     ? "No findings." : "Incomplete review. No findings so far.");
-  const filters = ["all", ...new Set(items.map(f => f.status))];
+  const filters = ["all", ...[...new Set(items.map(f => f.status))].sort((a,b) => Number(b === "open") - Number(a === "open"))];
   if (!filters.includes(state.filter)) state.filter = "all";
   const sorted = items.toSorted((a,b) => urgency(a) - urgency(b));
   // One finding starts open, so the first screen shows the evidence and the actions.
@@ -32,18 +32,42 @@ function findingList(out, finding, data, state) {
     boxes.push({group, box});
     return box;
   });
-  const tabs = filters.map(key => h("button", {type:"button", onclick:() => { state.filter = key; paint(); }},
-    key === "all" ? "All" : sentence(key), " ",
-    h("span", {}, key === "all" ? items.length : items.filter(f => f.status === key).length)));
+  const levels = ["all", ...["blocker","advice"].filter(key => items.some(f => f.severity === key))];
+  if (!levels.includes(state.severity)) state.severity = "all";
+  const match = (item, severity, status) => (severity === "all" || item.severity === severity) && (status === "all" || item.status === status);
+  /** One row of choices. Each count says what choosing it would show. */
+  function choice(label, keys, field, words) {
+    const tabs = keys.map(key => h("button", {type:"button", onclick:() => { state[field] = key; paint(); }}, words(key), " ", h("span", {})));
+    const node = keys.length > 2 ? h("div", {class:"segments", role:"group", "aria-label":label}, tabs) : null;
+    return {node, paint() {
+      tabs.forEach((tab,i) => {
+        const key = keys[i];
+        tab.setAttribute("aria-pressed", String(key === state[field]));
+        tab.lastChild.textContent = items.filter(f => field === "filter"
+          ? match(f, state.severity, key) : match(f, key, state.filter)).length;
+      });
+    }};
+  }
+  const severity = choice("Finding severity", levels, "severity", key => ({all:"All", blocker:"Blockers", advice:"Advice"}[key]));
+  const status = choice("Finding status", filters, "filter", key => key === "all" ? "Any status" : sentence(key));
+  const none = h("p", {class:"empty small"}, "No findings match.");
   function paint() {
-    tabs.forEach((tab,i) => tab.setAttribute("aria-pressed", String(filters[i] === state.filter)));
-    for (const item of items) rows.get(item.id).hidden = state.filter !== "all" && state.filter !== item.status;
+    severity.paint();
+    status.paint();
+    for (const item of items) rows.get(item.id).hidden = !match(item, state.severity, state.filter);
     for (const {group, box} of boxes) box.hidden = group.members.every(id => rows.get(id).hidden);
+    none.hidden = items.some(item => !rows.get(item.id).hidden);
   }
   paint();
-  return h("div", {class:"stack"},
-    filters.length > 2 ? h("div", {class:"segments", role:"group", "aria-label":"Finding status"}, tabs) : null,
-    h("div", {class:"findings"}, placed));
+  state.node = h("div", {class:"stack"},
+    severity.node || status.node ? h("div", {class:"row"}, severity.node, status.node) : null,
+    h("div", {class:"findings"}, placed, none));
+  state.show = (level, state_) => {
+    state.severity = levels.includes(level) ? level : "all";
+    state.filter = filters.includes(state_) ? state_ : "all";
+    paint();
+  };
+  return state.node;
 }
 
 /** A self-contained block for an issue, a chat or a coding agent. */
@@ -97,10 +121,14 @@ export function outputBody(data, out, finding, state) {
   if (out.type === "responses" && Array.isArray(out.value)) {
     const seats = seatsOf(data);
     const alone = out.value.length === 1;
-    return h("div",{class:"comparison"},out.value.map(row => h("article",{class:alone ? "stack" : "card stack"},
-      h("div",{class:"row"},avatar(row?.role || "?",seats.tone(row?.role)),h("strong",{},row?.role || "Unknown"),
-        h("span",{class:"hint"},[seats.about(row?.role),row?.value?.version].filter(Boolean).join(" · "))),
-      prose(pretty(row?.value?.critique ?? row?.value ?? "Unavailable")))));
+    return h("div",{class:"comparison"},out.value.map(row => {
+      const words = pretty(row?.value?.critique ?? row?.value ?? "Unavailable");
+      return h("article",{class:alone ? "stack" : "card stack"},
+        h("div",{class:"row"},avatar(row?.role || "?",seats.tone(row?.role)),h("strong",{},row?.role || "Unknown"),
+          h("span",{class:"hint grow"},[seats.about(row?.role),row?.value?.version].filter(Boolean).join(" · ")),
+          copyButton(words, "Copy", `Copy the answer from ${row?.role || "this participant"}`)),
+        prose(words));
+    }));
   }
   if (data.format === "delphi") {
     if (out.type === "aggregate") return h("div",{class:"stack"},

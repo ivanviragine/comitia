@@ -35,6 +35,8 @@ _STATIC_ASSETS = {
     "index.html": (STATIC_ROOT / "index.html", "text/html"),
     "api.js": (STATIC_ROOT / "api.js", "text/javascript"),
     "app.js": (STATIC_ROOT / "app.js", "text/javascript"),
+    "attention.js": (STATIC_ROOT / "attention.js", "text/javascript"),
+    "drafts.js": (STATIC_ROOT / "drafts.js", "text/javascript"),
     "editor.js": (STATIC_ROOT / "editor.js", "text/javascript"),
     "exchange.js": (STATIC_ROOT / "exchange.js", "text/javascript"),
     "flow.js": (STATIC_ROOT / "flow.js", "text/javascript"),
@@ -109,6 +111,11 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         "POST",
         re.compile(r"/api/runs/(\d+)/findings/([^/]+)/close"),
         lambda s, a, p: s.dismiss(a[0], a[1], p, close=True),
+    ),
+    (
+        "POST",
+        re.compile(r"/api/runs/(\d+)/findings/([^/]+)/reopen"),
+        lambda s, a, p: s.reopen(a[0], a[1]),
     ),
     (
         "POST",

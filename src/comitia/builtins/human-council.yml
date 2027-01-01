@@ -1,3 +1,4 @@
+description: Chair the discussion yourself. You ask, they answer, you decide.
 participants:
   delivery: {tool: codex}
   reliability: {tool: claude}

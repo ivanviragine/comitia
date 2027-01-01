@@ -30,7 +30,6 @@ from comitia import (
     runner,
     service,
     store,
-    usage,
 )
 from comitia import findings as fd
 from comitia import plan as planning
@@ -145,6 +144,7 @@ class Service:
         except (ValueError, yaml.YAMLError) as exc:
             entry["error"] = str(exc)
             return entry
+        entry["description"] = spec.description
         entry["participants"] = [
             dict(id=k, tool=r.tool.value if r.tool else "human", model=r.model, effort=r.effort)
             for k, r in spec.roles.items()
@@ -522,19 +522,18 @@ class Service:
         """One run as the comparison shows it."""
         self._require_no_pending(folder)
         try:
-            plan, _ = records.verify(folder)
+            data, plan = runner.report_with_plan(folder)
         except (planning.PlanError, store.StoreError) as exc:
             raise ApiError(409, str(exc)) from exc
         anonymous = plan.format == "delphi"
         state = folder.read_state()
-        ledger = records.Ledger(folder)
         side: dict[str, Any] = {
             "run": folder.id,
             "recipe": plan.recipe,
             "talk": planning.describe_format(plan),
             "material": [item.path for item in plan.material],
             "prior": plan.prior,
-            "status": control.current_status(state),
+            "status": data["status"],
             "started": state.get("started"),
             "ended": state.get("ended"),
             "participants": []
@@ -545,12 +544,24 @@ class Service:
             ],
             "outputs": [
                 {"type": output["type"], "status": output["status"]}
-                for output in ledger.data["outputs"].values()
+                for output in data["outputs"].values()
             ],
-            "sessions": usage.summarize(plan, ledger.data, control.current_status(state)),
+            "sessions": data["sessions"],
             "counts": None,
             "findings": [],
+            "result": None,
         }
+        primary = data["outputs"].get(data["primary"])
+        if primary and primary["type"] != "findings":
+            # What each run concluded, with the context the page needs to lay it out.
+            side["result"] = {
+                "name": data["primary"],
+                "output": primary,
+                "format": plan.format,
+                "roster": data["roster"],
+                "plan": {"lead": plan.lead, "visibility": plan.visibility},
+                "precision": plan.spec.exchange.precision if plan.spec else None,
+            }
         side["label"] = control.run_label(
             folder.id, side["material"], None if anonymous else plan.goal
         )
@@ -638,6 +649,11 @@ class Service:
                 if uncertain is not None and uncertain not in work["uncertain"]:
                     raise ApiError(409, "Recovery choices changed. Refresh the run.")
                 data["resume_work"] = work
+                # The approval binds the exact work above. This is how a person reads it.
+                data["resume_words"] = {
+                    key: [runner.describe_call(item) for item in work[key]]
+                    for key in ("kept", "todo", "missing")
+                }
         except service.FreshPlanRequiredError as exc:
             raise ApiError(409, str(exc)) from None
         except (
@@ -1046,6 +1062,19 @@ class Service:
         try:
             decide = fd.close if close else fd.dismiss
             updated = decide(folder, finding, str(payload.get("note") or ""))
+        except store.StoreError as exc:
+            raise ApiError(409, str(exc)) from None
+        except fd.FindingError as exc:
+            raise ApiError(400, str(exc)) from None
+        runner.write(folder)
+        return {"finding": updated.model_dump(mode="json")}
+
+    def reopen(self, reference: str, finding: str) -> dict[str, Any]:
+        if not self.can_approve:
+            raise ApiError(403, _NOT_APPROVING)
+        folder = self._finished(reference)
+        try:
+            updated = fd.reopen(folder, finding)
         except store.StoreError as exc:
             raise ApiError(409, str(exc)) from None
         except fd.FindingError as exc:

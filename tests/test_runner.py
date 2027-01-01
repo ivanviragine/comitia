@@ -168,7 +168,9 @@ def test_provider_failure_is_actionable_and_private(project, reason, message):
         run.report_md.read_text(),
         run.report_html.read_text(),
     ):
-        assert message in output and "response-reader" in output and "PRIVATE" not in output
+        assert message in output and "answer from reader" in output.lower()
+        assert "PRIVATE" not in output
+    assert runner.report(run)["failures"] == ["response-reader"]
 
 
 def test_diagnostics_omit_successful_retry(project):

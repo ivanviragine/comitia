@@ -359,10 +359,19 @@ def carry_decisions(work: Runner) -> None:
     # Keep the child's own author log separate. Report rendering applies it once.
     published = fd.Outcome.model_validate(store.read_json(work.run.findings))
     linked = {(f.id, f.first_run) for f in original.findings if f.status == "open"}
+    decided = {
+        (f.id, f.first_run): f.status for f in original.findings if f.dismissal or f.closure
+    }
     decisions = {(f.id, f.first_run): f for f in current.findings}
     changed = False
     for finding in published.findings:
         key = finding.id, finding.first_run
+        if decided.get(key) == finding.status and decisions[key].status == "open":
+            # The author took the decision back while this run was working.
+            finding.reopen()
+            finding.history.append(fd.HistoryEntry(run=parent.id, status="open", note=fd.REOPENED))
+            changed = True
+            continue
         if key not in linked or finding.status != "open":
             continue
         decision = decisions[key]

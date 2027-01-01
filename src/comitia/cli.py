@@ -169,7 +169,7 @@ def recipe_list(
                 invalid.append(row["name"])
                 lines.append(f"{row['name']} · invalid recipe")
                 continue
-            keys = ("name", "source", "format", "primary_type", "tools", "missing",
+            keys = ("name", "description", "source", "format", "primary_type", "tools", "missing",
                     "human", "flexible", "mcp")
             summary.append({key: row[key] for key in keys})
             tools = ", ".join(row["tools"]) or "human"
@@ -177,6 +177,8 @@ def recipe_list(
             if row["missing"]:
                 description += " · missing " + ", ".join(row["missing"])
             lines.append(description)
+            if row["description"]:
+                lines.append(f"  {row['description']}")
         result["details"] = summary
         result["invalid"] = invalid
     if warning:
@@ -341,6 +343,22 @@ def close(
         _fail(str(exc), as_json=as_json)
     runner.write(folder)
     _out(as_json, updated.model_dump(mode="json"), f"{updated.id} closed by author.")
+
+
+def reopen(
+    finding: str,
+    run_ref: str = RUN_OPTION,
+    as_json: bool = JSON,
+) -> None:
+    """Undo your own close or dismiss. The finding is open again."""
+    try:
+        folder = store.find_run(_root(), run_ref)
+        _targets(folder, [(finding, "")], as_json=as_json, optional=True)
+        updated = fd.reopen(folder, finding)
+    except (fd.FindingError, store.StoreError) as exc:
+        _fail(str(exc), as_json=as_json)
+    runner.write(folder)
+    _out(as_json, updated.model_dump(mode="json"), f"{updated.id} is open again.")
 
 
 def dismiss(

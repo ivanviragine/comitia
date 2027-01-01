@@ -1,3 +1,4 @@
+description: Check a plan for gaps, risks and contradictions before you build it. Uses Antigravity.
 participants:
   reviewer:
     tool: antigravity-cli

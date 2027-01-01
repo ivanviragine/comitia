@@ -147,7 +147,7 @@ def test_uncertain_recovery(project, choice, attempts, status):
     data = runner.report(folder)
     assert "resume" not in data["actions"] and "skip_uncertain" in data["actions"]
     assert ("retry_uncertain" in data["actions"]) == (attempts > 1)
-    assert "response-reader" in data["recovery"]
+    assert "answer from reader" in data["recovery"]
     with pytest.raises(plan.PlanError, match="Uncertain"):
         service.resume(folder, lambda p: "terminal")
     if attempts == 1:

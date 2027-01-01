@@ -1,6 +1,6 @@
 import {outputEditor} from "./outputs.js";
 import {field,choose,exchangeControls,policy,validId,checklist,evidence} from "./settings.js";
-import {h,toast} from "./ui.js";
+import {h,ask,toast} from "./ui.js";
 
 export function recipeForm(spec, repaint, project) {
   function set(role, key, value) {
@@ -150,11 +150,11 @@ export function recipeForm(spec, repaint, project) {
         h("button",{disabled:!pos,onclick:()=>move(-1)},"Move up"),
         h("button",{disabled:pos===ids.length-1,onclick:()=>move(1)},"Move down"))),
       settingsFor(role,true,id),
-      h("button",{onclick:()=>{
+      h("button",{onclick:async ()=>{
         const reviser = spec.exchange.reviser===id;
         if(spec.lead?.participant===id || (reviser && spec.exchange.type==="critique"))
           return toast("Choose another lead or reviser first.");
-        if(confirm("Remove "+id+"?")) {
+        if(await ask("Remove "+id+"?",{yes:"Remove",danger:true})) {
           if(reviser) delete spec.exchange.reviser;
           delete spec.participants[id];
           repaint();
@@ -184,6 +184,8 @@ export function recipeForm(spec, repaint, project) {
   const exchange=exchangeControls(spec,repaint);
   // A stance or numeric limit can change without repainting the active field.
   return h("div",{class:"stack",oninput:exchange.refresh},
+    field("When to use it",h("input",{value:spec.description||"",maxlength:300,placeholder:"Shown in the recipe lists. Optional.",
+      oninput:e=>set(spec,"description",e.target.value.trim())})),
     h("h2",{id:"participants"},"Participants"),
     Object.entries(spec.participants).map(([id,role])=>seat(id,role)),
     h("button",{onclick:()=>{

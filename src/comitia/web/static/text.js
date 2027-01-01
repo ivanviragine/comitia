@@ -70,13 +70,13 @@ function blocks(lines, depth = 0) {
       const body = [];
       for (i += 1; i < lines.length && !lines[i].trim().startsWith(fence[1]); i += 1) body.push(lines[i]);
       i += 1;
-      out.push(h("pre", {}, h("code", {}, body.join("\n"))));
+      out.push(h("pre", { tabindex: 0 }, h("code", {}, body.join("\n"))));
       continue;
     }
     const heading = HEADING.exec(line);
     if (heading) {
       // The page already has a title and section names, so these start below them.
-      out.push(h(heading[1].length < 3 ? "h4" : "h5", {}, inline(heading[2])));
+      out.push(h(heading[1].length < 3 ? "h3" : "h4", {}, inline(heading[2])));
       i += 1;
       continue;
     }
