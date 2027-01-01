@@ -4,17 +4,15 @@ import {composer} from "./composer.js";
 import {draft} from "./drafts.js";
 import {fileBrowser, fileChips} from "./files.js";
 import {planCard} from "./plan.js";
+import {faces, iconField, shortName} from "./faces.js";
 import {choose} from "./settings.js";
-import {h, avatar, head, icon, page, seatTones} from "./ui.js";
+import {h, head, icon, page} from "./ui.js";
 
 const STARTERS = [
   ["Check my latest changes", "Look at the latest changes in this project. What would you fix before merging, and why?"],
   ["Choose between options", "Help me choose between … and …. What would change your mind?"],
   ["Explain how it works", "How does … work in this project? Name the files to read first."],
 ];
-
-/** "claude", "codex": what people call the tool, and what they can type after @. */
-const shortName = (tool) => tool.replace(/-cli$/, "").replace(/[^a-z0-9_-]/g, "-");
 
 export async function newChat(given, { projectName, show, open, again }) {
   // The sidebar lists recent work. On a phone it is hidden, so this page has to.
@@ -46,7 +44,7 @@ export async function newChat(given, { projectName, show, open, again }) {
   const plan = h("div");
   const who = h("div", { class: "who", role: "group", "aria-label": "Who takes part" });
   const settings = h("div", { class: "stack inset" });
-  const more = h("details", { class: "fold" }, h("summary", {}, "Models and more agents"), settings);
+  const more = h("details", { class: "fold" }, h("summary", {}, "Models, icons and more agents"), settings);
   const chips = h("div", { class: "chips" });
   const browser = fileBrowser(() => state.files, toggleFile, projectName);
   const attachments = h("div", { class: "stack attachments", hidden: true });
@@ -80,14 +78,14 @@ export async function newChat(given, { projectName, show, open, again }) {
   }
 
   function paintWho() {
-    const tone = seatTones(members().map((agent) => agent.id));
+    const { face } = faces(members());
     const extra = state.agents.filter((agent) => agent.id !== shortName(agent.tool));
     const toggle = (id, label, on, flip) => h("button", { type: "button", class: "agent", "aria-pressed": String(on), "data-agent": id, onclick: () => {
       flip();
       paint(); // First, because it also takes a removed agent out of the recipients.
       changed();
       who.querySelector(`[data-agent="${id}"]`)?.focus();
-    } }, on ? avatar(id, tone(id)) : h("span", { class: "avatar off", "aria-hidden": "true" }, icon("plus")), label);
+    } }, on ? face(id) : h("span", { class: "avatar off", "aria-hidden": "true" }, icon("plus")), label);
     who.replaceChildren(
       ...(state.panel ? [] : installed.map((tool) => {
         const id = shortName(tool.id);
@@ -98,11 +96,12 @@ export async function newChat(given, { projectName, show, open, again }) {
         });
       })),
       ...(state.panel ? members() : extra).map((agent) => state.panel
-        ? h("span", { class: "by" }, avatar(agent.id, tone(agent.id)), agent.id, h("span", { class: "hint" }, agent.model || agent.tool))
+        ? h("span", { class: "by" }, face(agent.id), agent.id, h("span", { class: "hint" }, agent.model || agent.tool))
         : toggle(agent.id, [agent.id, agent.model ? h("span", { class: "hint" }, agent.model) : null], true, () => { state.agents = state.agents.filter((one) => one !== agent); })));
   }
 
   function paintSettings() {
+    const { tone } = faces(members());
     const rows = state.panel ? [] : state.agents.map((agent) => {
       const tool = installed.find((one) => one.id === agent.tool);
       const models = [...new Set(["", ...tool.models.map((model) => model.id), agent.model].filter((model) => model !== undefined && model !== null))];
@@ -111,7 +110,7 @@ export async function newChat(given, { projectName, show, open, again }) {
         if (!agent.model && tool.effort_requires_model) delete agent.effort;
         changed();
         paint();
-        settings.querySelector(`[data-settings="${agent.id}"] [data-key="${key}"]`)?.focus();
+        settings.querySelector(`[data-settings="${agent.id}"] ${key === "icon" ? ".icon-button" : `[data-key="${key}"]`}`)?.focus();
       };
       const pick = (label, key, values, words) => {
         const field = choose(label, values, agent[key] || "", (value) => set(key, value), words);
@@ -120,6 +119,7 @@ export async function newChat(given, { projectName, show, open, again }) {
       };
       return h("div", { class: "agent-row", "data-settings": agent.id, role: "group", "aria-label": agent.id },
         h("strong", {}, agent.id),
+        iconField(agent, tone(agent.id), (value) => set("icon", value)),
         tool.models.length ? pick("Model", "model", models, (value) => value || `${tool.name} default`) : null,
         tool.efforts.length && (agent.model || !tool.effort_requires_model) ? pick("Effort", "effort", ["", ...tool.efforts], (value) => value || "Default") : null);
     });

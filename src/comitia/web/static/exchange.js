@@ -1,15 +1,19 @@
-import {h, countOf, modelText, seatTones} from "./ui.js";
+import {faces} from "./faces.js";
+import {h, countOf, modelText} from "./ui.js";
 import {conversation} from "./panel.js";
 
-/** Who is speaking: the position they argue, or else the model behind them. */
-export function seatsOf(data) {
-  const roster = data.roster || [];
+/**
+ * Who is speaking: the position they argue, or else the model behind them. During a private
+ * turn the roster is withheld, so `ids` names the people, the lead first.
+ */
+export function seatsOf(data, ids = []) {
+  const roster = data.roster?.length ? data.roster : ids.map(id => ({id, icon: data.icons?.[id]}));
   const spec = data.plan?.spec?.participants || {};
   return {
-    tone: seatTones(roster.map(s => s.id), data.plan?.lead),
+    ...faces(roster.map(s => ({...s, icon: spec[s.id]?.icon ?? s.icon})), data.plan?.lead ?? ids[0]),
     about: id => {
       const seat = roster.find(s => s.id === id);
-      return spec[id]?.stance || seat && modelText(seat);
+      return spec[id]?.stance || seat?.tool && modelText(seat);
     },
   };
 }

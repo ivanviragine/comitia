@@ -1,12 +1,14 @@
-import {h, avatar, copyButton, countOf} from "./ui.js";
+import {faces} from "./faces.js";
+import {h, copyButton, countOf} from "./ui.js";
 import {prose} from "./text.js";
 
 export const pretty = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
-/** `seats` supplies what the page knows about each speaker: a color, a stance or model. */
+/** `seats` supplies what the page knows about each speaker: a picture, a stance or model. */
 export function conversation(turns, chair, live = false, seats = {}) {
   if (!Array.isArray(turns)) return h("p", {class:"notice"}, "Record unavailable");
   const missing = new Set();
+  const {face} = seats.face ? seats : faces([]);
   function gaps() {
     const notes = [...missing].map(role => h("p", {class:"muted"}, "No reply from " + role));
     missing.clear();
@@ -22,7 +24,7 @@ export function conversation(turns, chair, live = false, seats = {}) {
     missing.delete(turn.role);
     const about = Array.isArray(turn.to) ? "asked " + turn.to.join(" and ") : seats.about?.(turn.role);
     return [before, h("article", {class:"message" + (leading ? " leading" : ""), "data-turn":turn.id},
-      avatar(turn.role, leading ? "lead" : seats.tone?.(turn.role) ?? "writer"),
+      leading ? face(turn.role, "lead") : face(turn.role),
       h("div", {}, h("div", {class:"row"}, h("strong", {}, turn.role),
         h("span", {class:"hint grow"}, about),
         copyButton(() => pretty(turn.value), "", "Copy the turn from " + turn.role)),

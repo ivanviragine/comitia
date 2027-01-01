@@ -1,4 +1,4 @@
-import {h, avatar, copyButton, countOf, sentence} from "./ui.js";
+import {h, copyButton, countOf, sentence} from "./ui.js";
 import {pretty} from "./panel.js";
 import {prose} from "./text.js";
 import {seatsOf, transcript} from "./exchange.js";
@@ -124,7 +124,7 @@ export function outputBody(data, out, finding, state) {
     return h("div",{class:"comparison"},out.value.map(row => {
       const words = pretty(row?.value?.critique ?? row?.value ?? "Unavailable");
       return h("article",{class:alone ? "stack" : "card stack"},
-        h("div",{class:"row"},avatar(row?.role || "?",seats.tone(row?.role)),h("strong",{},row?.role || "Unknown"),
+        h("div",{class:"row"},seats.face(row?.role || "?"),h("strong",{},row?.role || "Unknown"),
           h("span",{class:"hint grow"},[seats.about(row?.role),row?.value?.version].filter(Boolean).join(" · ")),
           copyButton(words, "Copy", `Copy the answer from ${row?.role || "this participant"}`)),
         prose(words));

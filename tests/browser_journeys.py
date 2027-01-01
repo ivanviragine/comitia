@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import fake_preflight
@@ -11,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from test_runner import ByRole, Responses
 from typer.testing import CliRunner
 
-from comitia import catalog, commands, runner, web
+from comitia import catalog, commands, contract, recipe, runner, web
 
 
 @pytest.fixture
@@ -2067,7 +2068,7 @@ outputs:
     known = {item["name"]: item["error"] for item in service.recipes()["recipes"]}
     assert [known[name] for name in ("talk", "risks", "written")] == [None] * 3
     page.reload()
-    page.get_by_text("Models and more agents").click()
+    page.get_by_text("Models, icons and more agents").click()
     options = page.get_by_label("Or use a panel saved in this project").locator("option")
     expect(options).to_have_text(["No, use the agents above", "talk"])
     page.get_by_label("Or use a panel saved in this project").select_option("talk")
@@ -2109,7 +2110,7 @@ def test_a_new_chat_keeps_its_choices(chat_page, project):
     message(page).fill("Read this")
     page.get_by_role("button", name="Attach").click()
     page.locator("[data-file='notes.md']").click()
-    page.get_by_text("Models and more agents").click()
+    page.get_by_text("Models, icons and more agents").click()
     page.get_by_role("group", name="claude").get_by_label("Model").select_option("claude-large")
     page.get_by_role("group", name="claude").get_by_label("Effort").select_option("high")
     page.get_by_role("button", name="Add another Codex CLI").click()
@@ -2227,3 +2228,171 @@ def test_chat_says_why_it_cannot_start(chat_page, monkeypatch):
     monkeypatch.setattr(catalog, "tools", lambda *args, **kwargs: [])
     page.reload()
     expect(page.locator("#stage")).to_contain_text("No agent is installed")
+
+
+def icon_button(scope):
+    return scope.get_by_role("button", name=re.compile("^Icon: "))
+
+
+def pick_icon(page, scope, name):
+    icon_button(scope).click()
+    page.get_by_role("dialog").get_by_role("button", name=name, exact=True).click()
+    expect(icon_button(scope)).to_have_attribute("aria-label", "Icon: " + name)
+    expect(icon_button(scope)).to_be_focused()
+
+
+def test_everyone_in_the_bundled_recipes_has_a_picture(browser_page):
+    page, _, _ = browser_page
+    people = {}
+    for name, text in recipe.builtins().items():
+        spec = contract.parse(text)
+        seats = {**spec.roles, **({"synthesizer": spec.synthesizer} if spec.synthesizer else {})}
+        people[name] = {
+            "lead": spec.lead_id,
+            "seats": [{"id": who, "tool": seat.tool or "human"} for who, seat in seats.items()],
+        }
+    drawn = page.evaluate(
+        """async (recipes) => {
+            const {faces} = await import("/assets/faces.js");
+            return Object.entries(recipes).map(([name, {lead, seats}]) => {
+                const {face, tone} = faces(seats, lead);
+                return [name, seats.map(({id}) => [id, face(id).textContent, tone(id),
+                    face(id).querySelectorAll(":scope > svg").length])];
+            });
+        }""",
+        people,
+    )
+    assert len(drawn) == len(recipe.builtins())
+    for name, seats in drawn:
+        for who, initials, _, pictures in seats:
+            assert (initials, pictures) == ("", 1), (name, who)
+        assert len({tone for _, _, tone, _ in seats}) == len(seats), name
+
+
+def test_icons_tools_and_initials_look_different(browser_page):
+    page, _, _ = browser_page
+    tools = [tool["id"] for tool in catalog.tools(Path.cwd())]
+    drawn = page.evaluate(
+        """async ([tools, icons]) => {
+            const {faces, shortName} = await import("/assets/faces.js");
+            const two = ["reviewer", "reviewer-2"];
+            const look = (one) => faces([one]).face(one.id);
+            const html = (one) => look(one).outerHTML.replace(/sweep-\\d+/g, "sweep");
+            return {
+                tools: [...tools, "new-tool"].map(tool => html({id: shortName(tool), tool})),
+                icons: icons.map(icon => html({id: "dana", icon})),
+                picked: html({id: "security", icon: "architect"}) === html({id: "architect"}),
+                unknown: html({id: "security", icon: "retired"}) === html({id: "security"}),
+                badge: look({id: "architect", tool: "codex"}).querySelectorAll("i svg").length,
+                second: look({id: "codex-2", tool: "codex"}).textContent,
+                named: look({id: "dana", tool: "codex"}).textContent,
+                odd: look({id: "constructor", tool: "codex"}).textContent,
+                same: two.map(faces(two.map(id => ({id}))).tone),
+            };
+        }""",
+        [tools, contract.ICONS],
+    )
+    assert len(tools) >= 7
+    assert len(set(drawn["tools"])) == len(tools) + 1
+    assert len(set(drawn["icons"])) == len(contract.ICONS)
+    assert drawn["picked"] and drawn["unknown"] and drawn["badge"] == 1
+    assert (drawn["second"], drawn["named"], drawn["odd"]) == ("2", "DA", "CO")
+    assert len(set(drawn["same"])) == 2
+
+
+def test_an_agent_in_a_chat_can_have_another_icon(chat_page):
+    page, service, _ = chat_page
+    page.get_by_text("Models, icons and more agents").click()
+    row = page.get_by_role("group", name="claude", exact=True)
+    picture = page.locator('.agent[data-agent="claude"] .avatar')
+    before = picture.inner_html()
+    icon_button(row).click()
+    dialog = page.get_by_role("dialog", name="Icon for claude")
+    expect(dialog.locator("[aria-pressed=true]")).to_have_text("Automatic")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert picture.inner_html() == before
+    pick_icon(page, row, "Architect")
+    # The picture is all that changed.
+    expect(page.locator(".agent")).to_have_text(["claude", "codex"])
+    assert picture.inner_html() != before
+    send(page, "Which cache?")
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    expect(answer(page, "claude").locator("header")).to_contain_text("Claude Code")
+    expect(answer(page, "claude").locator(".avatar > i svg")).to_have_count(1)
+    assert [(m["id"], m["tool"], m["icon"]) for m in service.chat("1")["members"]] == [
+        ("claude", "claude", "architect"),
+        ("codex", "codex", None),
+    ]
+    # The next chat starts with the same picture, and it can go back.
+    page.get_by_role("link", name="New chat", exact=True).click()
+    page.get_by_text("Models, icons and more agents").click()
+    expect(icon_button(row)).to_have_text("Architect")
+    pick_icon(page, row, "Automatic")
+    assert picture.inner_html() == before
+
+
+def test_a_recipe_keeps_everything_but_the_icon(browser_page, project):
+    page, _, _ = browser_page
+    text = """participants:
+  first:
+    tool: claude
+    instructions: Count the risks.
+  second:
+    human: true
+exchange:
+  type: independent
+outputs:
+  answers:
+    type: responses
+    source: participants
+"""
+    saved = project.write("recipes/ours.yml", text)
+    page.goto(page.url.split("#")[0] + "#/recipe/ours")
+    card = lambda name: page.locator(f'.card[data-role="{name}"]')  # noqa: E731
+    expect(icon_button(card("first"))).to_have_attribute("aria-label", "Icon: Automatic")
+    pick_icon(page, card("first"), "Skeptic")
+    expect(card("first").locator("h3")).to_have_text("first")
+    expect(card("first").get_by_label("Instructions")).to_have_value("Count the risks.")
+    pick_icon(page, card("second"), "CTO")
+    page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
+    expect(page.get_by_text("Saved · ours", exact=True)).to_be_visible()
+    wanted = text.replace("the risks.\n", "the risks.\n    icon: skeptic\n").replace(
+        "human: true\n", "human: true\n    icon: cto\n"
+    )
+    assert contract.parse(saved.read_text()) == contract.parse(wanted)
+    # A person who becomes an agent keeps the picture. Automatic takes the setting away.
+    card("second").get_by_label("Occupant").select_option("claude")
+    expect(icon_button(card("second"))).to_have_text("CTO")
+    pick_icon(page, card("first"), "Automatic")
+    page.get_by_role("tab", name="YAML").click()
+    confirm(page)
+    expect(page.get_by_label("Recipe YAML")).to_have_value(re.compile("icon: cto"))
+    assert "skeptic" not in page.get_by_label("Recipe YAML").input_value()
+
+
+def test_a_panel_keeps_its_icons_during_your_turn(browser_page, project):
+    from test_routing import PANEL
+    from test_runner import prepare
+
+    from comitia import service
+
+    page, _, _ = browser_page
+    text = PANEL.replace("lead: {tool: claude", "lead: {human: true").replace(
+        "a: {tool: claude}", "a: {tool: claude, icon: tester}"
+    )
+    run = prepare(project, text)
+    assert runner.execute(run)["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    people = page.locator(".person", has=page.locator(".avatar"))
+    expect(people).to_have_text(["a", "Bb"])
+    expect(people.first.locator(".avatar > svg")).to_have_count(1)
+    picture = people.first.locator(".avatar").inner_html()
+    action = {"to": ["a"], "question": "Ready?"}
+    request = web.Service(project.root, can_approve=True).run(str(run.id))["pending"]["id"]
+    service.resume(run, lambda _: "user", role="lead", request_id=request, reply=json.dumps(action))
+    assert runner.execute(run, ask=Responses("Yes"))["status"] == "waiting"
+    page.reload()
+    expect(page.locator("#stage article .prose", has_text="Yes")).to_be_visible()
+    assert page.locator("#stage article .avatar").last.inner_html() == picture

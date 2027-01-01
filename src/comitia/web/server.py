@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from crossby import api
+
 from comitia import control
 from comitia.web.service import ApiError, Service
 
@@ -41,6 +43,7 @@ _STATIC_ASSETS = {
     "drafts.js": (STATIC_ROOT / "drafts.js", "text/javascript"),
     "editor.js": (STATIC_ROOT / "editor.js", "text/javascript"),
     "exchange.js": (STATIC_ROOT / "exchange.js", "text/javascript"),
+    "faces.js": (STATIC_ROOT / "faces.js", "text/javascript"),
     "files.js": (STATIC_ROOT / "files.js", "text/javascript"),
     "flow.js": (STATIC_ROOT / "flow.js", "text/javascript"),
     "newchat.js": (STATIC_ROOT / "newchat.js", "text/javascript"),
@@ -305,6 +308,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
     # -- answers ---------------------------------------------------------------------
 
     def _static(self, relative: str) -> None:
+        if relative == "icons.js":
+            self._bytes(HTTPStatus.OK, api.icons_script(), "text/javascript")
+            return
         asset = _STATIC_ASSETS.get(relative)
         if asset is None:
             self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})

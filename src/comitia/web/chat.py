@@ -46,6 +46,7 @@ def recipe(agents: Any) -> contract.Recipe:
             "tool": agent.get("tool"),
             "model": agent.get("model") or None,
             "effort": agent.get("effort") or None,
+            "icon": agent.get("icon") or None,
             "instructions": INSTRUCTIONS,
         }
     return contract.Recipe.model_validate(
@@ -94,6 +95,7 @@ def _reply(who: str, call: Row, active: bool) -> Row:
 def view(folder: store.RunFolder, checked: plan.Plan) -> Row:
     """The conversation so far and whose turn it is, from one reading of the ledger."""
     assert checked.spec and checked.lead
+    roles = checked.spec.roles
     for _ in range(5):
         # Two files describe a turn. Read them again if a handoff fell in between.
         state = folder.read_state()
@@ -159,9 +161,10 @@ def view(folder: store.RunFolder, checked: plan.Plan) -> Row:
                 "tool": seat.tool,
                 "model": seat.model,
                 "effort": seat.effort,
+                "icon": roles[seat.id].icon,
             }
             for seat in checked.seats
-            if seat.id in checked.spec.roles and seat.id != checked.lead
+            if seat.id in roles and seat.id != checked.lead
         ],
         "rounds": rounds,
         "closing": closing,

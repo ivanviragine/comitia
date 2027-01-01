@@ -84,21 +84,25 @@ function toast(text, action) {
 }
 
 /** A question to settle before anything happens. Resolves to true only for the confirming button. */
-function ask(title, { body, yes = "Continue", no = "Cancel", danger = false } = {}) {
+async function ask(title, { body, yes = "Continue", no = "Cancel", danger = false } = {}) {
+  return await modal(title, body,
+    h("div", { class: "row end" },
+      h("button", { value: "no", formnovalidate: true }, no),
+      h("button", { value: "yes", class: danger ? "danger" : "primary" }, yes))) === "yes";
+}
+
+/** Resolves to the value of the button that closed it: "no" or "" when the reader left. */
+function modal(title, ...content) {
   return new Promise((resolve) => {
     const dialog = h("dialog", { class: "ask", "aria-labelledby": "ask-title" },
-      h("form", { method: "dialog", class: "stack" },
-        h("h2", { id: "ask-title" }, title), body,
-        h("div", { class: "row end" },
-          h("button", { value: "no", formnovalidate: true }, no),
-          h("button", { value: "yes", class: danger ? "danger" : "primary" }, yes))));
+      h("form", { method: "dialog", class: "stack" }, h("h2", { id: "ask-title" }, title), content));
     // Going back in the browser leaves the page that asked.
     const leave = () => dialog.close("no");
     window.addEventListener("hashchange", leave, { once: true });
     dialog.addEventListener("close", () => {
       window.removeEventListener("hashchange", leave);
       dialog.remove();
-      resolve(dialog.returnValue === "yes");
+      resolve(dialog.returnValue);
     });
     document.body.append(dialog);
     dialog.showModal();
@@ -155,28 +159,6 @@ function statusTag(status) {
   return h("span", { class: `tag status ${tone}` }, text);
 }
 
-/**
- * One color per participant, in recipe order, so the same person is easy to follow
- * from the roster to a turn to a finding. The lead keeps the accent color.
- */
-function seatTones(ids, lead) {
-  const tones = new Map();
-  let next = 0;
-  for (const id of ids) {
-    if (id === lead) tones.set(id, "lead");
-    else if (id === "synthesizer") tones.set(id, "writer");
-    else tones.set(id, String(next++ % 6));
-  }
-  return (id) => tones.get(id) ?? (id === lead ? "lead" : "writer");
-}
-
-/** Tools whose first letters are the same, and the second of two agents with one name. */
-const INITIALS = { codex: "CX", copilot: "CP" };
-function avatar(id, tone) {
-  const again = /^(\w).*-(\d)$/.exec(id);
-  return h("span", { class: `avatar tone-${tone}`, "aria-hidden": "true" }, again ? (again[1] + again[2]).toUpperCase() : INITIALS[id] || id.slice(0, 2).toUpperCase());
-}
-
 function copyButton(value, label = "Copy", name = label) {
   return h("button", { type: "button", class: "ghost tiny", "aria-label": name, onclick: async () => {
     try {
@@ -200,6 +182,6 @@ function head(title, sub, ...actions) {
 }
 
 export {
-  h, icon, ask, diffView, offline, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
+  h, icon, ask, modal, diffView, offline, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag,
   copyButton, page, head,
 };

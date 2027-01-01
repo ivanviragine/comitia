@@ -164,6 +164,8 @@ Full Windows browser journeys, WSL and live provider access are unverified.
 
 The browser opens on **New chat**. Choose the agents, write a message and press Enter. They answer side by side, read each other’s answers and wait for your next message. Pick names in **To** or start with `@name` to ask only some of them. You can write ahead while they work, stop them, and attach files, a pull request or a Git range. Every chat is a saved run.
 
+Each agent shows the icon of its tool. Choose another icon under **Models, icons and more agents**, or for any participant in the recipe form. An icon only changes the picture.
+
 For a panel with fixed roles, choose **New run → I’ll lead**, enter a goal, and choose **Run now**. Mentions inside a question do not change who answers. Each question uses one round. **Finish** records your exact decision above the published record.
 
 Choose **Let them discuss** for two shared rounds and a transcript. Speakers see earlier rounds. Watch committed turns as they arrive. A scheduled speaker can answer only when called. Start a new run for a new question. Reusing an exchange only produces new outputs from permitted saved evidence.

@@ -653,6 +653,7 @@ def test_only_bundled_assets_are_served(server, tmp_path, monkeypatch):
     assert set(http._STATIC_ASSETS) == {p.name for p in http.STATIC_ROOT.iterdir() if p.is_file()}
     for name in http._STATIC_ASSETS:
         assert call(server, "/assets/" + name)[0] == 200
+    assert call(server, "/assets/icons.js")[0] == 200  # Crossby's own file.
     assert call(server, "/assets/./app.js")[0] == 404
     assert call(server, "/assets/app.js.map")[0] == 404
     link = tmp_path / "link.js"

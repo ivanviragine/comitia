@@ -3,7 +3,8 @@ import {api, loadPage} from "./api.js";
 import {announce, notifyButton} from "./attention.js";
 import {composer} from "./composer.js";
 import {draft} from "./drafts.js";
-import {h, ask, avatar, copyButton, countOf, elapsed, head, icon, materialLabel, offline, page, seatTones, toast} from "./ui.js";
+import {faces, toolName} from "./faces.js";
+import {h, ask, copyButton, countOf, elapsed, head, icon, materialLabel, offline, page, toast} from "./ui.js";
 import {prose} from "./text.js";
 
 const list = (names) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names.at(-1);
@@ -22,7 +23,7 @@ const NUDGES = [
 const view = draft("chat-view"); // Side by side, or one below the other.
 
 export function mountChat(id, stage, { refreshRecent, named, again }) {
-  let data = null, disposed = false, timer, ticket = 0, latest, missed = 0, tone;
+  let data = null, disposed = false, timer, ticket = 0, latest, missed = 0, face;
   // A message is in one place at a time: the box, waiting above it, in a confirmation, or on its way.
   let held = [], confirming = null, sending = null;
   const unsent = draft("chat", id);
@@ -57,8 +58,8 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
   function answer(reply, repeat) {
     const member = memberOf(reply.who);
     const card = h("article", { class: `answer ${reply.state}`, "data-who": reply.who },
-      h("header", { class: "row" }, avatar(reply.who, tone(reply.who)), h("strong", {}, reply.who),
-        h("span", { class: "hint grow" }, [member.model, reply.state === "answered" && reply.seconds ? elapsed(reply.seconds) : null].filter(Boolean).join(" · ")),
+      h("header", { class: "row" }, face(reply.who), h("div", { class: "grow" }, h("strong", {}, reply.who),
+        h("p", { class: "hint" }, [member.tool && toolName(member.tool), member.model, reply.state === "answered" && reply.seconds ? elapsed(reply.seconds) : null].filter(Boolean).join(" · "))),
         reply.state === "answered" && data.members.length > 1
           ? h("button", { type: "button", class: "ghost tiny", "aria-label": `Reply only to ${reply.who}`, onclick: () => box.only(reply.who) }, icon("reply"), h("span", { class: "wide" }, "Reply")) : null,
         reply.state === "answered" ? copyButton(reply.value, "", `Copy the answer from ${reply.who}`) : null));
@@ -158,7 +159,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     const files = data.material.map(materialLabel).filter((file) => file !== `run ${data.about}`);
     eyebrow.replaceChildren(`Chat ${id}`, data.recipe === "chat" ? "" : ` · ${data.recipe}`, files.length ? ` · ${files.slice(0, 2).join(", ")}${files.length > 2 ? ` and ${files.length - 2} more` : ""}` : "",
       ...(data.about ? [" · ", h("a", { href: `#/run/${data.about}` }, `About run ${data.about}`)] : []));
-    members.replaceChildren(...data.members.map((member) => h("span", { class: "by" }, avatar(member.id, tone(member.id)), member.id,
+    members.replaceChildren(...data.members.map((member) => h("span", { class: "by" }, face(member.id), member.id,
       h("span", { class: "hint" }, [member.model, member.effort].filter(Boolean).join(" · ")))));
     const wide = data.rounds.some((round) => round.to.length > 1);
     actions.replaceChildren(
@@ -219,7 +220,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
 
   function paint() {
     if (!data) return;
-    tone = seatTones(data.members.map((member) => member.id));
+    ({ face } = faces(data.members));
     box.members(data.members.map((member) => member.id));
     paintHead();
     paintThread();

@@ -1,3 +1,4 @@
+import {faces,iconField} from "./faces.js";
 import {outputEditor} from "./outputs.js";
 import {field,choose,exchangeControls,policy,validId,checklist,evidence} from "./settings.js";
 import {h,ask,toast} from "./ui.js";
@@ -115,7 +116,12 @@ export function recipeForm(spec, repaint, project) {
         agent && (efforts.length || role.effort) ? effort : null,
         speaker || role.stance != null ? field("Stance", h("input", {value:role.stance||"",
           oninput:e=>set(role,"stance",e.target.value)})) : null,
-        participant && agent ? [field("Persona folder", persona), folders] : null),
+        participant && agent ? [field("Persona folder", persona), folders] : null,
+        participant ? iconField(people.find(one => one.id === id), tone(id), value => {
+          set(role, "icon", value);
+          repaint();
+          document.querySelector(`[data-role="${id}"] .icon-button`).focus();
+        }) : null),
       field("Instructions", instructions),
       agent && role.capacity_candidates?.length
         ? h("p", {class:"hint"}, "Quota alternatives (edit in YAML): ",
@@ -125,6 +131,9 @@ export function recipeForm(spec, repaint, project) {
         choices("MCP servers", role, "mcp", project.mcp)) : null,
     ];
   }
+
+  const people = Object.entries(spec.participants).map(([id,role]) => ({id, tool:role.human ? "human" : role.tool, icon:role.icon}));
+  const {face,tone} = faces(people, spec.lead?.participant);
 
   function seat(id, role) {
     const ids=Object.keys(spec.participants);
@@ -145,7 +154,7 @@ export function recipeForm(spec, repaint, project) {
       repaint();
     }
     return h("section", {class:"card stack", "data-role":id},
-      h("div",{class:"row spread"},h("h3",{},id),h("div",{class:"row"},
+      h("div",{class:"row spread"},h("div",{class:"row"},face(id),h("h3",{},id)),h("div",{class:"row"},
         h("button",{onclick:rename},"Rename"),
         h("button",{disabled:!pos,onclick:()=>move(-1)},"Move up"),
         h("button",{disabled:pos===ids.length-1,onclick:()=>move(1)},"Move down"))),

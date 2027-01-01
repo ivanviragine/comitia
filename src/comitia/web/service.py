@@ -176,7 +176,13 @@ class Service:
             return entry
         entry["description"] = spec.description
         entry["participants"] = [
-            dict(id=k, tool=r.tool.value if r.tool else "human", model=r.model, effort=r.effort)
+            dict(
+                id=k,
+                tool=r.tool.value if r.tool else "human",
+                model=r.model,
+                effort=r.effort,
+                icon=r.icon,
+            )
             for k, r in spec.roles.items()
         ]
         roles = list(spec.roles.values())
@@ -812,9 +818,15 @@ class Service:
                 except (planning.PlanError, store.StoreError, ValueError, OSError):
                     continue
                 agents = [
-                    dict(id=seat.id, tool=seat.tool, model=seat.model, effort=seat.effort)
+                    dict(
+                        id=seat.id,
+                        tool=seat.tool,
+                        model=seat.model,
+                        effort=seat.effort,
+                        icon=checked.spec.participants[seat.id].icon,
+                    )
                     for seat in checked.participants
-                    if seat.id != checked.lead
+                    if checked.spec and seat.id in checked.spec.participants
                 ]
                 break
         return {
@@ -1024,6 +1036,10 @@ class Service:
             if state == "restricted":
                 data["actions"] = []
                 data["recovery"] = None
+            action = pending.get("turn_action") if pending else None
+            if not isinstance(action, dict):
+                action = {}
+            named = action.get("members") or action.get("recipients") or []
             # Allowlist the fields this page needs. No plan, post history or usage.
             return {
                 **{
@@ -1053,6 +1069,12 @@ class Service:
                 else [],
                 "report": {"findings": []},
                 "seats": [],
+                # Pictures of the people this request already names.
+                "icons": {
+                    who: role.icon
+                    for who, role in (p.spec.participants.items() if p.spec else ())
+                    if who in named
+                },
             }
         if data["status"] in {"done", "partial"}:
             data["repeat"] = self._repeat(p, folder.id)
