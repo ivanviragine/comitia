@@ -12,21 +12,22 @@
 <button type="button" class="skip" id="skip">Skip to content</button>
 <div class="app">
   <aside class="side">
-    <a class="brand" href="#/runs">
+    <a class="brand" href="#/chat">
       <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <span>
         <b>comitia</b>
         <small id="project-root">&nbsp;</small>
       </span>
     </a>
-    <a class="button primary" href="#/new" id="new-review">New run</a>
+    <a class="button primary" href="#/chat" id="new-chat">New chat</a>
     <nav class="nav" aria-label="Sections">
+      <a href="#/new" data-nav="new">New run</a>
       <a href="#/runs" data-nav="runs">Runs <b class="count" id="waiting-count" hidden></b></a>
       <a href="#/recipes" data-nav="recipes">Recipes</a>
       <a href="#/setup" data-nav="setup">Setup</a>
     </nav>
     <div class="recent">
-      <h2>Recent runs</h2>
+      <h2>Recent</h2>
       <ul id="recent-runs"></ul>
     </div>
     <p class="side-note" id="approve-note" hidden></p>

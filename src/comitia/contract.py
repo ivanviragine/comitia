@@ -301,6 +301,19 @@ class Recipe(Contract):
         return self.lead.resolve(self.participants)[0] if self.lead else None
 
     @property
+    def conversation(self) -> bool:
+        """One person asks and agents answer, with nothing else for that person to fill in.
+
+        Findings ask the lead for a list of claims afterwards, and a synthesis asks for its text.
+        """
+        return (
+            self.exchange.type in {"panel", "consultation"}
+            and [who for who, role in self.roles.items() if role.human] == [self.lead_id]
+            and not (self.synthesizer and self.synthesizer.human)
+            and "findings" not in self.kinds
+        )
+
+    @property
     def roles(self) -> dict[str, Participant]:
         roles = dict(self.participants)
         if self.lead:

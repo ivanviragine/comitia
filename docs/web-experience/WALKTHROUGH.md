@@ -2,15 +2,31 @@
 
 Run `comitia ui` from your project. Keep the terminal running and keep the printed address private. The page can use your signed-in tools. Choose **Run now** to start directly. A project or recipe using `approval: strict` asks for one confirmation. See [browser approvals](../hosts.md#browser-approvals).
 
+## Chat with agents
+
+1. The page opens on **New chat**. Choose who takes part, write your message and press Enter. Shift+Enter starts a new line. On a phone, use the send button.
+2. Each agent answers in its own place. Everyone reads what was said before, so you can ask them to respond to each other. They can read this project and never change your files.
+3. Write the next message. It goes to **Everyone** until you pick names in **To**, start with `@name`, or choose **Reply** on an answer. Only the agents you picked answer.
+
+![Two agents answering a question in one chat](chat.png)
+
+You can write while the agents work. Comitia holds that message, shows it under the running answers and sends it when they are done. Choose **Edit** to take it back. **Stop** ends the current answers. If an agent fails or stops, **Ask again** sends it the same message as a new one.
+
+Open **Attach** to add files, a pull request or a Git range before the first message. Open **Models and more agents** to set a model or effort, add the same tool twice, or use a panel saved in this project. The next chat starts with the agents you used last.
+
+**Side by side** puts the answers of each message in columns. **Copy chat** copies all of it as Markdown. A chat has up to 30 messages and each one can start every agent you ask once, or twice if the first attempt fails. Choose **Finish** to record what came out of it. Then **Continue in a new chat** hands over the conversation. On a finished run, **Chat about it** hands over its report. An anonymous estimate cannot be handed over.
+
+Every chat is a saved run. It keeps its place under **Runs**, in the terminal and after a restart. With `approval: strict`, Comitia shows the plan before the first message and asks before each later one.
+
 ## Find a run
 
-**Runs** lists the runs that need your reply first, then the ones in progress, then the rest. The number beside **Runs** and in the browser tab counts the waiting ones. Filter by goal, file, recipe or number, or show only runs with open findings or runs that did not finish. While a run waits for a private reply, the list shows its recipe instead of its goal.
+**Runs** lists the runs that need your reply first, then the ones in progress, then the rest. The number beside **Runs** and in the browser tab counts those and the chats with answers you have not seen. Filter by goal, file, recipe or number, or show only chats, runs with open findings or runs that did not finish. While a run waits for a private reply, the list shows its recipe instead of its goal. A chat that you lead alone keeps its name.
 
 Choose **Compare runs** and select two to see them side by side. If one checks the other again, each finding shows its status in both. Otherwise you can read the two results next to each other.
 
 You can leave a run and come back. The browser tab shows a dot when a run ends or needs you while you are elsewhere. Choose **Notify me** beside a run’s progress to get a desktop notification too. It names the run number and never its content.
 
-What you type stays in the browser tab until you use it: a new run’s goal and files, recipe edits and a note on a finding. Closing the tab discards it. If Comitia stops, the page stays as it was and says how to start it again.
+What you type stays in the browser tab until you use it: a message, a new run’s goal and files, recipe edits and a note on a finding. Closing the tab discards it. If Comitia stops, the page stays as it was and says how to start it again.
 
 ## If a project folder is slow
 
@@ -20,12 +36,12 @@ If the editor takes longer than 15 seconds, you can still use the sidebar. Make 
 
 ## Chair a panel
 
-1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
-2. Choose **Show the plan**. Review the source, roles, access and limits. A check starts no models. **Approve and run** starts that plan. A change to checked inputs requires a new check.
-3. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask**, or Ctrl+Enter (⌘+Enter on a Mac), spends one question for the selected set. A mention in the body does not invite someone.
-4. Choose **Close panel** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
+A chat covers one person and their agents. Use a panel recipe when the roles, the limits or a second person matter.
 
-![A human chair asking one participant about another’s suggestion](panel.png)
+1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
+2. Choose **Show the plan**. Review the source, roles, access and limits. A check starts no models. **Approve and run** starts that plan. A change to checked inputs requires a new check. If you are the only person in it, the panel opens as a chat.
+3. With more than one person, the run page hands each turn to the person it is for. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask**, or Ctrl+Enter (⌘+Enter on a Mac), spends one question for the selected set. A mention in the body does not invite someone.
+4. Choose **Close panel** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
 
 Shared replies reach peers on later turns. Directed replies remain private to their intended audience during the exchange. A published transcript can include them for the owner. A human turn shows the goal, instructions and evidence for that role. Open **Exact request** to read the unedited text. Use only the permitted evidence.
 

@@ -82,6 +82,10 @@ def describe_call(key: str) -> str:
     return key
 
 
+def explain_failure(code: str) -> str:
+    return _MESSAGES.get(code, _MESSAGES["failed"])
+
+
 def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
     messages = []
     for key, call in calls.items():
@@ -91,7 +95,7 @@ def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
         if code is None and "a usage or rate limit was reached" in (call.get("error") or ""):
             # Old records only stored Crossby's human-readable status.
             code = "rate_limited"
-        message = _MESSAGES.get(str(code), _MESSAGES["failed"])
+        message = explain_failure(str(code))
         if gaps := call.get("gaps"):
             message += " " + ", ".join(f"{name} ({reason})" for name, reason in gaps.items())
         label = describe_call(key)
@@ -681,8 +685,14 @@ class Runner:
                             f"The previous reply failed validation. Check the requested fields "
                             f"and allowed values. Remaining attempts: {left}."
                         )
+                    # A chat starts with its first message, and can go on after a stop.
+                    # Deliver those words once, through the same checks as any reply.
+                    if phase == "dispatch" and "message" in self.data:
+                        self.data["pending"]["reply"] = self.data.pop("message")
                     self.ledger.save()
-                raise PauseError("Waiting for a human response")
+                pending = self.data["pending"]
+                if "reply" not in pending:
+                    raise PauseError("Waiting for a human response")
             if human and (pending["key"] != key or pending["prompt"] != prompt):
                 raise planning.PlanError("Request no longer matches")
             if human:

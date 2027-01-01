@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import secrets
 from collections.abc import Callable
 from pathlib import Path
@@ -89,8 +90,40 @@ def present(p: plan.Plan, inputs: plan.Inputs, show: Callable[[str], None]) -> s
     return shown
 
 
-def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> store.RunFolder:
+def check_message(p: plan.Plan, message: dict[str, Any]) -> str:
+    """Encode what a human lead says next, or last, as the lead's own turn would."""
+    if not control.led_by_one_person(p):
+        raise plan.PlanError("Only a person who leads alone can write ahead.")
+    assert p.spec
+    if "final" in message:
+        words = message["final"]
+        if not isinstance(words, str) or not words.strip() or not store.exportable(words):
+            raise plan.PlanError("Write a closing note first.")
+        return json.dumps({"final": words}, ensure_ascii=False)
+    members = [who for who in p.spec.roles if who != p.lead]
+    question, targets = message.get("question"), message.get("to")
+    if not isinstance(question, str) or not question.strip() or not store.exportable(question):
+        raise plan.PlanError("Write a message first.")
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or any(who not in members for who in targets)
+        or len(set(targets)) != len(targets)
+    ):
+        raise plan.PlanError("Choose who should answer.")
+    return json.dumps({"question": question, "to": targets}, ensure_ascii=False)
+
+
+def start(
+    p: plan.Plan,
+    inputs: plan.Inputs,
+    shown: str,
+    approve: Approve,
+    *,
+    message: dict[str, Any] | None = None,
+) -> store.RunFolder:
     root = Path(p.root)
+    opening = check_message(p, message) if message is not None else None
     if (
         p.version != 2
         or not p.spec
@@ -119,6 +152,11 @@ def start(p: plan.Plan, inputs: plan.Inputs, shown: str, approve: Approve) -> st
         return reserve(p, inputs, required, decide)
     via = decide()
     folder = engine.prepare(root, p, inputs)
+    if opening is not None:
+        # Saved before any worker starts, so a failed launch cannot lose the words.
+        ledger = records.Ledger(folder)
+        ledger.data["message"] = opening
+        ledger.save()
     folder.update_state(approval=required, approved_via=via)
     return folder
 
@@ -481,6 +519,60 @@ def resume(
             resumed_at=store.now(),
             resuming=True,
         )
+
+
+def say(
+    run: store.RunFolder,
+    approve: Approve,
+    message: dict[str, Any],
+    *,
+    preflight: plan.Preflight | None = None,
+) -> list[str]:
+    """Go on with a stopped chat. Answers that never came stay missing."""
+    with records.lease(run):
+        p, _inputs = records.verify(run)
+        ledger = records.Ledger(run, require_existing=True)
+        if control.current_status(run.read_state()) not in {"interrupted", "stopped", "failed"}:
+            raise plan.PlanError("This chat is not stopped.")
+        if ledger.data["pending"] is not None or "message" in ledger.data:
+            raise plan.PlanError("An earlier message is still waiting. Resume the chat first.")
+        queued = check_message(p, message)
+        assert p.spec
+        if "final" not in message and control.messages_left(p, ledger.data["calls"]) < 1:
+            raise plan.PlanError("No messages left in this chat. Continue in a new one.")
+        required = effective_approval(
+            load_settings(run.root).approval, records.saved_approval(run, p)
+        )
+        _, changes = resume_versions(
+            run, preflight or api.preflight, uncertain="skip" if ledger.uncertain(p) else None
+        )
+        via = approve(required)
+        if not via:
+            raise plan.PlanError("Approval required")
+        calls = ledger.data["calls"]
+        for key, who in control.unanswered(calls).items():
+            call = calls.setdefault(
+                key, {"role": who, "phase": "reply", "attempts": 0, "sessions": []}
+            )
+            if call.get("state") == "started":
+                # The process died mid-call, so nobody knows whether it was answered.
+                call.update(failure_code="uncertain", resolved_via=via)
+            call.setdefault("failure_code", "cancelled")
+            call.setdefault("finished", store.now())
+            call.update(state="failed", skip=True)
+        ledger.data["message"] = queued
+        ledger.save()
+        run.update_state(
+            status="starting",
+            reason=None,
+            ended=None,
+            pid=None,
+            approved_via=via,
+            approval=required,
+            resumed_at=store.now(),
+            resuming=True,
+        )
+        return changes
 
 
 def _start_worker(run: store.RunFolder) -> None:

@@ -4,7 +4,7 @@ import {findingMarkdown, outputBody, resultText} from "./results.js";
 import {responseForm, seatsOf, updateLive} from "./exchange.js";
 import {api} from "./api.js";
 import {
-  h, ask, avatar, copyButton, countOf, elapsed, materialLabel, modelText, page, seatTones, sentence, statusTag, toast, when,
+  h, ask, offline, avatar, copyButton, countOf, elapsed, materialLabel, modelText, page, seatTones, sentence, statusTag, toast, when,
 } from "./ui.js";
 import {chairAction, composer, draftFor, pretty} from "./panel.js";
 import {requestView} from "./request.js";
@@ -66,7 +66,7 @@ function people(data) {
 const controlKey = node => [node.closest("[data-finding]")?.dataset.finding, node.tagName,
   node.getAttribute("aria-label") || node.textContent].join("|");
 
-export function mountRun(id, stage, refreshRecent, navigate, project, named) {
+export function mountRun(id, stage, refreshRecent, navigate, project, named, talk) {
   let revision = 0, failures = 0, missed = 0, timer, disposed = false, posting = 0, ahead = null, rendered = null;
   const ui = {filters:new Map(),details:matchMedia("(min-width: 1100px)").matches};
   let previous;
@@ -177,11 +177,6 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
       toast(`${finding} in run ${id} is open again.`);
     } catch (error) { toast(error.message); }
   }});
-  function offline(message) {
-    if (stage.querySelector(":scope > .offline")) return;
-    stage.prepend(h("div", {class:"notice offline row spread", role:"alert"}, h("span", {}, message),
-      h("button", {type:"button", onclick:() => load()}, "Try again")));
-  }
   async function load(manual = false, poll = false) {
     if (disposed || posting) return;
     clearTimeout(timer);
@@ -212,7 +207,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
         const current = () => !disposed && rendered === token;
         clear(!old || old.audience !== token.audience || old.status !== token.status);
         rendered = token;
-        stage.append(runPage(data, ui, load, current, navigate, mutate, draft, obsolete, undo));
+        stage.append(runPage(data, ui, load, current, navigate, mutate, draft, obsolete, undo, talk));
         // On a phone, focus would scroll past the goal and open the keyboard over it.
         if (!restore(token) && data.pending && matchMedia("(min-width: 821px)").matches) stage.querySelector(".compose textarea, .compose input[type=number]")?.focus();
         advance(data);
@@ -230,7 +225,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
       // No answer says nothing new about the run. Keep what this person already sees and
       // may be typing into. A private estimate is the exception: it never stays unattended.
       if (error.offline && rendered && !rendered.anonymous) {
-        offline(error.message);
+        offline(stage, error.message, () => load());
         timer = setTimeout(() => load(false, true), Math.min(2000 * ++missed, 15_000));
         return;
       }
@@ -250,7 +245,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
   return () => { disposed = true; clearTimeout(timer); };
 }
 
-function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, undo) {
+function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, undo, talk) {
   const base = "/api/runs/" + data.run;
   const complete = ["partial", "done"].includes(data.status);
   function action(label, path, body, enabled = true, accepted = null) {
@@ -428,6 +423,9 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
       about.length ? h("p", {class:"sub about"}, about) : null),
     h("div", {class:"actions"}, statusTag(data.status),
       h("button", {class:"ghost", onclick: reload}, "Refresh"),
+      data.chat ? h("a", {class:"button", href:"#/chat/" + data.run}, "Open chat")
+        : complete && data.turn_state === "owner" && data.format !== "delphi" && data.can_approve
+          ? h("button", {title:"Ask agents about this result in a new chat.", onclick: () => talk({about:data.run})}, "Chat about it") : null,
       data.actions.includes("reuse") ? h("button", {title:"Produce new outputs from the saved turns. No participant is called again.",
         onclick: () => navigate({exchange:data.run})}, "Reuse this exchange") : null,
       data.repeat ? h("button", {onclick: () => navigate(data.repeat)}, data.repeat.prior ? "Check again" : "Run it again") : null,

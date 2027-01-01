@@ -314,6 +314,7 @@ def history_audiences(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str | 
         row["run"]: ("owner", None)
         for row in rows
         if row["status"] not in ("done", "unavailable")
+        and not row["chat"]
         and (
             row["label"] != f"Run {row['run']}"
             or any(row[key] is not None for key in ("goal", "counts", "prior"))
@@ -321,6 +322,45 @@ def history_audiences(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str | 
             or row["reusable"]
         )
     }
+
+
+def led_by_one_person(plan: planning.Plan) -> bool:
+    """A chat: one person asks, agents answer. Nobody else's turn needs protection."""
+    return plan.spec is not None and plan.source is None and plan.spec.conversation
+
+
+def unanswered(calls: dict[str, Any]) -> dict[str, str]:
+    """The replies that a chat's questions asked for and never got."""
+    missing = {}
+    for key, call in calls.items():
+        value = call.get("value")
+        if call["state"] != "committed" or not isinstance(value, dict) or "to" not in value:
+            continue
+        number = key.removeprefix("lead-")
+        for who in value["to"]:
+            reply = f"reply-{number}-{who}"
+            if calls.get(reply, {}).get("state") != "committed":
+                missing[reply] = who
+    return missing
+
+
+def messages_left(plan: planning.Plan, calls: dict[str, Any]) -> int:
+    assert plan.spec
+    asked = sum(1 for k, c in calls.items() if k.startswith("lead-") and c["state"] == "committed")
+    return max(0, plan.spec.exchange.max_rounds - asked)
+
+
+@lru_cache(maxsize=512)
+def _is_chat(root: Path, run_id: int, stamp: tuple[int, ...]) -> bool:
+    return led_by_one_person(records.verify_plan(store.RunFolder(root, run_id)))
+
+
+def is_chat(folder: store.RunFolder) -> bool:
+    """Decided by the approved plan, which never changes after it is verified."""
+    try:
+        return _is_chat(folder.root, folder.id, _stamp(folder.plan))
+    except (planning.PlanError, store.StoreError, ValueError, KeyError, TypeError, OSError):
+        return False
 
 
 @contextmanager
@@ -382,7 +422,11 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
             "ended": state.get("ended"),
             "counts": None,
             "can_recheck": complete and bool(material) and plan.get("origin") is None,
+            "chat": bool(plan) and is_chat(folder),
         }
+        if row["chat"] and row["goal"]:
+            # A chat is known by its first words, whatever was attached to them.
+            row["label"] = run_label(run_id, [], row["goal"])
         if plan and folder.findings.is_file():
             try:
                 row["counts"] = counts(fd.load(folder), plan.get("prior"))
@@ -399,6 +443,8 @@ def list_runs(root: Path) -> list[dict[str, Any]]:
         if run_id in finished_ledgers and finished_ledgers[run_id] == ledger_stamp(folder):
             continue
         audience = _listed_audience(folder)
+        if row["chat"] and audience in {"actionable", "queued"}:
+            continue  # The person being asked is the one who started it.
         if audience != "owner":
             if audience == "restricted":
                 row["status"] = "unavailable"
