@@ -95,6 +95,8 @@ def label(path: str) -> str:
             return f"PR #{pull[1]}"
         if saved.stem.startswith("diff-"):
             return f"diff {saved.stem[len('diff-') :]}"
+    if saved.parent.parent.name == "earlier" and re.fullmatch("[a-f0-9]{64}", saved.parent.name):
+        return saved.stem.replace("run-", "run ")
     return path
 
 

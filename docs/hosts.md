@@ -12,7 +12,7 @@ Skill installation is optional. You can start with `comitia run second-opinion -
 
 ## Browser approvals
 
-Start `comitia ui` from the project and keep the printed address private. Choose **Run now** to launch directly. To ask once before each run or resume, put `approval: strict` in `.comitia.yml` or the recipe. Use the page or a terminal for that confirmation. For JSON output, keep stderr connected to the terminal.
+Start `comitia ui` from the project and keep the printed address private. Sending a message or choosing **Run now** starts the agents directly. To ask once before each run, resume or chat message, put `approval: strict` in `.comitia.yml` or the recipe. Use the page or a terminal for that confirmation. For JSON output, keep stderr connected to the terminal.
 
 By default, `approval: none` runs directly. Older `approval: host` settings work the same way. Comitia leaves each tool’s own permissions in effect.
 

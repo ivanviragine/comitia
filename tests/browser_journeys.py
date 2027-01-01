@@ -1,15 +1,17 @@
 """Explicit browser suite. See CONTRIBUTING.md for the wheel command."""
 
 import json
+import re
 import threading
 
 import pytest
 from conftest import fake_preflight
+from crossby import api
 from playwright.sync_api import expect, sync_playwright
 from test_runner import ByRole, Responses
 from typer.testing import CliRunner
 
-from comitia import commands, runner, web
+from comitia import catalog, commands, runner, web
 
 
 @pytest.fixture
@@ -64,8 +66,12 @@ def start_chair(page, service):
     page.get_by_text("Approve and run", exact=True).evaluate(
         "button => {button.click(); button.click()}"
     )
+    expect(page.get_by_label("Message", exact=True)).to_be_visible()
+    ref = str(service.runs()["runs"][0]["run"])
+    # These journeys follow the run page, where several people can take turns.
+    page.goto(page.url.split("#")[0] + f"#/run/{ref}")
     expect(page.get_by_label("Question", exact=True)).to_be_visible()
-    return str(service.runs()["runs"][0]["run"])
+    return ref
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -81,7 +87,8 @@ def test_direct_start_once(browser_page, project, strict):
         expect(approve).to_be_visible()
         assert not service.runs()["runs"]
         approve.click()
-    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    expect(page.get_by_label("Message", exact=True)).to_be_visible()
+    assert page.url.endswith("#/chat/1")
     assert len(service.runs()["runs"]) == 1
 
 
@@ -184,8 +191,8 @@ def test_denied(browser_page):
 
 def test_stale_reads(browser_page):
     page, service, _ = browser_page
-    ref = start_chair(page, service)
-    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    start_chair(page, service)
+    expect(page.locator("#recent-runs")).to_contain_text("Offline beta")
     page.evaluate("""() => {
         const read = window.fetch
         window.fetch = (...args) => {
@@ -202,9 +209,9 @@ def test_stale_reads(browser_page):
     page.get_by_text("Refresh", exact=True).click()
     expect(page.locator("body")).to_have_attribute("data-held", "yes")
     page.get_by_text("Refresh", exact=True).click()
-    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    expect(page.locator("#recent-runs")).to_contain_text("Offline beta")
     page.evaluate("async () => {window.releaseList(); await new Promise(requestAnimationFrame)}")
-    expect(page.locator("#recent-runs")).to_contain_text("Run " + ref)
+    expect(page.locator("#recent-runs")).to_contain_text("Offline beta")
     page.get_by_role("link", name="Setup").click()
     expect(page.locator("#stage")).to_contain_text("Version")
     expect(page.locator("body")).not_to_contain_text("STALE_GOAL")
@@ -700,7 +707,7 @@ def test_model_markdown_never_becomes_markup(browser_page, project):
     page, _, _ = browser_page
     text = (
         "## Plan\n\n1. Ship **10%**\n2. Watch `queue_depth`\n\n"
-        "<img src=x onerror=\"document.body.dataset.ran = 1\">\n\n"
+        '<img src=x onerror="document.body.dataset.ran = 1">\n\n'
         "[bad](javascript:alert(1)) and [docs](https://example.com/a)"
     )
     run = prepare(project)
@@ -718,6 +725,16 @@ def test_model_markdown_never_becomes_markup(browser_page, project):
     assert page.evaluate("document.body.dataset.ran") is None
 
 
+TWO_PEOPLE = """participants:
+  guest: {human: true}
+  delivery: {tool: codex}
+lead: {human: true, authority: moderate}
+exchange: {type: panel, visibility: shared}
+outputs:
+  record: {type: transcript, source: exchange}
+"""
+
+
 def test_runs_put_waiting_first_and_filter(browser_page, project):
     from test_claims import CLAIM, REVIEW
     from test_runner import prepare
@@ -725,14 +742,22 @@ def test_runs_put_waiting_first_and_filter(browser_page, project):
     page, service, _ = browser_page
     review = prepare(project, REVIEW, goal="Check the retry path")
     assert runner.execute(review, ask=Responses(CLAIM))["status"] == "done"
-    ref = start_chair(page, service)
+    start_chair(page, service)
+    council = prepare(project, TWO_PEOPLE, goal="Salary bands")
+    assert runner.execute(council, ask=Responses())["status"] == "waiting"
     page.locator(".nav").get_by_text("Runs").click()
     waiting = page.locator("section").filter(has=page.get_by_role("heading", name="Needs a reply"))
     row = waiting.locator(".run-row")
     expect(row).to_have_count(1)
-    # The pending request is private, so the list names the recipe and not the goal.
-    expect(row).to_contain_text("human-council")
-    expect(page.locator("#stage")).not_to_contain_text("Offline beta")
+    # Somebody else may pick this request up, so the list leaves the goal out.
+    expect(row).to_contain_text("sample#3")
+    expect(page.locator("#stage")).not_to_contain_text("Salary bands")
+    # A chat always waits for its own person. It keeps its name and asks for nothing.
+    chat = page.locator(".run-row").filter(has_text="Offline beta")
+    expect(chat).to_contain_text("Your turn")
+    page.get_by_role("group", name="Show runs").get_by_text("Chats").click()
+    expect(page.locator(".run-row")).to_have_count(1)
+    page.get_by_role("group", name="Show runs").get_by_text("All").click()
     expect(page.locator("#waiting-count")).to_have_text("1")
     expect(page).to_have_title("(1) Runs · comitia · " + project.root.name)
     search = page.get_by_role("searchbox", name="Filter runs")
@@ -741,12 +766,12 @@ def test_runs_put_waiting_first_and_filter(browser_page, project):
     expect(page.locator(".run-row")).to_contain_text("1 open")
     search.fill("nothing like this")
     page.get_by_text("Clear filters", exact=True).click()
-    expect(page.locator(".run-row")).to_have_count(2)
+    expect(page.locator(".run-row")).to_have_count(3)
     page.get_by_role("group", name="Show runs").get_by_text("Open findings").click()
     expect(page.locator(".run-row")).to_have_count(1)
     page.get_by_role("group", name="Show runs").get_by_text("All").click()
-    page.get_by_role("link", name="Reply to run " + ref).click()
-    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Reply to run 3").click()
+    expect(page.get_by_text("Your turn")).to_be_visible()
 
 
 def test_compare_follows_a_finding_across_a_recheck(browser_page, project):
@@ -1273,7 +1298,7 @@ def test_blocked_editor_scan_timeout_and_recovery(browser_page, project, monkeyp
     try:
         base = page.url.split("#")[0]
         page.goto("about:blank")
-        page.goto(base)
+        page.goto(base + "#/new")
         expect(page.get_by_role("combobox", name="Recipe")).to_be_visible()
         page.get_by_role("link", name="Recipes", exact=True).click()
         expect(stage).to_contain_text("human-council")
@@ -1344,7 +1369,7 @@ def test_new_run_keeps_what_was_written(browser_page):
     goal.fill("Start me")
     page.get_by_role("combobox", name="Recipe").select_option("human-council")
     page.get_by_text("Run now", exact=True).click()
-    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    expect(page.get_by_label("Message", exact=True)).to_be_visible()
     page.get_by_role("link", name="New run", exact=True).click()
     expect(goal).to_have_value("")
 
@@ -1620,3 +1645,363 @@ def test_keyboard_reaches_the_content_first(browser_page):
     expect(skip).to_be_focused()
     skip.press("Enter")
     expect(page.locator("#stage")).to_be_focused()
+
+
+# -- chat ------------------------------------------------------------------------------
+
+
+class Agents:
+    """Agents that answer when the test lets them."""
+
+    def __init__(self, **answers):
+        self.said = {who: Responses(*lines) for who, lines in answers.items()}
+        self.gates = {who: threading.Event() for who in answers}
+        for gate in self.gates.values():
+            gate.set()
+
+    def __call__(self, request, cancel):
+        who = request.prompt.split()[1]
+        while not self.gates[who].wait(0.02):
+            if cancel.is_set():
+                return api.AskResult(
+                    status=api.AskStatus.CANCELLED,
+                    duration_seconds=1,
+                    provenance=api.CliProvenance(
+                        tool=request.backend.tool, installed_version="1.0.0"
+                    ),
+                    delivery="prompt",
+                )
+        return self.said[who](request, cancel)
+
+    def asked(self, who):
+        return len(self.said[who].prompts)
+
+
+@pytest.fixture
+def chat_page(browser_page, monkeypatch):
+    page, service, _ = browser_page
+    installed = {"claude": "Claude Code", "codex": "Codex CLI"}
+    monkeypatch.setattr(
+        catalog,
+        "tools",
+        lambda *args, **kwargs: [
+            {
+                "id": tool,
+                "name": name,
+                "installed": True,
+                "models": [{"id": tool + "-large", "tier": None, "family": None}],
+                "takes_model": True,
+                "effort_requires_model": False,
+                "efforts": ["low", "high"],
+            }
+            for tool, name in installed.items()
+        ],
+    )
+    agents = Agents(
+        claude=[f"Claude says {n}" for n in range(1, 9)],
+        codex=[f"Codex says {n}" for n in range(1, 9)],
+    )
+    workers = []
+
+    def spawn(folder):
+        workers.append(
+            threading.Thread(target=runner.execute, args=(folder,), kwargs={"ask": agents})
+        )
+        workers[-1].start()
+
+    monkeypatch.setattr(service, "_spawn", spawn)
+    page.goto(page.url.split("#")[0] + "#/chat")
+    expect(message(page)).to_be_visible()
+    yield page, service, agents
+    for gate in agents.gates.values():
+        gate.set()
+    for worker in workers:
+        worker.join()
+
+
+def message(page):
+    return page.get_by_label("Message", exact=True)
+
+
+def answer(page, who, turn=-1):
+    return page.locator(".exchange-turn").nth(turn).locator(f'[data-who="{who}"]')
+
+
+def send(page, words):
+    message(page).fill(words)
+    message(page).press("Enter")
+
+
+def test_chat_from_the_first_message_to_a_follow_up(chat_page):
+    page, service, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "Which cache?\nWe have Redis.")
+    expect(page).to_have_url(re.compile("#/chat/1$"))
+    expect(page).to_have_title("Which cache? · comitia · " + service.root.name)
+    # Each agent has its own place, whoever answers first.
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    expect(page.get_by_text("claude is answering")).to_be_visible()
+    agents.gates["claude"].set()
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    assert page.locator(".answer strong").all_inner_texts() == ["claude", "codex"]
+    expect(message(page)).to_be_focused()
+    # A mention picks who answers, and the choice stays for the next message.
+    message(page).press_sequentially("@cod")
+    message(page).press("Tab")
+    message(page).press_sequentially("Why?")
+    message(page).press("Enter")
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    send(page, "And then?")
+    expect(answer(page, "codex")).to_contain_text("Codex says 3")
+    assert (agents.asked("claude"), agents.asked("codex")) == (1, 3)
+    assert "Claude says 1" in agents.said["codex"].prompts[1]
+    page.get_by_role("button", name="Reply only to claude").click()
+    send(page, "You?")
+    expect(answer(page, "claude")).to_contain_text("Claude says 2")
+    page.get_by_text("Reply to each other", exact=True).click()
+    expect(page.get_by_role("button", name="Everyone")).to_have_attribute("aria-pressed", "true")
+    message(page).press("Enter")
+    expect(answer(page, "claude")).to_contain_text("Claude says 3")
+    page.reload()
+    expect(page.locator(".exchange-turn")).to_have_count(5)
+    expect(page.locator(".bubble").first).to_contain_text("We have Redis.")
+
+
+def test_a_message_written_while_agents_work_waits_for_them(chat_page):
+    page, _, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "First")
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    send(page, "Second")
+    held = page.locator(".held")
+    expect(held).to_contain_text("Second")
+    send(page, "Third")
+    expect(held).to_contain_text("Third")
+    held.get_by_text("Edit").click()
+    expect(message(page)).to_have_value("Second\n\nThird")
+    message(page).press("Enter")
+    # Reloading does not lose it, and does not send it behind this person's back either.
+    page.reload()
+    expect(message(page)).to_have_value("Second\n\nThird")
+    message(page).press("Enter")
+    expect(held).to_be_visible()
+    assert agents.asked("codex") == 1
+    agents.gates["claude"].set()
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    expect(page.locator(".exchange-turn")).to_have_count(2)
+    expect(held).to_have_count(0)
+    expect(message(page)).to_have_value("")
+    assert (agents.asked("claude"), agents.asked("codex")) == (2, 2)
+
+
+def test_stop_ask_again_finish_and_continue(chat_page):
+    page, _, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "Which cache?")
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    page.get_by_role("button", name="Stop", exact=True).click()
+    expect(answer(page, "claude")).to_contain_text("Stopped before answering.")
+    agents.gates["claude"].set()
+    answer(page, "claude").get_by_text("Ask again").click()
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    assert agents.asked("codex") == 1
+    page.get_by_role("button", name="Finish", exact=True).click()
+    dialog = page.locator("dialog.ask")
+    dialog.get_by_role("button", name="Finish").click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_label("What did you decide?").fill("Redis")
+    confirm(page)
+    expect(page.locator(".closing")).to_contain_text("Redis")
+    expect(message(page)).to_be_hidden()
+    page.get_by_role("link", name="Details").click()
+    expect(page.locator(".outcome .prose")).to_have_text("Redis")
+    page.get_by_role("link", name="Open chat").click()
+    page.get_by_role("button", name="Continue in a new chat").click()
+    expect(page.locator(".writer .chip")).to_contain_text("Run 1")
+    send(page, "What about eviction?")
+    expect(page).to_have_url(re.compile("#/chat/2$"))
+    expect(answer(page, "claude")).to_contain_text("Claude says 2")
+    expect(page.get_by_role("link", name="About run 1")).to_be_visible()
+    assert "Claude says 1" in agents.said["claude"].prompts[-1]
+
+
+def test_words_survive_a_lost_connection(chat_page):
+    page, _, agents = chat_page
+    send(page, "First")
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    say = "**/api/chats/1/say"
+    page.route(say, lambda route: route.abort(), times=1)
+    send(page, "Second")
+    expect(page.get_by_role("alert")).to_contain_text("Comitia is not responding")
+    expect(message(page)).to_have_value("Second")
+    expect(page.locator(".exchange-turn")).to_have_count(1)
+
+    def delivered_but_unanswered(route):
+        route.fetch()
+        route.abort()
+
+    page.route(say, delivered_but_unanswered, times=1)
+    message(page).press("Enter")
+    # The record shows that the message arrived, so nobody is asked to send it again.
+    expect(answer(page, "claude")).to_contain_text("Claude says 2")
+    expect(message(page)).to_have_value("")
+    expect(page.get_by_role("alert")).to_have_count(0)
+    assert agents.asked("claude") == 2
+
+
+def test_words_survive_a_message_from_another_tab(chat_page):
+    page, service, _ = chat_page
+    send(page, "First")
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    request = service.chat("1")["request"]["id"]
+    other = {"question": "From elsewhere", "to": ["codex"]}
+    service.say("1", {"request_id": request, "message": other})
+    send(page, "Second")
+    expect(page.get_by_role("alert")).to_contain_text("Your message was not sent")
+    expect(message(page)).to_have_value("Second")
+    expect(page.locator(".exchange-turn").nth(1)).to_contain_text("From elsewhere")
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    message(page).press("Enter")
+    expect(answer(page, "claude")).to_contain_text("Claude says 2")
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+def test_enter_keeps_its_other_meanings(chat_page):
+    page, service, _ = chat_page
+    field = message(page)
+    field.fill("One")
+    field.press("Shift+Enter")
+    field.press_sequentially("two")
+    expect(field).to_have_value("One\ntwo")
+    field.evaluate(
+        """node => node.dispatchEvent(new KeyboardEvent("keydown",
+            {key:"Enter", isComposing:true, bubbles:true, cancelable:true}))"""
+    )
+    expect(field).to_have_value("One\ntwo")
+    assert not service.runs()["runs"]
+
+
+def test_a_new_chat_keeps_its_choices(chat_page, project):
+    project.write("notes.md", "Quotas first")
+    page, service, agents = chat_page
+    message(page).fill("Read this")
+    page.get_by_role("button", name="Attach").click()
+    page.locator("[data-file='notes.md']").click()
+    page.get_by_text("Models and more agents").click()
+    page.get_by_role("group", name="claude").get_by_label("Model").select_option("claude-large")
+    page.get_by_role("group", name="claude").get_by_label("Effort").select_option("high")
+    page.get_by_role("button", name="Add another Codex CLI").click()
+    page.locator(".agent", has_text="codex").first.click()
+    page.get_by_role("link", name="Runs", exact=True).click()
+    page.get_by_role("link", name="New chat", exact=True).click()
+    expect(message(page)).to_have_value("Read this")
+    expect(page.locator(".chip")).to_contain_text("notes.md")
+    agents.said["codex-2"] = Responses("Second opinion")
+    agents.gates["codex-2"] = agents.gates["codex"]
+    message(page).press("Enter")
+    expect(answer(page, "codex-2")).to_contain_text("Second opinion")
+    members = service.chat("1")["members"]
+    assert [(m["id"], m["model"], m["effort"]) for m in members] == [
+        ("claude", "claude-large", "high"),
+        ("codex-2", None, None),
+    ]
+    assert "Quotas first" in agents.said["claude"].prompts[0]
+    page.get_by_role("link", name="New chat", exact=True).click()
+    expect(message(page)).to_have_value("")
+    # The next chat starts with the agents of the last one.
+    expect(page.locator(".agent[aria-pressed=true]")).to_have_count(2)
+
+
+def test_strict_chat_asks_before_every_message(chat_page, project):
+    page, service, agents = chat_page
+    project.write(".comitia.yml", "approval: strict")
+    send(page, "First")
+    approve = page.get_by_text("Approve and run", exact=True)
+    expect(approve).to_be_visible()
+    assert not service.runs()["runs"]
+    approve.click()
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    send(page, "Second")
+    assert "claude and codex" in confirm(page, yes=False)
+    expect(message(page)).to_have_value("Second")
+    assert agents.asked("claude") == 1
+    message(page).press("Enter")
+    agents.gates["claude"].clear()
+    confirm(page)
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    send(page, "Third")
+    message(page).fill("Fourth")
+    agents.gates["claude"].set()
+    # Turning down the waiting message gives it back without touching newer words.
+    confirm(page, yes=False)
+    expect(message(page)).to_have_value("Third\n\nFourth")
+
+
+def test_new_answers_are_counted_until_they_are_read(chat_page):
+    page, _, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "Take your time")
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    page.get_by_role("link", name="Runs", exact=True).click()
+    count = page.locator("#waiting-count")
+    expect(count).to_be_hidden()
+    agents.gates["claude"].set()
+    expect(count).to_have_text("1", timeout=15_000)
+    page.locator("#recent-runs a").click()
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    expect(count).to_be_hidden()
+
+
+def test_chat_about_a_run_and_from_the_run_form(chat_page, project):
+    page, _, agents = chat_page
+    run = finished_review(project)
+    open_run(page, run)
+    page.get_by_role("button", name="Chat about it").click()
+    send(page, "Which one first?")
+    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    assert "issue 1" in agents.said["claude"].prompts[0]
+    # A chat has no findings to talk about, and its run page leads back to it.
+    page.goto(page.url.split("#")[0] + "#/run/2")
+    page.get_by_role("link", name="Open chat").click()
+    expect(answer(page, "claude")).to_be_visible()
+    page.goto(page.url.split("#")[0] + "#/chat/1")
+    expect(page).to_have_url(re.compile("#/run/1$"))
+
+
+def test_chat_fits_a_phone(chat_page):
+    page, _, agents = chat_page
+    agents.said["claude"].answers[0] = "A long answer.\n\n" * 40
+    phone = page.context.browser.new_context(
+        viewport={"width": 360, "height": 640}, is_mobile=True, has_touch=True, color_scheme="dark"
+    ).new_page()
+    phone.goto(page.url)
+    field = message(phone)
+    field.fill("Hello")
+    field.press("Enter")
+    # Enter is the only way to start a new line on a phone.
+    expect(field).to_have_value("Hello\n")
+    agents.gates["codex"].clear()
+    phone.get_by_role("button", name="Send").tap()
+    expect(answer(phone, "claude")).to_contain_text("A long answer.")
+    agents.gates["codex"].set()
+    news = phone.get_by_role("button", name="New answer")
+    expect(news).to_be_visible()
+    news.tap()
+    expect(answer(phone, "codex")).to_be_in_viewport()
+    expect(news).to_be_hidden()
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    expect(message(phone)).to_be_in_viewport()
+    phone.get_by_role("link", name="New chat", exact=True).tap()
+    phone.get_by_role("link", name="Hello").tap()
+    expect(answer(phone, "codex")).to_be_visible()
+
+
+def test_chat_says_why_it_cannot_start(chat_page, monkeypatch):
+    page, service, _ = chat_page
+    service.can_approve = False
+    page.reload()
+    expect(page.locator("#stage")).to_contain_text("This page is read-only")
+    service.can_approve = True
+    monkeypatch.setattr(catalog, "tools", lambda *args, **kwargs: [])
+    page.reload()
+    expect(page.locator("#stage")).to_contain_text("No agent is installed")

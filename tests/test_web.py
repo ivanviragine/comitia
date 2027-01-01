@@ -95,11 +95,11 @@ def test_same_plan_and_report(project):
 
 def test_direct_start_with_optional_confirmation(project: Project) -> None:
     page = make(project)
-    assert page.start(REQUEST) == {"run": 1}
+    assert page.start(REQUEST) == {"run": 1, "chat": False}
     project.write(".comitia.yml", "approval: strict\n")
     shown = page.start(REQUEST)["confirmation"]
     assert store.run_ids(project.root) == [1]
-    assert page.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]}) == {"run": 2}
+    assert page.start({**REQUEST, "plan_id": shown["plan"]["plan_id"]}) == {"run": 2, "chat": False}
 
 
 def test_only_the_plan_that_was_shown_runs(project: Project) -> None:

@@ -8,11 +8,14 @@
 import {api, loadPage, TOKEN} from "./api.js";
 import {setPage, setProject, setWaiting} from "./attention.js";
 import {draft} from "./drafts.js";
+import {fileBrowser, fileChips} from "./files.js";
+import {mountChat} from "./chat.js";
+import {newChat} from "./newchat.js";
 import {h, ask, avatar, icon, materialLabel, page, head, seatTones, toast, when} from "./ui.js";
 import {editor} from "./editor.js";
 import {EXCHANGES, planCard, produces} from "./plan.js";
 import {mountRun} from "./run.js";
-import {comparePage, runsPage} from "./runs.js";
+import {comparePage, runLink, runsPage} from "./runs.js";
 
 const stage = document.getElementById("stage");
 const ACTIVE = new Set(["starting", "running"]);
@@ -31,11 +34,12 @@ let recentTimer = null;
 let runsOpen = null;
 /** What "Check again" and "Use in a new run" hand to the new run form. */
 let prefill = null;
+/** What "Continue in a new chat" and "Chat about it" hand to the next one. */
+let opening = null;
+/** Chats seen working, and the ones that answered while the person was elsewhere. */
+const working = new Set(), unread = new Set();
 
 /* ---------------- helpers ---------------- */
-
-const size = (bytes) =>
-  bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 
 function show(mine, node) {
   if (mine !== view) return false;
@@ -64,18 +68,23 @@ async function refreshRecent(clear = false) {
   }
   const list = document.getElementById("recent-runs");
   const here = location.hash;
-  const waiting = recent.filter((run) => run.status === "waiting").length;
+  for (const run of recent.filter((one) => one.chat)) {
+    if (ACTIVE.has(run.status)) working.add(run.run);
+    else if (working.delete(run.run) && here !== `#/chat/${run.run}`) unread.add(run.run);
+  }
+  // A chat always waits for its person, so only a new answer counts.
+  const waiting = recent.filter((run) => run.chat ? unread.has(run.run) : run.status === "waiting").length;
   const badge = document.getElementById("waiting-count");
   badge.hidden = !waiting;
   badge.textContent = waiting;
-  badge.title = `${waiting} ${waiting === 1 ? "run needs" : "runs need"} a reply`;
+  badge.title = `${waiting} ${waiting === 1 ? "needs" : "need"} your attention`;
   setWaiting(waiting); // A person working in another tab can see that a run needs them.
   runsOpen?.update(unavailable ? null : recent);
   list.replaceChildren(
     ...recent.slice(0, 10).map((run) =>
       h("li", {},
-        h("a", { href: `#/run/${run.run}`, "aria-current": here === `#/run/${run.run}` ? "page" : null },
-          h("span", { class: `dot ${run.status}`, title: run.status }),
+        h("a", { href: runLink(run), "aria-current": here === runLink(run) ? "page" : null },
+          h("span", { class: `dot ${run.chat && run.status === "waiting" ? unread.has(run.run) ? "waiting" : "open" : run.status}`, title: unread.has(run.run) ? "new answers" : run.status }),
           h("span", { class: "what", title: run.recipe }, run.label),
           h("span", { class: "num" }, `#${run.run}`),
         ),
@@ -89,6 +98,7 @@ async function refreshRecent(clear = false) {
 
 function markNav() {
   const section = location.hash.startsWith("#/recipe") ? "recipes" : location.hash.slice(2).split("/")[0];
+  document.getElementById("new-chat").toggleAttribute("aria-current", location.hash === "#/chat");
   for (const link of document.querySelectorAll(".nav a")) {
     link.setAttribute("aria-current", link.dataset.nav === section ? "page" : "false");
   }
@@ -151,7 +161,7 @@ async function viewNew(mine) {
   const recipeNote = h("div", { class: "recipe-note" });
   const chips = h("div", { class: "chips" });
   const suggestion = h("p", { class: "hint" });
-  const browser = h("div", { class: "browser", hidden: true });
+  const browser = fileBrowser(() => state.material, toggleFile, () => project?.name);
   const showPlan = h("button", { type: "button", onclick: check }, "Show the plan");
   /** The one thing every run needs. Say so next to the field instead of after a round trip. */
   function empty() {
@@ -211,18 +221,9 @@ async function viewNew(mine) {
   }
 
   function paintMaterial() {
-    chips.replaceChildren(
-      ...state.material.map((path) =>
-        h("span", { class: "chip" }, path,
-          h("button", { type: "button", "aria-label": `Remove ${path}`, onclick: () => toggleFile(path) }, "×")),
-      ),
-    );
+    chips.replaceChildren(...fileChips(state.material, toggleFile));
     chips.hidden = !state.material.length;
-    for (const button of browser.querySelectorAll("button[data-file]")) {
-      const chosen = state.material.includes(button.dataset.file);
-      button.setAttribute("aria-pressed", String(chosen));
-      button.querySelector(".mark").replaceChildren(icon(chosen ? "check" : "plus"));
-    }
+    browser.paint();
     paintSuggestion();
   }
 
@@ -255,33 +256,6 @@ async function viewNew(mine) {
     else state.material.push(path);
     invalidate();
     paintMaterial();
-  }
-
-  async function browse(path) {
-    let listing;
-    try {
-      listing = await api("GET", `/api/files?path=${encodeURIComponent(path)}`);
-    } catch (error) {
-      browser.replaceChildren(h("p", { class: "error" }, error.message));
-      return;
-    }
-    browser.replaceChildren(
-      h("div", { class: "browser-head" },
-        h("button", { type: "button", class: "tiny", disabled: listing.parent === null, title: "Parent folder", onclick: () => browse(listing.parent || "") }, "↑"),
-        h("span", {}, `${project?.name || "Project"}/${listing.path}`),
-      ),
-      h("ul", {},
-        listing.entries.map((entry) =>
-          h("li", {},
-            entry.kind === "folder"
-              ? h("button", { type: "button", onclick: () => browse(entry.path) }, h("span", { class: "mark" }, "▸"), entry.name + "/")
-              : h("button", { type: "button", "data-file": entry.path, "aria-pressed": String(state.material.includes(entry.path)), onclick: () => toggleFile(entry.path) },
-                  h("span", { class: "mark" }, icon(state.material.includes(entry.path) ? "check" : "plus")), entry.name, h("span", { class: "size" }, size(entry.bytes))),
-          ),
-        ),
-        listing.entries.length ? null : h("li", { class: "empty small" }, "Nothing here."),
-      ),
-    );
   }
 
   function payload() {
@@ -343,7 +317,7 @@ async function viewNew(mine) {
       }
       unsaved.clear();
       refreshRecent();
-      location.hash = `#/run/${started.run}`;
+      location.hash = `#/${started.chat ? "chat" : "run"}/${started.run}`;
     } catch (error) {
       if (mine !== view) return;
       starting = form.inert = false;
@@ -363,8 +337,8 @@ async function viewNew(mine) {
   const filesPart = h("div", { class: "stack" },
     chips,
     h("div", {},
-      h("button", { type: "button", onclick: () => { browser.hidden = !browser.hidden; if (!browser.hidden && !browser.childElementCount) browse(""); } }, "Choose files…")),
-    browser,
+      h("button", { type: "button", onclick: browser.open }, "Choose files…")),
+    browser.node,
   );
   const prPart = h("div", { class: "stack" },
     given.pr_repo ? h("p", {class:"hint"}, `Repeating ${given.pr_repo}#${given.pr}. Changing the number uses the default repository.`) : null,
@@ -571,6 +545,8 @@ async function viewSetup(mine) {
 /* ---------------- routing ---------------- */
 
 const ROUTES = [
+  [/^#\/chat$/, viewNewChat, () => "New chat"],
+  [/^#\/chat\/(\d+)$/, viewChat, (id) => `Chat ${id}`],
   [/^#\/runs$/, viewRuns, () => "Runs"],
   [/^#\/new$/, viewNew, () => "New run"],
   [/^#\/run\/(\d+)$/, viewRun, (id) => `Run ${id}`],
@@ -580,6 +556,27 @@ const ROUTES = [
   [/^#\/setup$/, viewSetup, () => "Setup"],
 ];
 
+function startChat(values) {
+  opening = values;
+  if (location.hash === "#/chat") route(); else location.hash = "#/chat";
+}
+
+async function viewNewChat(mine) {
+  const given = opening;
+  opening = null;
+  await newChat(given, {
+    projectName: () => project?.name, show: (node) => show(mine, node), again: route,
+    open: (run) => { refreshRecent(); if (mine === view) location.hash = `#/chat/${run}`; },
+  });
+}
+
+async function viewChat(mine, id) {
+  unread.delete(Number(id));
+  const chat = mountChat(id, stage, { refreshRecent, again: startChat, named: (name) => { if (mine === view) setPage(name); } });
+  unmount = chat.close;
+  await chat.ready;
+}
+
 async function viewRun(mine, id) {
   // Drafts are scoped by the verified project root. Never use a placeholder.
   const workspace = await loadWorkspace();
@@ -588,7 +585,7 @@ async function viewRun(mine, id) {
     if (mine !== view) return;
     prefill = values;
     location.hash = "#/new";
-  }, workspace.root, name => { if (mine === view) setPage(name); });
+  }, workspace.root, name => { if (mine === view) setPage(name); }, startChat);
 }
 
 async function route() {
@@ -600,12 +597,7 @@ async function route() {
   markNav();
   show(mine, page(h("p", { role: "status" }, "Loading…")));
   if (!location.hash) {
-    try {
-      const { runs } = await loadPage("GET", "/api/runs");
-      if (mine === view && !location.hash) location.hash = runs.length ? "#/runs" : "#/new";
-    } catch (error) {
-      loadError(mine, error);
-    }
+    location.replace("#/chat");
     return;
   }
   refreshRecent(true);
@@ -665,7 +657,7 @@ function start() {
     return;
   }
   for (const link of document.querySelectorAll(".nav a")) link.prepend(icon(link.dataset.nav));
-  document.getElementById("new-review").prepend(icon("plus"));
+  document.getElementById("new-chat").prepend(icon("exchange"));
   // The address after # names the page, so this cannot be a plain link.
   document.getElementById("skip").onclick = () => stage.focus();
   window.addEventListener("hashchange", route);

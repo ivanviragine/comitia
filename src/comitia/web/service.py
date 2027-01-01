@@ -34,7 +34,7 @@ from comitia import (
 from comitia import findings as fd
 from comitia import plan as planning
 from comitia.settings import Approval, SettingsError, effective_approval, load_settings
-from comitia.web import drafts
+from comitia.web import chat, drafts
 from comitia.web.exchange import discussion_preset, live_turns
 
 APPROVED_VIA = "the comitia page"
@@ -341,6 +341,8 @@ class Service:
             raise ApiError(400, "Material is a list of files.")
         paths = [self._inside(str(item)).relative_to(self.root) for item in material]
         warnings: list[str] = []
+        if payload.get("about") is not None:
+            paths.append(self._earlier(str(payload["about"])))
         revisions = str(payload.get("diff") or "").strip()
         number = payload.get("pr")
         try:
@@ -369,15 +371,50 @@ class Service:
 
         return paths, warnings
 
+    def _earlier(self, reference: str) -> Path:
+        """What a finished run concluded, or an earlier chat, for a new chat to read."""
+        folder = self._run(reference)
+        if control.is_chat(folder):
+            words = chat.markdown(self._conversation(folder))
+        else:
+            self._finished(reference)
+            data, checked = runner.report_with_plan(folder)
+            if checked.format == "delphi":
+                raise ApiError(400, "Private estimates cannot be discussed in a chat.")
+            words = runner.render({**data, "html": None})
+            self._require_no_pending(folder)
+        try:
+            return chat.keep(self.root, folder.id, words)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+
+    def _chat_recipe(self, payload: dict[str, Any]) -> contract.Recipe:
+        try:
+            return chat.recipe(payload["agents"])
+        except ValidationError as exc:
+            problem = exc.errors()[0]["msg"].removeprefix("Value error, ")
+            raise ApiError(400, f"These agents cannot chat: {problem}") from None
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+
     def _build(
         self, payload: dict[str, Any], paths: list[Path] | None = None
     ) -> tuple[planning.Plan, planning.Inputs]:
-        name = str(payload.get("recipe") or "").strip()
-        if not name:
-            raise ApiError(400, "Choose a recipe.")
         if paths is None:
             paths, _warnings = self._material(payload)
         goal = str(payload.get("goal") or "").strip() or None
+        if "agents" in payload:
+            spec = self._chat_recipe(payload)
+            try:
+                return service.check(
+                    self.root, chat.NAME, spec, paths, goal=goal,
+                    preflight=self._preflight, catalog=(chat.NAME, None),
+                )
+            except (ValueError, planning.PlanError, store.StoreError) as exc:
+                raise ApiError(400, str(exc)) from exc
+        name = str(payload.get("recipe") or "").strip()
+        if not name:
+            raise ApiError(400, "Choose a recipe.")
         try:
             try:
                 origin, text, filename = self._recipe_text(name)
@@ -486,10 +523,15 @@ class Service:
                 raise ApiError(409, "Confirmation required. Review the plan and start again.")
             return self._approved_via(policy)
 
-        folder = service.start(checked, inputs, checked.plan_id, approve)
+        try:
+            folder = service.start(
+                checked, inputs, checked.plan_id, approve, message=payload.get("message")
+            )
+        except planning.PlanError as exc:
+            raise ApiError(400, str(exc)) from exc
         # Even a failed launch has a durable run. Open it so the user can resume.
         control.launch_worker(folder, self._spawn)
-        return {"run": folder.id}
+        return {"run": folder.id, "chat": control.led_by_one_person(checked)}
 
     def _approved_via(self, approval: Approval) -> str:
         if not self.can_approve:
@@ -725,6 +767,100 @@ class Service:
         control.launch_worker(folder, self._spawn)
         return {"run": folder.id}
 
+    # -- chats -------------------------------------------------------------------------
+
+    def chats(self) -> dict[str, Any]:
+        """Who can be asked, and who was asked last time."""
+        agents = None
+        for row in reversed(control.list_runs(self.root)):
+            if row["chat"] and row["recipe"] == chat.NAME:
+                try:
+                    checked = records.verify_plan(store.RunFolder(self.root, row["run"]))
+                except (planning.PlanError, store.StoreError, ValueError, OSError):
+                    continue
+                agents = [
+                    dict(id=seat.id, tool=seat.tool, model=seat.model, effort=seat.effort)
+                    for seat in checked.participants
+                    if seat.id != checked.lead
+                ]
+                break
+        return {
+            "tools": catalog.tools(self.root, env=self._env, home=self._home),
+            "agents": agents,
+            "can_approve": self.can_approve,
+        }
+
+    def _conversation(self, folder: store.RunFolder, *, poll: bool = False) -> dict[str, Any]:
+        try:
+            checked = control.poll_plan(folder) if poll else records.verify(folder)[0]
+            if not control.led_by_one_person(checked):
+                raise ApiError(404, f"Run {folder.id} is not a chat.")
+            return chat.view(folder, checked)
+        except (
+            planning.PlanError, store.StoreError, ValueError, KeyError, TypeError, OSError
+        ) as exc:
+            raise ApiError(409, str(exc) or "This chat cannot be read.") from exc
+
+    def chat(self, reference: str, *, poll: bool = False) -> dict[str, Any]:
+        folder = self._run(reference)
+        data = self._conversation(folder, poll=poll)
+        data["about"] = next(filter(None, map(chat.about, data["material"])), None)
+        data["can_approve"] = self.can_approve
+        data["confirm"] = (
+            effective_approval(self._project_approval(), records.saved_approval(folder))
+            == "strict"
+        )
+        return data
+
+    def say(self, reference: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send the next message, or the closing words, and let the agents work on it."""
+        folder = self._run(reference)
+        now = self._conversation(folder)
+        message = payload.get("message")
+        if (message is None) == (payload.get("final") is None):
+            raise ApiError(400, "Send a message or finish the chat.")
+        if message is None:
+            message = {"final": payload["final"]}
+        elif not isinstance(message, dict) or "final" in message:
+            raise ApiError(400, "Write a message first.")
+        changes: list[str] = []
+        try:
+            if now["turn"] == "you" and payload.get("request_id") == now["request"]["id"]:
+                if "final" not in message and now["left"] < 1:
+                    raise ApiError(409, "No messages left in this chat. Continue in a new one.")
+                words = service.check_message(records.verify_plan(folder), message)
+                service.resume(
+                    folder,
+                    self._approved_via,
+                    role=now["request"]["role"],
+                    request_id=now["request"]["id"],
+                    reply=words,
+                    preflight=self._preflight,
+                    show_changes=changes.extend,
+                )
+            elif now["turn"] == "stopped":
+                changes = service.say(
+                    folder, self._approved_via, message, preflight=self._preflight
+                )
+            else:
+                raise ApiError(409, "The chat has moved on. Your message was not sent.")
+        except (planning.PlanError, store.StoreError, ValueError, OSError) as exc:
+            raise ApiError(409, str(exc)) from exc
+        control.launch_worker(folder, self._spawn)
+        return {"run": folder.id, "changes": changes}
+
+    def resend(self, reference: str) -> dict[str, Any]:
+        """Start the worker again for words that it never took up."""
+        folder = self._run(reference)
+        if self._conversation(folder)["turn"] != "stuck":
+            raise ApiError(409, "This chat is not waiting to be started.")
+        try:
+            service.resume(folder, self._approved_via, preflight=self._preflight)
+        except (planning.PlanError, store.StoreError, ValueError, OSError) as exc:
+            raise ApiError(409, str(exc)) from exc
+        control.launch_worker(folder, self._spawn)
+        return {"run": folder.id}
+
     def runs(self) -> dict[str, Any]:
         return {"runs": list(reversed(control.list_runs(self.root)))}
 
@@ -798,6 +934,7 @@ class Service:
                 raise ApiError(409, "Run unavailable. Refresh to check its status.")
             data, p = runner.report_with_plan(folder, poll=poll)
             data["can_approve"] = self.can_approve
+            data["chat"] = control.is_chat(folder)
             seats = control.progress(folder, verified=p) if before[0] == "owner" else []
         except records.HistoricalRunError as exc:
             raise ApiError(410, str(exc)) from exc
@@ -856,6 +993,7 @@ class Service:
                         "run",
                         "status",
                         "recipe",
+                        "chat",
                         "can_approve",
                         "turn_state",
                         "pending",

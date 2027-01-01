@@ -25,13 +25,19 @@ const SHAPES = {
   check: "m4 13 5 5L20 6",
   close: "M6 6l12 12M18 6 6 18",
   compare: "M4 5h6v14H4zM14 5h6v14h-6z",
+  clip: "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L14.5 7",
   copy: "M8 8h12v12H8z M4 15V4h11",
+  down: "M12 5v14m-6-6 6 6 6-6",
   exchange: "M4 5h12v9H9l-5 4z M9 17h6l5 3v-9h-1",
   file: "M6 3h9l4 4v14H6z M14 3v5h5",
   lead: "M4 18h16M5 15 3.5 6.5 9 10l3-6 3 6 5.5-3.5L19 15z",
+  new: "M5 3h14v18H5zM9 12h6m-3-3v6",
   plus: "M12 5v14M5 12h14",
   recipes: "M3 5h7v5H3zM14 14h7v5h-7zM10 7.5h7.5V14M6.5 10v6.5H14",
+  reply: "M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1",
   runs: "M4 6h16M4 12h16M4 18h10",
+  send: "M12 19V5m-6 6 6-6 6 6",
+  stop: "M7 7h10v10H7z",
   setup: "M3 6h3m5 0h10M3 18h10m5 0h3M3 12h9m5 0h4M6 4h5v4H6zM12 10h5v4h-5zM13 16h5v4h-5z",
 };
 
@@ -53,7 +59,9 @@ function materialLabel(path) {
   const pr = /\/diffs\/(?:[a-f0-9]{64}\/)?pr-(\d+)\.diff$/.exec(path);
   if (pr) return `PR #${pr[1]}`;
   const range = /\/diffs\/(?:[a-f0-9]{64}\/)?diff-(.+)\.diff$/.exec(path);
-  return range ? `diff ${range[1]}` : path;
+  if (range) return `diff ${range[1]}`;
+  const earlier = /\/earlier\/[a-f0-9]{64}\/run-(\d+)\.md$/.exec(path);
+  return earlier ? `run ${earlier[1]}` : path;
 }
 
 /** The server says "the tool's default model". Naming the tool is shorter and says more. */
@@ -82,7 +90,7 @@ function ask(title, { body, yes = "Continue", no = "Cancel", danger = false } = 
       h("form", { method: "dialog", class: "stack" },
         h("h2", { id: "ask-title" }, title), body,
         h("div", { class: "row end" },
-          h("button", { value: "no" }, no),
+          h("button", { value: "no", formnovalidate: true }, no),
           h("button", { value: "yes", class: danger ? "danger" : "primary" }, yes))));
     // Going back in the browser leaves the page that asked.
     const leave = () => dialog.close("no");
@@ -95,6 +103,13 @@ function ask(title, { body, yes = "Continue", no = "Cancel", danger = false } = 
     document.body.append(dialog);
     dialog.showModal();
   });
+}
+
+/** The page stays as it was. Only this line says that the server is away. */
+function offline(stage, message, retry) {
+  if (stage.querySelector(".offline")) return;
+  stage.prepend(h("div", { class: "notice offline row spread", role: "alert" }, h("span", {}, message),
+    h("button", { type: "button", onclick: retry }, "Try again")));
 }
 
 /** A unified diff, with a word for color-blind readers in the line's own mark. */
@@ -155,8 +170,11 @@ function seatTones(ids, lead) {
   return (id) => tones.get(id) ?? (id === lead ? "lead" : "writer");
 }
 
+/** Tools whose first letters are the same, and the second of two agents with one name. */
+const INITIALS = { codex: "CX", copilot: "CP" };
 function avatar(id, tone) {
-  return h("span", { class: `avatar tone-${tone}`, "aria-hidden": "true" }, id.slice(0, 2).toUpperCase());
+  const again = /^(\w).*-(\d)$/.exec(id);
+  return h("span", { class: `avatar tone-${tone}`, "aria-hidden": "true" }, again ? (again[1] + again[2]).toUpperCase() : INITIALS[id] || id.slice(0, 2).toUpperCase());
 }
 
 function copyButton(value, label = "Copy", name = label) {
@@ -182,6 +200,6 @@ function head(title, sub, ...actions) {
 }
 
 export {
-  h, icon, ask, diffView, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
+  h, icon, ask, diffView, offline, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
   copyButton, page, head,
 };

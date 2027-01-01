@@ -9,12 +9,18 @@ const openFindings = (run) => (run.counts?.open || 0) + (run.counts?.new || 0);
 
 const SCOPES = [
   ["All", () => true],
+  ["Chats", (run) => run.chat],
   ["Open findings", openFindings],
   ["Unfinished", (run) => UNFINISHED.has(run.status)],
 ];
 
+/** A chat opens where the conversation is. Its record stays one click away. */
+export const runLink = (run) => `#/${run.chat ? "chat" : "run"}/${run.run}`;
+/** A chat waits for its person by nature, so it never counts as a request. */
+const asks = (run) => run.status === "waiting" && !run.chat;
+
 const GROUPS = [
-  ["Needs a reply", (run) => run.status === "waiting"],
+  ["Needs a reply", asks],
   ["In progress", (run) => ACTIVE.has(run.status)],
   ["Earlier", () => true],
 ];
@@ -74,12 +80,12 @@ export function runsPage() {
       // A private turn has nothing to compare yet.
       comparing && run.status !== "waiting" ? pick(run) : null,
       h("div", { class: "run-what" },
-        h("a", { class: "run-link", href: `#/run/${run.run}` }, title),
+        h("a", { class: "run-link", href: runLink(run) }, title),
         h("p", { class: "meta" }, meta.join(" · "), run.started ? " · " : null, ago(run.started))),
       h("div", { class: "run-facts" },
         countTags(run.counts),
-        run.status === "waiting"
-          ? h("a", { class: "button primary tiny", href: `#/run/${run.run}`, "aria-label": `Reply to run ${run.run}` }, "Reply")
+        run.chat && run.status === "waiting" ? h("span", { class: "tag status plain" }, "Your turn")
+          : asks(run) ? h("a", { class: "button primary tiny", href: `#/run/${run.run}`, "aria-label": `Reply to run ${run.run}` }, "Reply")
           : statusTag(run.status)));
   }
 
@@ -91,7 +97,7 @@ export function runsPage() {
       button.setAttribute("aria-pressed", String(index === scope));
       button.lastChild.textContent = matching.filter(SCOPES[index][1]).length;
     });
-    const waiting = runs.filter((run) => run.status === "waiting").length;
+    const waiting = runs.filter(asks).length;
     sub.textContent = `${countOf(runs.length, "run")} in this project${waiting ? ` · ${waiting} ${waiting === 1 ? "needs" : "need"} a reply` : ""}`;
     toggle.hidden = runs.length < 2;
     toggle.lastChild.textContent = comparing ? "Cancel" : "Compare runs";
