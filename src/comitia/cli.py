@@ -521,6 +521,13 @@ def note(
 
 def setup(
     as_json: bool = JSON,
+    check_only: bool = typer.Option(
+        False, "--check", help="Check prerequisites without installing skills."
+    ),
+    accounts: bool = typer.Option(
+        False, "--accounts", help="Also query supported account and GitHub sign-in signals."
+    ),
+    skip_checks: bool = typer.Option(False, "--skip-checks", hidden=True),
     preview: bool = typer.Option(False, "--preview", help="Show planned changes without writing."),
     skill_only: bool = typer.Option(False, "--skill-only", hidden=True),
     remove_rules: bool = typer.Option(
@@ -534,13 +541,27 @@ def setup(
         False, "--force", help="Replace a differing skill."
     ),
 ) -> None:
-    """Install the discuss skill, or remove rules from older versions."""
+    """Check prerequisites and install the discuss skill, or remove legacy rules."""
     root = _root()
     if target_host in ("antigravity-cli", "agy"):
         target_host = "antigravity"
     if target_host != "all" and target_host not in host.HOSTS:
         _fail(f"Unknown host {target_host!r}. Choose from: {', '.join(host.HOSTS)}, all.",
               as_json=as_json)
+    if check_only and (remove_rules or force or preview):
+        _fail("Use --check without --remove-rules, --force or --preview.", as_json=as_json)
+    if (check_only or accounts) and (skip_checks or remove_rules):
+        _fail("Prerequisite checks are disabled for this operation.", as_json=as_json)
+    diagnostics: dict[str, Any] = {}
+    summary = ""
+    if not remove_rules and not skip_checks:
+        report, summary = host.prerequisites(root, accounts=accounts, versions=check_only)
+        if check_only:
+            _out(as_json, report, summary)
+            if "error" in report:
+                raise typer.Exit(EXIT_ERROR)
+            return
+        diagnostics["prerequisites"] = report
     targets = host.HOSTS if target_host == "all" else (target_host,)
     try:
         if remove_rules:
@@ -553,8 +574,10 @@ def setup(
     text = "\n".join(f"- {change}" for change in changes) or unchanged
     if preview:
         text = "Preview only. No files written.\n" + text
+    if summary:
+        text = f"{summary}\n\n{text}"
     _out(as_json, {"project": str(root), "changes": changes, "preview": preview,
-                   "skill_only": not remove_rules}, text)
+                   "skill_only": not remove_rules, **diagnostics}, text)
 
 
 def hook(dialect: str = typer.Argument("", help="Legacy host hook dialect.")) -> None:

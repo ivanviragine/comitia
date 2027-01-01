@@ -373,11 +373,13 @@ def test_direct_run_uses_the_resolved_plan(commands: Project, as_json: bool) -> 
     assert store.run_ids(commands.root) == [1]
 
 
+@pytest.mark.usefixtures("setup_checks")
 def test_from_one_sentence_under_claude_code(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert runner.invoke(cmd.app, ["setup"]).exit_code == 0
-    assert runner.invoke(cmd.app, ["setup"]).output.strip() == "Already set up; nothing changed."
+    repeated = runner.invoke(cmd.app, ["setup"]).output.strip()
+    assert repeated.endswith("Already set up; nothing changed.")
     assert not (commands.root / ".claude/settings.json").exists()
     assert (commands.root / ".claude/skills/discuss/SKILL.md").is_file()
     monkeypatch.setenv("CLAUDECODE", "1")
@@ -418,6 +420,7 @@ def test_strict_needs_one_explicit_decision(commands):
     assert not store.run_ids(commands.root)
 
 
+@pytest.mark.usefixtures("setup_checks")
 def test_a_changed_plan_voids_the_approval(
     commands: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -951,6 +954,7 @@ def test_an_mcp_server_must_be_defined_and_the_tool_must_take_it(project: Projec
     assert any("no verified way to take MCP servers" in reason for reason in refused.refusals)
 
 
+@pytest.mark.usefixtures("setup_checks")
 def test_skill_only_setup_leaves_strict_host_settings_alone(commands: Project) -> None:
     _strict(commands)
     options = ["setup", "--skill-only", "--host", "codex", "--json"]

@@ -87,6 +87,7 @@ class Service:
         self._home = home
         self._env = env
         self._discovery = Lock()
+        self._setup_check = Lock()
 
     # -- the project ---------------------------------------------------------------
 
@@ -144,6 +145,18 @@ class Service:
                 "install_help": host.INSTALL_HELP,
             },
         }
+
+    def check_setup(self) -> dict[str, Any]:
+        """Inspect local tools only on request, independently of skill installation."""
+        if not self._setup_check.acquire(blocking=False):
+            raise ApiError(503, "A prerequisite check is already running. Try again shortly.")
+        try:
+            report, _ = host.prerequisites(self.root, accounts=False)
+            if "error" in report:
+                raise ApiError(503, report["error"])
+            return report
+        finally:
+            self._setup_check.release()
 
     def setup(self, *, preview: bool = False) -> dict[str, Any]:
         try:
