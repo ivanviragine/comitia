@@ -56,7 +56,8 @@ export async function newChat(given, { projectName, show, open, again }) {
     attach.setAttribute("aria-expanded", String(!attachments.hidden));
     if (browser.node.hidden) browser.open();
   } }, icon("clip"), "Attach");
-  const box = composer({ onsend: (message) => { start(message); return false; }, onchange: (text) => { state.text = text; changed(); }, tools: [attach] });
+  const box = composer({ brief: true, tools: [attach], onsend: (message) => { start(message); return false; },
+    onchange: (text) => { Object.assign(state, { text, to: box.picked }); changed(); } });
   box.field.rows = 3;
 
   /** A change also withdraws a plan that was waiting for a confirmation. */
@@ -173,20 +174,17 @@ export async function newChat(given, { projectName, show, open, again }) {
     paintSettings();
     paintFiles();
     box.members(members().map((agent) => agent.id));
-    // The agents above are the recipients of the first message. A second row would say it twice.
-    box.node.querySelector(".to").hidden = true;
     box.field.placeholder = installed.length ? `Ask about ${projectName() || "this project"}, or anything else` : "Install an agent to start chatting";
   }
 
-  async function start({ question }, planId) {
+  async function start({ question, to }, planId) {
     if (starting) return;
     starting = true;
     problem.hidden = true;
     form.inert = true;
     status.textContent = "Starting the agents…";
-    const ids = members().map((agent) => agent.id);
     const input = {
-      goal: question, message: { question, to: ids },
+      goal: question, message: { question, to },
       ...(state.panel ? { recipe: state.panel, origin: "project", shortcut: "chair" } : { agents: state.agents }),
       material: state.files, ...(state.pr ? { pr: state.pr } : {}), ...(state.diff ? { diff: state.diff } : {}),
       ...(state.about ? { about: state.about } : {}),
@@ -194,7 +192,7 @@ export async function newChat(given, { projectName, show, open, again }) {
     try {
       const result = await api("POST", "/api/runs", { ...input, plan_id: planId });
       if (result.confirmation) {
-        plan.replaceChildren(planCard(result.confirmation, { origin: state.panel ? "project" : "builtin", onApprove: (id) => start({ question }, id) }));
+        plan.replaceChildren(planCard(result.confirmation, { origin: state.panel ? "project" : "builtin", onApprove: (id) => start({ question, to }, id) }));
         plan.scrollIntoView({ behavior: "smooth", block: "nearest" });
       } else {
         unsent.clear();
@@ -233,7 +231,7 @@ export async function newChat(given, { projectName, show, open, again }) {
   more.open = !!state.panel || !!kept?.agents?.some((agent) => agent.model);
   paint();
   if (!kept?.panel) reading.then(() => { if (panels.length && node.isConnected) paintSettings(); });
-  box.put(state.text);
+  box.put(state.text, state.to);
   box.fit();
   if (!known.can_approve || !installed.length) form.inert = true;
   else if (!matchMedia("(pointer: coarse)").matches) box.field.focus({ preventScroll: true });

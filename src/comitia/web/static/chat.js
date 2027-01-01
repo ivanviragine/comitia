@@ -22,7 +22,7 @@ const NUDGES = [
 const view = draft("chat-view"); // Side by side, or one below the other.
 
 export function mountChat(id, stage, { refreshRecent, named, again }) {
-  let data = null, sending = null, held = null, disposed = false, timer, ticket = 0, missed = 0, tone;
+  let data = null, sending = null, held = [], confirming = false, disposed = false, timer, ticket = 0, missed = 0, tone;
   const unsent = draft("chat", id);
   const title = h("h1", {}), eyebrow = h("p", { class: "eyebrow" }), members = h("div", { class: "people-line" });
   const actions = h("div", { class: "actions" });
@@ -40,8 +40,8 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     h("header", { class: "head" }, h("div", {}, title, h("div", { class: "row about" }, eyebrow, members)), actions), thread, spoken, dock);
 
   function remember() {
-    const words = [sending?.question, held?.question, box.text].filter((text) => text?.trim()).join("\n\n");
-    if (words) unsent.save(words); else unsent.clear();
+    const messages = [sending, ...held, { question: box.text, to: box.to }].filter((message) => message?.question.trim());
+    if (messages.length) unsent.save(messages); else unsent.clear();
     if (data) paintDock(); // The suggestions make way for the person's own words.
   }
 
@@ -102,10 +102,10 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
       });
     });
     while (thread.children.length > rounds.length) thread.lastChild.remove();
-    thread.querySelector(".held")?.remove();
-    if (held) {
-      const waiting = said(held.question, held.to, h("p", { class: "hint row end" }, "Sends when they are done.",
-        h("button", { type: "button", class: "ghost tiny", onclick: () => takeBack() }, "Edit")));
+    for (const old of thread.querySelectorAll(".held")) old.remove();
+    for (const message of held) {
+      const waiting = said(message.question, message.to, h("p", { class: "hint row end" }, "Sends when they are done.",
+        h("button", { type: "button", class: "ghost tiny", onclick: () => takeBack(message) }, "Edit")));
       waiting.classList.add("held");
       thread.lastChild.append(waiting); // Inside the running exchange, so nothing above it moves.
     }
@@ -224,35 +224,55 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
 
   function submit(message) {
     if (sending || data.turn === "agents") {
-      held = held ? { question: held.question + "\n\n" + message.question, to: message.to } : message;
+      const last = held.at(-1);
+      // Joined with the one before it only when the same agents are to read both.
+      if (last && String(last.to) === String(message.to)) last.question += "\n\n" + message.question;
+      else if (held.length < data.left - (sending ? 1 : 0)) held.push({ ...message });
+      else {
+        problem.textContent = "No messages are left in this chat after the ones that are waiting.";
+        problem.hidden = false;
+        return false;
+      }
+      problem.hidden = true;
       paint();
-      thread.querySelector(".held").scrollIntoView({ block: "nearest", behavior: "smooth" });
+      [...thread.querySelectorAll(".held")].at(-1).scrollIntoView({ block: "nearest", behavior: "smooth" });
       return true;
     }
     send(message);
     return true;
   }
 
-  /** Unsent words go back in front of whatever was written since. */
-  const giveBack = (words) => box.put([words, box.text].filter((text) => text.trim()).join("\n\n"));
+  /** Unsent words go back in front of whatever was written since, for everyone they were meant for. */
+  function giveBack(messages) {
+    const all = [...messages, { question: box.text, to: box.to }].filter((message) => message.question.trim());
+    if (all.length) box.put(all.map((message) => message.question).join("\n\n"), all.flatMap((message) => message.to));
+  }
 
-  function takeBack() {
-    const words = held.question;
-    held = null;
-    giveBack(words);
+  function takeBack(message) {
+    held = held.filter((one) => one !== message);
+    giveBack([message]);
     box.field.focus();
     paint();
   }
 
+  /** After a refusal nothing else goes out by itself. */
+  function takeBackAll(...first) {
+    const messages = [...first, ...held];
+    held = [];
+    giveBack(messages);
+    paint();
+  }
+
   async function send(message) {
-    if (sending) return;
+    if (sending || confirming) return;
     const at = data.rounds.length;
     problem.hidden = true;
-    if (data.confirm && !await ask(`Ask ${list(message.to)}?`, { yes: "Send",
-      body: h("p", {}, "This project asks for a confirmation every time agents start. This message starts one session for each of them, or a second one if the first fails.") })) {
-      giveBack(message.question);
-      paint();
-      return;
+    if (data.confirm) {
+      confirming = true;
+      const agreed = await ask(`Ask ${list(message.to)}?`, { yes: "Send",
+        body: h("p", {}, "This project asks for a confirmation every time agents start. This message starts one session for each of them, or a second one if the first fails.") });
+      confirming = false;
+      if (!agreed) return takeBackAll(message);
     }
     sending = message;
     remember();
@@ -270,7 +290,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     sending = null;
     if (arrived) remember();
     else {
-      giveBack(message.question);
+      takeBackAll(message);
       problem.textContent = failure.message;
       problem.hidden = false;
     }
@@ -320,8 +340,8 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
       data = next;
       if (!before) {
         stage.replaceChildren(node);
-        box.put(unsent.read() || "");
         paint();
+        giveBack(unsent.read() || []);
         box.fit();
         if (data.rounds.length > 1) toLatest(false);
         if (data.turn !== "ended" && !matchMedia("(pointer: coarse)").matches) box.field.focus({ preventScroll: true });
@@ -334,9 +354,8 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
         }
         if (before.turn !== "ended" && data.turn === "ended") thread.lastChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
-      if (held && !sending && data.turn !== "agents") {
-        const message = held;
-        if (data.turn === "you" && data.left > 0) { held = null; send(message); } else takeBack();
+      if (held.length && !sending && !confirming && data.turn !== "agents") {
+        if (data.turn === "you" && data.left > 0) send(held.shift()); else takeBackAll();
       }
     } catch (error) {
       if (disposed || mine !== ticket) return;

@@ -1794,6 +1794,54 @@ def test_a_message_written_while_agents_work_waits_for_them(chat_page):
     assert (agents.asked("claude"), agents.asked("codex")) == (2, 2)
 
 
+def test_messages_held_for_different_agents_stay_apart(chat_page):
+    page, service, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "First")
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    for words in ("@claude One", "@codex Two", "@codex Three"):
+        send(page, words)
+    held = page.locator(".held")
+    expect(held).to_have_count(2)
+    expect(held.nth(1)).to_contain_text("Three")
+    agents.gates["claude"].set()
+    expect(page.locator(".exchange-turn")).to_have_count(3)
+    expect(held).to_have_count(0)
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    asked = [(entry["question"], entry["to"]) for entry in service.chat("1")["rounds"]]
+    assert asked == [
+        ("First", ["claude", "codex"]),
+        ("One", ["claude"]),
+        ("Two\n\nThree", ["codex"]),
+    ]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_first_message_goes_only_to_the_agent_it_names(chat_page, project, strict):
+    page, service, agents = chat_page
+    if strict:
+        project.write(".comitia.yml", "approval: strict")
+    message(page).fill("@codex Just you")
+    page.get_by_role("link", name="Runs", exact=True).click()
+    page.get_by_role("link", name="New chat", exact=True).click()
+    expect(message(page)).to_have_value("Just you")
+    expect(page.locator('[data-to="codex"]')).to_have_attribute("aria-pressed", "true")
+    message(page).press("Enter")
+    if strict:
+        page.get_by_text("Approve and run", exact=True).click()
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    assert service.chat("1")["rounds"][0]["to"] == ["codex"]
+    assert len(service.chat("1")["members"]) == 2
+    # A draft in a chat remembers who it is for as well.
+    message(page).fill("@claude And you")
+    page.reload()
+    expect(message(page)).to_have_value("And you")
+    if not strict:
+        message(page).press("Enter")
+        expect(answer(page, "claude")).to_contain_text("Claude says 1")
+        assert (agents.asked("claude"), agents.asked("codex")) == (1, 1)
+
+
 def test_stop_ask_again_finish_and_continue(chat_page):
     page, _, agents = chat_page
     agents.gates["claude"].clear()

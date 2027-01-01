@@ -6,7 +6,7 @@ import {h, icon} from "./ui.js";
 
 const touch = matchMedia("(pointer: coarse)");
 
-export function composer({ onsend, onchange = () => {}, tools = [] }) {
+export function composer({ onsend, onchange = () => {}, tools = [], brief = false }) {
   let members = [];
   let chosen = null; // Null is everyone, so a chat that gains a member keeps meaning everyone.
   let naming = false; // "@a @b hello" adds b to a. A mention in the next message starts over.
@@ -27,14 +27,14 @@ export function composer({ onsend, onchange = () => {}, tools = [] }) {
   }
 
   function paint() {
-    to.hidden = members.length < 2;
+    to.hidden = members.length < 2 || (brief && !chosen);
     to.replaceChildren(h("span", { class: "hint" }, "To"),
-      h("button", { type: "button", class: "tiny", "aria-pressed": String(!chosen), onclick: () => choose(null) }, "Everyone"),
+      h("button", { type: "button", class: "tiny", "aria-pressed": String(!chosen), onclick: () => address(null) }, "Everyone"),
       ...members.map((who) => h("button", { type: "button", class: "tiny", "data-to": who, "aria-pressed": String(!!chosen?.has(who)), onclick: () => {
         const next = new Set(chosen || []);
         if (!next.delete(who)) next.add(who);
-        choose(next);
-        to.querySelector(`[data-to="${who}"]`).focus();
+        address(next);
+        (to.hidden ? field : to.querySelector(`[data-to="${who}"]`)).focus();
       } }, who)));
     field.placeholder = !chosen || members.length < 2 ? (members.length === 1 ? `Message ${members[0]}` : "Message everyone, or start with @ to pick") : `Message ${recipients().join(" and ")}`;
     go.disabled = !field.value.trim() || !members.length;
@@ -42,8 +42,15 @@ export function composer({ onsend, onchange = () => {}, tools = [] }) {
 
   /** Nobody, or every member, is the same as everyone. */
   function choose(next) {
-    chosen = next && next.size && next.size < members.length ? next : null;
+    const known = new Set(members.filter((who) => next?.has(who)));
+    chosen = known.size && known.size < members.length ? known : null;
     paint();
+  }
+
+  /** The person's own choice belongs to the draft, so it is kept with the words. */
+  function address(next) {
+    choose(next);
+    onchange(field.value);
   }
 
   /** A leading @name picks who answers. Anywhere else it is only a word. */
@@ -105,15 +112,19 @@ export function composer({ onsend, onchange = () => {}, tools = [] }) {
     put("");
   }
 
-  function put(text) {
+  function put(text, recipient) {
     field.value = text;
+    if (recipient !== undefined) choose(recipient && new Set(recipient));
     edited();
   }
 
   return {
     node, field, end, put, fit,
     get text() { return field.value; },
-    only(who) { choose(who ? new Set([who]) : null); field.focus(); },
+    get to() { return recipients(); },
+    /** Null while the message is for everyone. */
+    get picked() { return chosen && [...chosen]; },
+    only(who) { address(who ? new Set([who]) : null); field.focus(); },
     members(next) { members = next; choose(chosen); },
     /** Extra rows above the words, such as who takes part in a new chat. */
     above(...kids) { node.prepend(...kids); },

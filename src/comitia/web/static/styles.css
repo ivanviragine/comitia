@@ -394,7 +394,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; font:
 .held .bubble { background: transparent; border: 1px dashed var(--control); }
 .closing .bubble { border: 1px solid var(--accent); }
 .answers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
-.beside .answers { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
+.beside .answers { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 14px; }
 .beside .answer { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .answer { min-width: 0; }
 .answer > header { margin-bottom: 6px; flex-wrap: nowrap; }
