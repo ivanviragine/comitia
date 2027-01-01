@@ -1,5 +1,5 @@
 /** The checked plan as a person reads it before approving. The full text stays available. */
-import {avatar, seatTones} from "./faces.js";
+import {faces} from "./faces.js";
 import {h, countOf, modelText, sentence} from "./ui.js";
 import {prose} from "./text.js";
 
@@ -26,7 +26,7 @@ export function planCard(result, { onApprove, origin }) {
   const button = h("button", { class: "primary", type: "button", disabled: refused || !result.can_approve },
     "Approve and run");
   button.addEventListener("click", () => onApprove(plan.plan_id, button));
-  const tone = seatTones(plan.seats.map((seat) => seat.id), plan.lead);
+  const { face } = faces(plan.seats.map((seat) => ({ ...seat, icon: plan.spec.participants[seat.id]?.icon })), plan.lead);
   const outputs = Object.entries(plan.spec.outputs);
   const limit = ["panel", "consultation"].includes(plan.format) ? "Up to " + countOf(plan.max_rounds, "question")
     : ["discussion", "debate", "delphi", "critique"].includes(plan.format) ? countOf(plan.max_rounds, "round") : "One round";
@@ -49,7 +49,7 @@ export function planCard(result, { onApprove, origin }) {
       fact("Length", limit),
       fact("Provider sessions", "At most " + plan.max_sessions, "Including retries")),
     h("div", {}, h("h3", {}, "Who takes part"),
-      plan.seats.map((seat) => h("div", { class: "person" }, avatar(seat.id, tone(seat.id), seat.tool),
+      plan.seats.map((seat) => h("div", { class: "person" }, face(seat.id),
         h("div", {},
           h("p", {}, h("strong", {}, seat.id),
             seat.id === plan.lead ? h("span", { class: "tag plain" }, plan.spec.lead?.authority === "decide" ? "lead · decides" : "lead · moderates") : null),

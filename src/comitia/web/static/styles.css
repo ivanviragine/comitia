@@ -184,6 +184,13 @@ pre.material { margin: 0; padding: 12px 14px; border-radius: var(--radius); back
 .offline button { flex: none; }
 .ask { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 22px; border: 1px solid var(--line); border-radius: 14px;
        background: var(--panel); color: var(--text); }
+.icon-button { justify-content: flex-start; gap: 10px; width: 100%; min-height: 36px; padding: 5px 12px 5px 8px; font-weight: 400; }
+.icon-button::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 auto; border: solid; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); }
+.icon-button .avatar { --size: 24px; }
+.icon-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.icon-choice { display: grid; justify-items: center; gap: 7px; padding: 12px 6px 9px; border-color: var(--line); border-radius: 12px; font-size: 12.5px; }
+.icon-choice .avatar { --size: 38px; }
+.icon-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .ask::backdrop { background: rgb(10 16 24 / .5); }
 .diff { max-height: 46vh; }
 .diff span { display: block; }
@@ -446,12 +453,6 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; font:
 .talks a { display: block; padding: 11px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-decoration: none; }
 .starters button { border-radius: 999px; }
 .inset { padding: 12px 0 2px; }
-.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 9px; }
-.role { justify-content: flex-start; gap: 13px; padding: 9px 13px; border-color: var(--line); border-radius: 12px; text-align: left; }
-.role[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.role .avatar { --size: 36px; }
-.role > span:last-child { display: grid; line-height: 1.35; }
-.role .hint { font-weight: 400; }
 .agent-row { display: grid; grid-template-columns: 120px repeat(3, minmax(0, 1fr)); align-items: end; gap: 8px 12px; }
 .agent-row > strong { padding-bottom: 8px; overflow-wrap: anywhere; }
 .dot.open { background: transparent; border: 2px solid var(--accent); }
@@ -482,7 +483,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; font:
   .head { flex-wrap: wrap; }
   .head .actions { flex: 1 1 auto; justify-content: flex-start; }
   .card { padding: 15px; }
-  button, .button, input, select { min-height: 40px; }
+  button, .button, .icon-button, input, select { min-height: 40px; }
   .segments button, .tabs button, .tiny { min-height: 34px; }
   .run-row { flex-wrap: wrap; gap: 7px 12px; padding: 12px 15px; }
   .run-what { flex: 1 1 calc(100% - 40px); }

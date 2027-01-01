@@ -12,7 +12,7 @@ import {fileBrowser, fileChips} from "./files.js";
 import {mountChat} from "./chat.js";
 import {newChat} from "./newchat.js";
 import {h, ask, icon, materialLabel, page, head, toast, when} from "./ui.js";
-import {avatar, seatTones} from "./faces.js";
+import {faces} from "./faces.js";
 import {editor} from "./editor.js";
 import {EXCHANGES, planCard, produces} from "./plan.js";
 import {mountRun} from "./run.js";
@@ -439,7 +439,7 @@ async function viewNew(mine) {
 
 /** What a recipe does and who takes part, in the words the plan uses. */
 function recipeAbout(item) {
-  const tone = seatTones(item.participants.map((p) => p.id), item.lead);
+  const {face} = faces(item.participants, item.lead);
   const uses = (p) => (p.model || (p.tool === "human" ? "person" : p.tool)) + (p.effort ? ` (${p.effort})` : "");
   const how = item.format === "independent" && item.participants.length === 1 ? "One participant answers"
     : EXCHANGES[item.format] || item.format;
@@ -447,7 +447,7 @@ function recipeAbout(item) {
     item.description ? h("p", { class: "when" }, item.description) : null,
     h("p", { class: item.description ? "hint" : null }, `${how}. Returns ${produces(item.primary_type)}.`),
     h("div", { class: "people-line" }, item.participants.map((p) =>
-      h("span", { class: "by" }, avatar(p.id, tone(p.id), p.tool), p.id, h("span", { class: "hint" }, uses(p))))),
+      h("span", { class: "by" }, face(p.id), p.id, h("span", { class: "hint" }, uses(p))))),
     item.missing.length ? h("p", { class: "missing" }, `Not installed here: ${item.missing.join(", ")}`) : null,
   ].filter(Boolean);
 }

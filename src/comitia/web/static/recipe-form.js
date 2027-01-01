@@ -1,4 +1,4 @@
-import {avatar,seatTones} from "./faces.js";
+import {faces,iconField} from "./faces.js";
 import {outputEditor} from "./outputs.js";
 import {field,choose,exchangeControls,policy,validId,checklist,evidence} from "./settings.js";
 import {h,ask,toast} from "./ui.js";
@@ -116,7 +116,12 @@ export function recipeForm(spec, repaint, project) {
         agent && (efforts.length || role.effort) ? effort : null,
         speaker || role.stance != null ? field("Stance", h("input", {value:role.stance||"",
           oninput:e=>set(role,"stance",e.target.value)})) : null,
-        participant && agent ? [field("Persona folder", persona), folders] : null),
+        participant && agent ? [field("Persona folder", persona), folders] : null,
+        participant ? iconField(people.find(one => one.id === id), tone(id), value => {
+          set(role, "icon", value);
+          repaint();
+          document.querySelector(`[data-role="${id}"] .icon-button`).focus();
+        }) : null),
       field("Instructions", instructions),
       agent && role.capacity_candidates?.length
         ? h("p", {class:"hint"}, "Quota alternatives (edit in YAML): ",
@@ -127,7 +132,8 @@ export function recipeForm(spec, repaint, project) {
     ];
   }
 
-  const tone = seatTones(Object.keys(spec.participants), spec.lead?.participant);
+  const people = Object.entries(spec.participants).map(([id,role]) => ({id, tool:role.human ? "human" : role.tool, icon:role.icon}));
+  const {face,tone} = faces(people, spec.lead?.participant);
 
   function seat(id, role) {
     const ids=Object.keys(spec.participants);
@@ -142,37 +148,16 @@ export function recipeForm(spec, repaint, project) {
       const next=prompt("Participant ID",id);
       if (!next || id===next) return;
       if (!validId(next) || ["all","synthesizer","lead"].includes(next) || Object.hasOwn(spec.participants,next)) return toast("Choose a unique lowercase ID.");
-      call(next);
-    }
-    function call(next) {
       spec.participants=Object.fromEntries(Object.entries(spec.participants).map(([name,r])=>[name===id?next:name,r]));
       if (spec.lead?.participant===id)spec.lead.participant=next;
       if (spec.exchange.reviser===id)spec.exchange.reviser=next;
       repaint();
     }
-    const ready = project.roles.find(one => one.instructions === role.instructions);
-    /** A ready-made role is a name, which picks the picture, and instructions to start from. */
-    async function become(wanted) {
-      const next = project.roles.find(one => one.id === wanted);
-      if ((role.persona || role.instructions && !ready) && !await ask(`Replace the instructions of ${id}?`,
-        {yes:"Replace", body:h("p", {}, `The ${next.name} role brings its own. You can edit them afterwards.`)})) return repaint();
-      delete role.persona;
-      if (!next) {
-        delete role.instructions;
-        return repaint();
-      }
-      role.instructions = next.instructions;
-      let name = next.id;
-      for (let n = 2; name !== id && Object.hasOwn(spec.participants, name); n += 1) name = `${next.id}-${n}`;
-      call(name);
-    }
     return h("section", {class:"card stack", "data-role":id},
-      h("div",{class:"row spread"},h("div",{class:"row"},avatar(id,tone(id),role.human ? "human" : role.tool),h("h3",{},id)),h("div",{class:"row"},
+      h("div",{class:"row spread"},h("div",{class:"row"},face(id),h("h3",{},id)),h("div",{class:"row"},
         h("button",{onclick:rename},"Rename"),
         h("button",{disabled:!pos,onclick:()=>move(-1)},"Move up"),
         h("button",{disabled:pos===ids.length-1,onclick:()=>move(1)},"Move down"))),
-      choose("Ready-made role", ["", ...project.roles.map(one => one.id)], ready?.id || "", become,
-        value => value ? project.roles.find(one => one.id === value).name : role.instructions || role.persona ? "Custom" : "None"),
       settingsFor(role,true,id),
       h("button",{onclick:async ()=>{
         const reviser = spec.exchange.reviser===id;

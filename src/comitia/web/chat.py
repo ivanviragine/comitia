@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from comitia import contract, control, plan, records, roles, runner, store
+from comitia import contract, control, plan, records, runner, store
 
 Row = dict[str, Any]
 NAME = "chat"
@@ -29,18 +29,6 @@ Read the earlier turns first. Build on them, or say plainly where you disagree a
 repeat what another agent already said.
 Look at the project's files when the answer depends on them, and name the files you used. Say \
 when you are unsure or could not check something."""
-ROLE = """
-
-Your role in this chat: {name}. {brief}
-Answer from this role. Leave the rest to the others, unless it is serious and nobody raised it."""
-
-
-def instructions(name: str) -> str:
-    """What an agent is told. One that is named after a ready-made role also gets its brief."""
-    role = roles.of(name)
-    return INSTRUCTIONS + (
-        ROLE.format(name=role.name, brief=role.instructions) if role else ""
-    )
 
 
 def recipe(agents: Any) -> contract.Recipe:
@@ -58,7 +46,8 @@ def recipe(agents: Any) -> contract.Recipe:
             "tool": agent.get("tool"),
             "model": agent.get("model") or None,
             "effort": agent.get("effort") or None,
-            "instructions": instructions(name),
+            "icon": agent.get("icon") or None,
+            "instructions": INSTRUCTIONS,
         }
     return contract.Recipe.model_validate(
         {
@@ -106,6 +95,7 @@ def _reply(who: str, call: Row, active: bool) -> Row:
 def view(folder: store.RunFolder, checked: plan.Plan) -> Row:
     """The conversation so far and whose turn it is, from one reading of the ledger."""
     assert checked.spec and checked.lead
+    roles = checked.spec.roles
     for _ in range(5):
         # Two files describe a turn. Read them again if a handoff fell in between.
         state = folder.read_state()
@@ -171,9 +161,10 @@ def view(folder: store.RunFolder, checked: plan.Plan) -> Row:
                 "tool": seat.tool,
                 "model": seat.model,
                 "effort": seat.effort,
+                "icon": roles[seat.id].icon,
             }
             for seat in checked.seats
-            if seat.id in checked.spec.roles and seat.id != checked.lead
+            if seat.id in roles and seat.id != checked.lead
         ],
         "rounds": rounds,
         "closing": closing,

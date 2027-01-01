@@ -37,6 +37,27 @@ KINDS: dict[str, type | tuple[type, ...]] = {
 }
 
 
+# What a participant can look like in the browser. The drawings are in web/static/faces.js.
+ICONS = (
+    "analyst",
+    "architect",
+    "buyer",
+    "correctness",
+    "cto",
+    "delivery",
+    "designer",
+    "editor",
+    "expert",
+    "operations",
+    "product",
+    "reviewer",
+    "security",
+    "skeptic",
+    "support",
+    "tester",
+)
+
+
 class UniqueLoader(yaml.SafeLoader):
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[str] = set()
@@ -82,6 +103,15 @@ class Participant(Contract):
     skills: tuple[str, ...] = ()
     mcp: tuple[str, ...] = ()
     stance: str | None = None
+    # Only a picture. Nobody who takes part is told, and plans without one stay as they were.
+    icon: str | None = Field(default=None, exclude_if=lambda icon: icon is None)
+
+    @field_validator("icon")
+    @classmethod
+    def drawn_icon(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and value not in ICONS and info.context != "saved_plan":
+            raise ValueError("choose one of " + ", ".join(ICONS))
+        return value
 
     @field_validator("stance")
     @classmethod
@@ -149,6 +179,8 @@ class Synthesizer(Participant):
     def own_context(self) -> Self:
         if self.persona or self.skills or self.mcp or self.stance or not self.inputs:
             raise ValueError("use synthesizer instructions and explicit inputs")
+        if self.icon is not None:
+            raise ValueError("only participants have an icon")
         return self
 
 
@@ -276,11 +308,11 @@ class Recipe(Contract):
 
     @property
     def effective_roles(self) -> dict[str, Participant]:
-        """Compare earlier v2 roles without stances that never reached a speaker."""
+        """Compare roles without an icon, or an earlier v2 stance that never reached a speaker."""
         return {
-            name: role
-            if role.stance is None or self._uses_stance(name)
-            else role.model_copy(update={"stance": None})
+            name: role.model_copy(
+                update={"icon": None, "stance": role.stance if self._uses_stance(name) else None}
+            )
             for name, role in self.roles.items()
         }
 
