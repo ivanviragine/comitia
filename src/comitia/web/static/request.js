@@ -1,5 +1,6 @@
 /** The request a person has to answer, laid out from the exact prompt they were sent. */
-import {h, seatTones} from "./ui.js";
+import {faces} from "./faces.js";
+import {h} from "./ui.js";
 import {conversation, pretty} from "./panel.js";
 import {prose} from "./text.js";
 
@@ -46,8 +47,7 @@ export function requestView(data, { chair }) {
   if (!read) {
     return h("details", { class: "card fold", open: true }, h("summary", {}, title), h("pre", { class: "material" }, raw));
   }
-  const roles = [...new Set(read.turns.map((turn) => turn.role))];
-  const seats = { tone: seatTones(roles) };
+  const seats = faces([...new Set(read.turns.map((turn) => turn.role))].map((id) => ({ id, icon: data.icons?.[id] })));
   return h("section", { class: "card stack request" },
     h("h2", {}, title),
     read.goal ? h("div", { class: "goal" }, prose(read.goal)) : null,

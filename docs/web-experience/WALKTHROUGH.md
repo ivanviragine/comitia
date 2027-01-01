@@ -12,7 +12,7 @@ Run `comitia ui` from your project. Keep the terminal running and keep the print
 
 You can write while the agents work. Comitia holds that message, shows it under the running answers and sends it when they are done. Choose **Edit** to take it back. **Stop** ends the current answers. If an agent fails or stops, **Ask again** sends it the same message as a new one.
 
-Open **Attach** to add files, a pull request or a Git range before the first message. Open **Models and more agents** to set a model or effort, add the same tool twice, or use a panel saved in this project. The next chat starts with the agents you used last.
+Open **Attach** to add files, a pull request or a Git range before the first message. Open **Models, icons and more agents** to set a model or effort, choose another icon, add the same tool twice, or use a panel saved in this project. The next chat starts with the agents you used last.
 
 **Side by side** puts the answers of each message in columns. **Copy chat** copies all of it as Markdown. A chat has up to 30 messages and each one can start every agent you ask once, or twice if the first attempt fails. Choose **Finish** to record what came out of it. Then **Continue in a new chat** hands over the conversation. On a finished run, **Chat about it** hands over its report. An anonymous estimate cannot be handed over.
 

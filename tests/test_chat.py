@@ -377,12 +377,12 @@ outputs:
 def test_the_last_agents_are_remembered(talk):
     assert talk.chats()["agents"] is None
     talk.ask.scripts["claude"].answers[:] = ["a"]
-    agents = [dict(AGENTS[0], model="sonnet", effort="low"), AGENTS[1]]
+    agents = [dict(AGENTS[0], model="sonnet", effort="low", icon="cto"), AGENTS[1]]
     message = {"question": "x", "to": ["claude"]}
     talk.start({"agents": agents, "goal": "x", "message": message})
     assert talk.chats()["agents"] == [
-        {"id": "claude", "tool": "claude", "model": "sonnet", "effort": "low"},
-        {"id": "codex", "tool": "codex", "model": None, "effort": None},
+        {"id": "claude", "tool": "claude", "model": "sonnet", "effort": "low", "icon": "cto"},
+        {"id": "codex", "tool": "codex", "model": None, "effort": None, "icon": None},
     ]
 
 

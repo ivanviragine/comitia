@@ -114,10 +114,13 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
 | `mcp` | Names under `mcpServers` in the project’s `.mcp.json`. Review tool access before approval. |
 | `stance` | Position to defend. Optional for discussion speakers and required for every debate speaker, including human advocates. Omit it for the lead and all other exchanges. |
+| `icon` | Picture in the browser. Only for participants. See **Icons** below. |
 
 **Lead.** Set `authority` to `moderate` for a nonbinding conclusion or `decide` for a binding decision. Select an existing role with `lead: {participant: cto, authority: decide}`. This form inherits the participant's configuration. For a separate lead use `authority` and an occupant, for example `lead: {human: true, authority: decide}`. A dedicated agent lead accepts `tool`, `model`, `effort`, `capacity_candidates` and `instructions`. A human lead can also have instructions.
 
-**Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
+**Icons.** `icon` accepts `analyst`, `architect`, `buyer`, `correctness`, `cto`, `delivery`, `designer`, `editor`, `expert`, `operations`, `product`, `reviewer`, `security`, `skeptic`, `support` or `tester`. It only changes the picture, never the participant's ID, instructions, prompt or tool. Agents are not told about it. A review can still continue from an earlier run that had other icons. Without `icon`, the browser uses the one that matches the participant's ID, then the mark of the tool if the ID names it, then the first letters. `design`, `tests`, `testing` and `reliability` match `designer`, `tester` and `operations`. A number at the end, as in `reviewer-2`, makes no difference. A small badge shows the tool.
+
+**Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp`, `stance` and `icon`.
 
 Delphi and explicitly isolated writers must pass workspace isolation checks. For example, this synthesizer can use either of two explicit Claude Code models for a shared discussion.
 
