@@ -161,6 +161,10 @@ def test_workflows_require_positive_evidence_to_reduce_checks() -> None:
     assert steps["./scripts/check-all.sh"]["if"] == "needs.prior.outputs.reuse != 'true'"
     release = next(s for run, s in steps.items() if "test_ci_reuse.py" in run)
     assert release["if"] == "needs.prior.outputs.reuse == 'true'"
+    browser = jobs["browser"]
+    assert browser["needs"] == "prior"
+    assert browser["if"] == "${{ !cancelled() && needs.prior.outputs.reuse != 'true' }}"
+    assert any("tests/browser_journeys.py" in s.get("run", "") for s in browser["steps"])
 
     publish = yaml.load((root / "release.yml").read_text(), Loader=yaml.BaseLoader)
     build = publish["jobs"]["build"]

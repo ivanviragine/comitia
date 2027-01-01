@@ -81,6 +81,30 @@ jobs:
         if: needs.prior.outputs.reuse == 'true'
         run: ./scripts/check.sh
 
+  browser:
+    needs: prior
+    # A verified release PR changes only version metadata.
+    if: ${{ !cancelled() && needs.prior.outputs.reuse != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the built wheel with locked dependencies
+        run: |
+          uv sync --locked --extra dev --no-install-project --python 3.14
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv pip install "$RUNNER_TEMP"/dist/*.whl playwright==1.66.1
+      # Both suites use the Chrome that the runner image provides.
+      - name: Run the browser journeys
+        run: >-
+          .venv/bin/python -I -m pytest -o pythonpath=
+          -n auto --maxprocesses=4 --dist=worksteal tests/browser_journeys.py
+      - name: Check the recipe editor's catalog
+        run: .venv/bin/python -I tests/browser_catalog.py
+
   release-contract:
     runs-on: ubuntu-latest
     steps:

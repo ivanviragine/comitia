@@ -32,7 +32,7 @@ uv pip install --python "$work/browser/bin/python" "$work"/dist/*.whl pytest pla
 "$work/browser/bin/python" -I tests/browser_catalog.py
 ```
 
-The journeys exercise the installed package against scripted participants. The catalog check also reads installed tool metadata.
+CI runs both suites on every code PR. The journeys exercise the installed package against scripted participants. The catalog check also reads installed tool metadata.
 
 ## Releases
 
