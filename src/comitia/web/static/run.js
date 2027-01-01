@@ -3,8 +3,9 @@ import {draft as savedDraft} from "./drafts.js";
 import {findingMarkdown, outputBody, resultText} from "./results.js";
 import {responseForm, seatsOf, updateLive} from "./exchange.js";
 import {api} from "./api.js";
+import {avatar, seatTones} from "./faces.js";
 import {
-  h, ask, offline, avatar, copyButton, countOf, elapsed, materialLabel, modelText, page, seatTones, sentence, statusTag, toast, when,
+  h, ask, offline, copyButton, countOf, elapsed, materialLabel, modelText, page, sentence, statusTag, toast, when,
 } from "./ui.js";
 import {chairAction, composer, draftFor, pretty} from "./panel.js";
 import {requestView} from "./request.js";
@@ -52,7 +53,7 @@ function people(data) {
     const [state, mark] = seat ? seatState(seat, active) : ["", "idle"];
     const usage = data.sessions?.by_role?.[member.id]?.description;
     return h("div", {class:"person"},
-      avatar(member.id, tone(member.id)),
+      avatar(member.id, tone(member.id), member.tool),
       h("div", {}, h("p", {}, h("strong", {}, member.id),
           member.role === "lead" ? h("span", {class:"tag plain"}, "lead") : null),
         h("p", {class:"hint"}, modelText(member)),
@@ -302,7 +303,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
   }
   const pending = data.pending, chair = chairAction(pending, data.run);
   const resumable = data.actions.includes("resume");
-  const seats = chair ? {tone:seatTones([pending.role,...(chair.members || chair.recipients)],pending.role)} : null;
+  const seats = chair ? {...seatsOf(data), tone:seatTones([pending.role,...(chair.members || chair.recipients)],pending.role)} : null;
   const controls = data.recovery ? h("section", {class:"card stack"},
     h("h2", {}, "Choose how to recover"),
     h("p", {}, data.recovery),
@@ -339,7 +340,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
     }}, h("summary", {}, label), body);
   }
 
-  const {tone} = seatsOf(data);
+  const {tone, tool} = seatsOf(data);
   function finding(item, open) {
     const path = "/findings/" + item.id;
     // Settling another finding, or leaving the page, never costs a half-written note.
@@ -379,7 +380,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
         h("span", {class:"facts"},
           h("span", {class:"tag " + item.severity}, sentence(item.severity)),
           item.status === "open" ? null : h("span", {class:"tag " + item.status}, sentence(item.status)),
-          item.raised_by.map(id => h("span", {class:"by"}, avatar(id, tone(id)), id)))),
+          item.raised_by.map(id => h("span", {class:"by"}, avatar(id, tone(id), tool(id)), id)))),
       h("div", {class:"body stack"},
         item.closure ? remark("Closed by author", item.closure.text) : null,
         item.dismissal ? remark("Dismissed", item.dismissal.note) : null,
@@ -440,7 +441,7 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
     chair ? h("section", {class:"stack"},
       h("h2", {}, chair.kind === "consult" ? "Your consultation" : "Your panel"),
       h("p", {}, chair.authority === "decide" ? "You make the decision" : "You moderate the discussion"),
-      (chair.members || chair.recipients).map(id => h("div", {class:"person"}, avatar(id, seats.tone(id)), h("strong", {}, id)))) : null,
+      (chair.members || chair.recipients).map(id => h("div", {class:"person"}, avatar(id, seats.tone(id), seats.tool(id)), h("strong", {}, id)))) : null,
     complete && data.seats?.length ? progress : null,
     data.sessions ? h("section", {class:"stack"},
       h("h2", {}, "Usage"), h("p", {class:"small"}, data.sessions.description),

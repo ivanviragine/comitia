@@ -28,6 +28,7 @@ from comitia import (
     posting,
     recipe,
     records,
+    roles,
     runner,
     service,
     store,
@@ -128,6 +129,7 @@ class Service:
             if include_catalog
             else [],
             "personas": catalog.personas(self.root) if include_catalog else [],
+            "roles": roles.listing() if include_catalog else [],
             "skills": catalog.skills(self.root) if include_catalog else [],
             "mcp": catalog.mcp(self.root) if include_catalog else [],
             "companies": {company: api.company_name(company) for company in api.COMPANIES},
@@ -807,6 +809,7 @@ class Service:
         return {
             "tools": catalog.tools(self.root, env=self._env, home=self._home),
             "agents": agents,
+            "roles": roles.listing(),
             "can_approve": self.can_approve,
         }
 

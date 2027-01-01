@@ -4,17 +4,15 @@ import {composer} from "./composer.js";
 import {draft} from "./drafts.js";
 import {fileBrowser, fileChips} from "./files.js";
 import {planCard} from "./plan.js";
+import {avatar, seatTones, shortName, toolName} from "./faces.js";
 import {choose} from "./settings.js";
-import {h, avatar, head, icon, page, seatTones} from "./ui.js";
+import {h, head, icon, page} from "./ui.js";
 
 const STARTERS = [
   ["Check my latest changes", "Look at the latest changes in this project. What would you fix before merging, and why?"],
   ["Choose between options", "Help me choose between … and …. What would change your mind?"],
   ["Explain how it works", "How does … work in this project? Name the files to read first."],
 ];
-
-/** "claude", "codex": what people call the tool, and what they can type after @. */
-const shortName = (tool) => tool.replace(/-cli$/, "").replace(/[^a-z0-9_-]/g, "-");
 
 export async function newChat(given, { projectName, show, open, again }) {
   // The sidebar lists recent work. On a phone it is hidden, so this page has to.
@@ -45,6 +43,8 @@ export async function newChat(given, { projectName, show, open, again }) {
   const status = h("p", { class: "hint", role: "status" });
   const plan = h("div");
   const who = h("div", { class: "who", role: "group", "aria-label": "Who takes part" });
+  const gallery = h("div", { class: "gallery inset", role: "group", "aria-label": "Ready-made roles" });
+  const roles = h("details", { class: "fold" }, h("summary", {}, "Give them roles"), gallery);
   const settings = h("div", { class: "stack inset" });
   const more = h("details", { class: "fold" }, h("summary", {}, "Models and more agents"), settings);
   const chips = h("div", { class: "chips" });
@@ -71,35 +71,66 @@ export async function newChat(given, { projectName, show, open, again }) {
     ? panels.find((item) => item.name === state.panel).participants.filter((one) => one.tool !== "human").map((one) => ({ ...one }))
     : state.agents;
 
-  function nameFor(tool) {
-    const base = shortName(tool), taken = new Set(state.agents.map((agent) => agent.id));
+  function nameFor(tool, except) {
+    const base = shortName(tool), taken = new Set(state.agents.filter((agent) => agent !== except).map((agent) => agent.id));
     if (!taken.has(base)) return base;
     let n = 2;
     while (taken.has(`${base}-${n}`)) n += 1;
     return `${base}-${n}`;
   }
 
+  const roleOf = (agent) => known.roles.find((role) => role.id === agent.id.replace(/-\d+$/, ""));
+
+  /** A role goes to an agent that is here without one. Only then does it bring one more. */
+  function giveRole(role) {
+    const agent = state.agents.find((one) => !roleOf(one));
+    if (agent) agent.id = role.id;
+    else {
+      const load = (tool) => state.agents.filter((one) => one.tool === tool.id).length;
+      const tool = installed.reduce((least, one) => load(one) < load(least) ? one : least);
+      state.agents.push({ id: role.id, tool: tool.id, added: true });
+    }
+  }
+
+  function dropRole(agent) {
+    if (agent.added) state.agents = state.agents.filter((one) => one !== agent);
+    else agent.id = nameFor(agent.tool, agent);
+  }
+
+  function paintRoles() {
+    const tone = seatTones(known.roles.map((role) => role.id));
+    roles.hidden = !!state.panel || !installed.length;
+    gallery.replaceChildren(...known.roles.map((role) => {
+      const agent = state.agents.find((one) => one.id === role.id);
+      return h("button", { type: "button", class: "role", "data-role": role.id, "aria-pressed": String(!!agent),
+        disabled: !agent && state.agents.length >= 8 && state.agents.every(roleOf), onclick: () => {
+          if (agent) dropRole(agent); else giveRole(role);
+          paint();
+          changed();
+          gallery.querySelector(`[data-role="${role.id}"]`).focus();
+        } }, avatar(role.id, tone(role.id), agent?.tool),
+      h("span", {}, h("strong", {}, role.name), h("span", { class: "hint" }, role.about)));
+    }));
+  }
+
   function paintWho() {
     const tone = seatTones(members().map((agent) => agent.id));
-    const extra = state.agents.filter((agent) => agent.id !== shortName(agent.tool));
-    const toggle = (id, label, on, flip) => h("button", { type: "button", class: "agent", "aria-pressed": String(on), "data-agent": id, onclick: () => {
+    const about = (agent) => agent.model || (agent.id.startsWith(shortName(agent.tool)) ? null : toolName(agent.tool));
+    const face = (agent) => [avatar(agent.id, tone(agent.id), agent.tool), agent.id, about(agent) ? h("span", { class: "hint" }, about(agent)) : null];
+    const toggle = (tool, id, on, content, flip) => h("button", { type: "button", class: "agent", "aria-pressed": String(on), "data-agent": id, "data-tool": tool, onclick: () => {
       flip();
       paint(); // First, because it also takes a removed agent out of the recipients.
       changed();
-      who.querySelector(`[data-agent="${id}"]`)?.focus();
-    } }, on ? avatar(id, tone(id)) : h("span", { class: "avatar off", "aria-hidden": "true" }, icon("plus")), label);
-    who.replaceChildren(
-      ...(state.panel ? [] : installed.map((tool) => {
-        const id = shortName(tool.id);
-        const agent = state.agents.find((one) => one.id === id);
-        return toggle(id, [id, agent?.model ? h("span", { class: "hint" }, agent.model) : null], !!agent, () => {
-          if (agent) state.agents = state.agents.filter((one) => one !== agent);
-          else state.agents.push({ id, tool: tool.id });
-        });
-      })),
-      ...(state.panel ? members() : extra).map((agent) => state.panel
-        ? h("span", { class: "by" }, avatar(agent.id, tone(agent.id)), agent.id, h("span", { class: "hint" }, agent.model || agent.tool))
-        : toggle(agent.id, [agent.id, agent.model ? h("span", { class: "hint" }, agent.model) : null], true, () => { state.agents = state.agents.filter((one) => one !== agent); })));
+      (who.querySelector(`[data-agent="${id}"]`) || who.querySelector(`[data-tool="${tool}"]`))?.focus();
+    } }, content);
+    if (state.panel) return who.replaceChildren(...members().map((agent) => h("span", { class: "by" }, face(agent))));
+    // Each tool keeps its place: its agents, or the offer to add it.
+    who.replaceChildren(...installed.flatMap((tool) => {
+      const here = state.agents.filter((agent) => agent.tool === tool.id);
+      const id = shortName(tool.id);
+      return here.length ? here.map((agent) => toggle(tool.id, agent.id, true, face(agent), () => { state.agents = state.agents.filter((one) => one !== agent); }))
+        : [toggle(tool.id, id, false, [h("span", { class: "avatar off", "aria-hidden": "true" }, icon("plus")), id], () => state.agents.push({ id, tool: tool.id }))];
+    }));
   }
 
   function paintSettings() {
@@ -108,6 +139,12 @@ export async function newChat(given, { projectName, show, open, again }) {
       const models = [...new Set(["", ...tool.models.map((model) => model.id), agent.model].filter((model) => model !== undefined && model !== null))];
       const set = (key, value) => {
         if (value) agent[key] = value; else delete agent[key];
+        if (key === "tool") {
+          // Models and levels belong to a tool. So does the name, unless it is a role.
+          delete agent.model;
+          delete agent.effort;
+          if (!roleOf(agent)) agent.id = nameFor(value, agent);
+        }
         if (!agent.model && tool.effort_requires_model) delete agent.effort;
         changed();
         paint();
@@ -120,7 +157,8 @@ export async function newChat(given, { projectName, show, open, again }) {
       };
       return h("div", { class: "agent-row", "data-settings": agent.id, role: "group", "aria-label": agent.id },
         h("strong", {}, agent.id),
-        tool.models.length ? pick("Model", "model", models, (value) => value || `${tool.name} default`) : null,
+        pick("Tool", "tool", installed.map((one) => one.id), toolName),
+        tool.models.length ? pick("Model", "model", models, (value) => value || `${toolName(agent.tool)} default`) : null,
         tool.efforts.length && (agent.model || !tool.effort_requires_model) ? pick("Effort", "effort", ["", ...tool.efforts], (value) => value || "Default") : null);
     });
     settings.replaceChildren(...rows,
@@ -171,6 +209,7 @@ export async function newChat(given, { projectName, show, open, again }) {
 
   function paint() {
     paintWho();
+    paintRoles();
     paintSettings();
     paintFiles();
     box.members(members().map((agent) => agent.id));
@@ -185,7 +224,7 @@ export async function newChat(given, { projectName, show, open, again }) {
     status.textContent = "Starting the agents…";
     const input = {
       goal: question, message: { question, to },
-      ...(state.panel ? { recipe: state.panel, origin: "project", shortcut: "chair" } : { agents: state.agents }),
+      ...(state.panel ? { recipe: state.panel, origin: "project", shortcut: "chair" } : { agents: state.agents.map(({ id, tool, model, effort }) => ({ id, tool, model, effort })) }),
       material: state.files, ...(state.pr ? { pr: state.pr } : {}), ...(state.diff ? { diff: state.diff } : {}),
       ...(state.about ? { about: state.about } : {}),
     };
@@ -209,7 +248,7 @@ export async function newChat(given, { projectName, show, open, again }) {
 
   box.above(who);
   box.node.append(attachments, chips);
-  const form = h("div", { class: "stack" }, box.node, status, more);
+  const form = h("div", { class: "stack" }, box.node, status, roles, more);
   const starters = h("div", { class: "row starters" }, STARTERS.map(([label, words]) => h("button", { type: "button", class: "tiny", onclick: () => {
     box.put(words);
     const gap = words.indexOf("…");
@@ -228,6 +267,7 @@ export async function newChat(given, { projectName, show, open, again }) {
     h("p", { class: "hint" }, "Want a review, a debate or an estimate instead? ", h("a", { href: "#/new" }, "Run a recipe"), "."));
   node.classList.add("starting");
   if (!show(node)) return;
+  roles.open = state.agents.some(roleOf);
   more.open = !!state.panel || !!kept?.agents?.some((agent) => agent.model);
   paint();
   if (!kept?.panel) reading.then(() => { if (panels.length && node.isConnected) paintSettings(); });

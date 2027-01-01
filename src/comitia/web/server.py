@@ -41,6 +41,7 @@ _STATIC_ASSETS = {
     "drafts.js": (STATIC_ROOT / "drafts.js", "text/javascript"),
     "editor.js": (STATIC_ROOT / "editor.js", "text/javascript"),
     "exchange.js": (STATIC_ROOT / "exchange.js", "text/javascript"),
+    "faces.js": (STATIC_ROOT / "faces.js", "text/javascript"),
     "files.js": (STATIC_ROOT / "files.js", "text/javascript"),
     "flow.js": (STATIC_ROOT / "flow.js", "text/javascript"),
     "newchat.js": (STATIC_ROOT / "newchat.js", "text/javascript"),

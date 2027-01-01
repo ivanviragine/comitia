@@ -117,6 +117,8 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 
 **Lead.** Set `authority` to `moderate` for a nonbinding conclusion or `decide` for a binding decision. Select an existing role with `lead: {participant: cto, authority: decide}`. This form inherits the participant's configuration. For a separate lead use `authority` and an occupant, for example `lead: {human: true, authority: decide}`. A dedicated agent lead accepts `tool`, `model`, `effort`, `capacity_candidates` and `instructions`. A human lead can also have instructions.
 
+**Pictures.** The browser draws each participant from its ID. `architect`, `cto`, `security`, `tester`, `designer`, `product`, `operations` and `skeptic` have their own picture, and so do `correctness`, `design`, `tests` and `reliability`. An agent named after its tool, such as `claude`, shows the tool. Other IDs show their first letters. A number at the end, as in `architect-2`, changes nothing. In YAML an ID only picks the picture, so write the `instructions` as well. **Ready-made role** in the browser form fills in both.
+
 **Synthesizer.** Define a separate human or agent using the same occupant settings as a dedicated lead. Omit `authority` and `participant`. Give it a nonempty `inputs` list. The default is `[goal, shared_turns, responses]`. For both dedicated leads and synthesizers, omit `persona`, `skills`, `mcp` and `stance`.
 
 Delphi and explicitly isolated writers must pass workspace isolation checks. For example, this synthesizer can use either of two explicit Claude Code models for a shared discussion.

@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import fake_preflight
@@ -11,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from test_runner import ByRole, Responses
 from typer.testing import CliRunner
 
-from comitia import catalog, commands, runner, web
+from comitia import catalog, commands, contract, roles, runner, web
 
 
 @pytest.fixture
@@ -2206,3 +2207,117 @@ def test_chat_says_why_it_cannot_start(chat_page, monkeypatch):
     monkeypatch.setattr(catalog, "tools", lambda *args, **kwargs: [])
     page.reload()
     expect(page.locator("#stage")).to_contain_text("No agent is installed")
+
+
+def test_roles_go_to_the_agents_that_are_here_first(chat_page):
+    page, service, agents = chat_page
+    page.get_by_text("Give them roles").click()
+    role = lambda name: page.locator(".role", has_text=name)  # noqa: E731
+    chips = page.locator(".agent")
+    role("Architect").click()
+    role("CTO").click()
+    expect(chips).to_have_text(["architectClaude Code", "ctoCodex"])
+    role("Security").click()
+    expect(chips).to_have_text(["architectClaude Code", "securityClaude Code", "ctoCodex"])
+    expect(role("Security")).to_be_focused()
+    # Taking a role back undoes exactly what giving it did.
+    role("Security").click()
+    role("CTO").click()
+    expect(chips).to_have_text(["architectClaude Code", "codex"])
+    expect(role("CTO")).to_have_attribute("aria-pressed", "false")
+    agents.said["architect"] = Responses("One interface")
+    agents.gates["architect"] = agents.gates["claude"]
+    send(page, "Which cache?")
+    expect(answer(page, "architect")).to_contain_text("One interface")
+    expect(answer(page, "architect").locator("header")).to_contain_text("Claude Code")
+    expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
+    members = service.chat("1")["members"]
+    assert [(m["id"], m["tool"]) for m in members] == [("architect", "claude"), ("codex", "codex")]
+    # The next chat starts with the same people.
+    page.get_by_role("link", name="New chat", exact=True).click()
+    expect(chips).to_have_text(["architectClaude Code", "codex"])
+    expect(role("Architect")).to_be_visible()
+
+
+def test_a_role_can_move_to_another_tool(chat_page):
+    page, service, agents = chat_page
+    page.get_by_text("Give them roles").click()
+    page.locator(".role", has_text="Skeptic").click()
+    page.get_by_text("Models and more agents").click()
+    row = lambda name: page.get_by_role("group", name=name, exact=True)  # noqa: E731
+    row("skeptic").get_by_label("Model").select_option("claude-large")
+    row("skeptic").get_by_label("Tool").select_option("codex")
+    expect(row("skeptic").get_by_label("Tool")).to_be_focused()
+    expect(row("skeptic").get_by_label("Model")).to_have_value("")
+    # Without a role, an agent is called after its tool.
+    row("codex").get_by_label("Tool").select_option("claude")
+    expect(page.locator(".agent")).to_have_text(["claude", "skepticCodex"])
+    agents.said["skeptic"] = Responses("Do nothing yet")
+    agents.gates["skeptic"] = agents.gates["codex"]
+    send(page, "Which cache?")
+    expect(answer(page, "skeptic")).to_contain_text("Do nothing yet")
+    assert [(m["id"], m["tool"]) for m in service.chat("1")["members"]] == [
+        ("skeptic", "codex"),
+        ("claude", "claude"),
+    ]
+
+
+def test_every_tool_and_role_has_its_own_picture(browser_page):
+    page, _, _ = browser_page
+    tools = [tool["id"] for tool in catalog.tools(Path.cwd())]
+    ids = [role.id for role in roles.ROLES]
+    drawn = page.evaluate(
+        """async ([tools, roles]) => {
+            const {avatar, shortName, seatTones} = await import("/assets/faces.js");
+            const look = (...who) => avatar(...who).outerHTML.replace(/sweep-\\d+/g, "sweep");
+            const tone = seatTones([...roles, "someone"]);
+            return {
+                tools: tools.map(tool => look(shortName(tool), "0", tool)),
+                other: look("new-tool", "0", "new-tool"),
+                roles: roles.map(role => look(role, tone(role))),
+                tones: [...roles, "someone"].map(tone),
+                badge: avatar("architect", "0", "codex").querySelectorAll("svg").length,
+                second: avatar("codex-2", "0", "codex").textContent,
+                named: avatar("dana", "0", "codex").textContent,
+            };
+        }""",
+        [tools, ids],
+    )
+    assert len(tools) >= 7
+    assert len({*drawn["tools"], drawn["other"]}) == len(tools) + 1
+    assert len(set(drawn["roles"])) == len(ids)
+    assert len(set(drawn["tones"][: len(ids)])) == len(ids)
+    assert (drawn["badge"], drawn["second"], drawn["named"]) == (2, "2", "DA")
+
+
+def test_a_recipe_can_start_from_a_ready_made_role(browser_page, project):
+    page, _, _ = browser_page
+    project.write(
+        "recipes/ours.yml",
+        """participants:
+  first: {tool: claude}
+  second: {tool: claude, instructions: Count the risks.}
+exchange: {type: independent}
+outputs:
+  answers: {type: responses, source: participants, primary: true}
+""",
+    )
+    page.goto(page.url.split("#")[0] + "#/recipe/ours")
+    role = lambda name: page.locator(f'.card[data-role="{name}"]')  # noqa: E731
+    role("first").get_by_label("Ready-made role").select_option("architect")
+    brief = roles.of("architect").instructions
+    expect(role("architect").get_by_label("Instructions")).to_have_value(brief)
+    # Someone's own words are never replaced without asking.
+    role("second").get_by_label("Ready-made role").select_option("architect")
+    page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    expect(role("second").get_by_label("Instructions")).to_have_value("Count the risks.")
+    expect(role("second").get_by_label("Ready-made role")).to_have_value("")
+    role("second").get_by_label("Ready-made role").select_option("architect")
+    page.get_by_role("dialog").get_by_role("button", name="Replace").click()
+    expect(role("architect-2").get_by_label("Instructions")).to_have_value(brief)
+    page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
+    expect(page.get_by_text("Saved · ours", exact=True)).to_be_visible()
+    saved = contract.parse((project.root / "recipes/ours.yml").read_text()).participants
+    assert list(saved) == ["architect", "architect-2"]
+    assert saved["architect-2"].instructions == brief

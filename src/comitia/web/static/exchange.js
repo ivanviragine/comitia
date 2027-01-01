@@ -1,4 +1,5 @@
-import {h, countOf, modelText, seatTones} from "./ui.js";
+import {seatTones} from "./faces.js";
+import {h, countOf, modelText} from "./ui.js";
 import {conversation} from "./panel.js";
 
 /** Who is speaking: the position they argue, or else the model behind them. */
@@ -7,6 +8,7 @@ export function seatsOf(data) {
   const spec = data.plan?.spec?.participants || {};
   return {
     tone: seatTones(roster.map(s => s.id), data.plan?.lead),
+    tool: id => roster.find(s => s.id === id)?.tool,
     about: id => {
       const seat = roster.find(s => s.id === id);
       return spec[id]?.stance || seat && modelText(seat);

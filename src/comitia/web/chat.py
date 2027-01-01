@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from comitia import contract, control, plan, records, runner, store
+from comitia import contract, control, plan, records, roles, runner, store
 
 Row = dict[str, Any]
 NAME = "chat"
@@ -29,6 +29,18 @@ Read the earlier turns first. Build on them, or say plainly where you disagree a
 repeat what another agent already said.
 Look at the project's files when the answer depends on them, and name the files you used. Say \
 when you are unsure or could not check something."""
+ROLE = """
+
+Your role in this chat: {name}. {brief}
+Answer from this role. Leave the rest to the others, unless it is serious and nobody raised it."""
+
+
+def instructions(name: str) -> str:
+    """What an agent is told. One that is named after a ready-made role also gets its brief."""
+    role = roles.of(name)
+    return INSTRUCTIONS + (
+        ROLE.format(name=role.name, brief=role.instructions) if role else ""
+    )
 
 
 def recipe(agents: Any) -> contract.Recipe:
@@ -46,7 +58,7 @@ def recipe(agents: Any) -> contract.Recipe:
             "tool": agent.get("tool"),
             "model": agent.get("model") or None,
             "effort": agent.get("effort") or None,
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(name),
         }
     return contract.Recipe.model_validate(
         {

@@ -1,5 +1,6 @@
 /** The request a person has to answer, laid out from the exact prompt they were sent. */
-import {h, seatTones} from "./ui.js";
+import {seatTones} from "./faces.js";
+import {h} from "./ui.js";
 import {conversation, pretty} from "./panel.js";
 import {prose} from "./text.js";
 

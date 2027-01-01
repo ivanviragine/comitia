@@ -1,12 +1,13 @@
 """A chat in the browser: one person asks, the chosen agents answer."""
 
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import fake_preflight
 from test_runner import ByRole, Responses
 
-from comitia import control, plan, records, runner, service, store, web
+from comitia import contract, control, plan, records, roles, runner, service, store, web
 from comitia.web import chat
 
 AGENTS = [{"id": "claude", "tool": "claude"}, {"id": "codex", "tool": "codex"}]
@@ -405,3 +406,36 @@ def test_a_read_only_page_sends_nothing(talk):
         say(talk, 1, "More")
     assert refused.value.status == 403
     assert talk.chat("1")["turn"] == "you"
+
+
+def test_a_role_brings_its_brief_and_is_remembered(talk):
+    agents = [{"id": "architect", "tool": "claude"}, {"id": "claude", "tool": "claude"}]
+    talk.ask.scripts["architect"] = Responses("Keep it behind one interface")
+    talk.start(
+        {
+            "agents": agents,
+            "goal": "Which cache?",
+            "message": {"question": "Which cache?", "to": ["architect", "claude"]},
+        }
+    )
+    written = records.verify_plan(store.find_run(talk.root, 1)).spec.participants
+    brief = roles.of("architect").instructions
+    assert brief in written["architect"].instructions
+    assert written["claude"].instructions == chat.INSTRUCTIONS
+    assert [(a["id"], a["tool"]) for a in talk.chats()["agents"]] == [
+        ("architect", "claude"),
+        ("claude", "claude"),
+    ]
+
+
+def test_a_second_agent_can_hold_the_same_role():
+    assert roles.of("security-2") is roles.of("security")
+    assert roles.of("securityx") is None and roles.of("claude") is None
+
+
+def test_every_role_has_a_picture():
+    faces = (Path(web.__file__).parent / "static" / "faces.js").read_text(encoding="utf-8")
+    pictures = faces.split("const ROLES = {", 1)[1].split("\n};", 1)[0]
+    for role in roles.ROLES:
+        assert f"\n  {role.id}: [" in pictures
+        assert contract._ID.fullmatch(role.id)

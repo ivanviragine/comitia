@@ -1,5 +1,6 @@
 /** The checked plan as a person reads it before approving. The full text stays available. */
-import {h, avatar, countOf, modelText, seatTones, sentence} from "./ui.js";
+import {avatar, seatTones} from "./faces.js";
+import {h, countOf, modelText, sentence} from "./ui.js";
 import {prose} from "./text.js";
 
 export const EXCHANGES = {
@@ -48,7 +49,7 @@ export function planCard(result, { onApprove, origin }) {
       fact("Length", limit),
       fact("Provider sessions", "At most " + plan.max_sessions, "Including retries")),
     h("div", {}, h("h3", {}, "Who takes part"),
-      plan.seats.map((seat) => h("div", { class: "person" }, avatar(seat.id, tone(seat.id)),
+      plan.seats.map((seat) => h("div", { class: "person" }, avatar(seat.id, tone(seat.id), seat.tool),
         h("div", {},
           h("p", {}, h("strong", {}, seat.id),
             seat.id === plan.lead ? h("span", { class: "tag plain" }, plan.spec.lead?.authority === "decide" ? "lead · decides" : "lead · moderates") : null),
