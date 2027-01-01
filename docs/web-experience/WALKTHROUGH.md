@@ -91,3 +91,23 @@ If `recipes/` is a symbolic link or Windows junction, the browser lists only bui
 New copies start with owner-only permissions on POSIX and inherit folder permissions on Windows. Saving over an existing file keeps its POSIX mode or Windows access control list. If a concurrent edit prevents automatic recovery, the editor identifies a hidden `.saved` file in `recipes/`. Compare its contents before saving again. Use **YAML** to review the recipe. The form preserves unchanged text and shows a diff when it needs to rewrite YAML. Edits you have not saved are still there when you come back to the recipe. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
 
 Enter run-only inputs under **Check a run**. **Save and check** saves the recipe and checks that revision against the project. Resolve any tool or policy refusals and check again. Only **Approve and run** launches sessions. A failed writer leaves the direct record and decision available. Use `comitia report RUN --json` to verify the same saved result.
+
+## More about chats and panels
+
+Run `comitia ui` or `comitia ui --no-open` and open the private URL in a browser
+that can reach the local server. The CLI and browser work without the skill.
+Sending a chat message can start model calls.
+
+Each agent shows the icon of its tool. Choose another icon under **Models, icons and more agents**, or for any participant in the recipe form. An icon only changes the picture.
+
+For a panel with fixed roles, choose **New run → I’ll lead**, enter a goal, and choose **Run now**. Mentions inside a question do not change who answers. Each question uses one round. **Finish** records your exact decision above the published record.
+
+Choose **Let them discuss** for two shared rounds and a transcript. Speakers see earlier rounds. Watch committed turns as they arrive. A scheduled speaker can answer only when called. Start a new run for a new question. Reusing an exchange only produces new outputs from permitted saved evidence.
+
+Independent reviews let you filter findings, inspect evidence, add notes and preview Markdown or a verified pull request review. A partial review with zero claims can still be missing responses. Critiques show the accepted draft, with comparisons when earlier versions are published. Delphi displays published aggregates only. A small group can still make estimates identifiable.
+
+An eligible chair draft can survive a refresh in this tab until the request changes. After an interruption, refresh and check the active request. A queued reply needs no resubmission. If the worker cannot start, check the run folder permissions and process limits, then resume the same run. If the previous call’s outcome is unknown, retrying can duplicate work. Check the run before approving a retry or skip.
+
+## Evidence and saved pages
+
+Open a finding’s source turns to inspect committed answers, including the run number for earlier evidence. **Captured material** shows the original files as reviewed. The saved HTML includes expandable cited turns for offline reading. Treat that file as sensitive. Anonymous estimates and unpublished private replies stay hidden. Independent replies stay private until published, including in a shared exchange. Publish a transcript to inspect individual revision reasons. Older HTML files may still contain unpublished replies. Keep those copies private.

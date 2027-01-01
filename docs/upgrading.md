@@ -1,0 +1,8 @@
+# Upgrading from 0.x
+
+Keep a copy of your 0.x environment, recipes, settings and customized skills. Historical runs and journals stay on disk. Read them with the old environment and start new review histories in v2.
+
+1. **Move `panels:` out of `.comitia.yml` before checking a recipe.** V2 accepts only `approval` in that file. A leftover `panels:` block causes validation to fail with `Extra inputs are not permitted`. Save the old definitions separately and retain your current approval policy. The default needs no settings file. Comitia no longer reads panels from `.crossby.yml`. Leave that file intact for Crossby.
+2. Convert each panel to `recipes/NAME.yml`. For example, copy [the pricing panel](examples/pricing.yml) to `recipes/pricing.yml`. Map each member ID to a participant, choose a lead and specify its authority. Move visibility and the question limit under `exchange`. Use `consultation` for one other participant or `panel` for two or more. Replace the sample instructions with your own and review file access before running.
+3. For other recipes, start with `comitia recipe new my-review --from pr-review` or a [working example](examples/discussion.yml). Replace `format` with `exchange.type`, convert the participant list to a mapping, and move `limits.turn_timeout` to a top-level number of seconds. Define [outputs and their sources](recipes.md#outputs) explicitly. Add a synthesizer only for authored work or grouping.
+4. Install the [discussion skill](hosts.md) you need. Run `comitia check pricing --goal "Should we offer annual billing?"` in place of the old `comitia panel` command. Check the participants, providers, access, limits and outputs before using the printed run command. V2 has no `import-journal` command.

@@ -14,6 +14,19 @@ For automation, `comitia setup --check --json` prints the report directly. A com
 
 Skill installation is optional. You can start with `comitia run second-opinion --goal "Which assumption matters?"`. Use `comitia check` with the same arguments if you want to preview the plan first.
 
+## Use the skill
+
+The host that runs `discuss` can differ from the participants. For example,
+a Codex session can run a Claude recipe if the host can execute `comitia` and
+`claude` has access. Preview project writes with `comitia setup --preview`.
+Use `comitia setup --host codex` for just that host or omit `--host` for all.
+Edited copies stay in place unless you use `--force`. The browser's Setup
+action targets Claude Code only.
+
+Reload the host. In Codex use `$discuss`. In Claude Code or Antigravity CLI use
+`/discuss`. Try “Have two people challenge the rollout plan in decision.md.
+Show me the plan before running it.”
+
 ## Browser approvals
 
 Start `comitia ui` from the project and keep the printed address private. Sending a message or choosing **Run now** starts the agents directly. To ask once before each run, resume or chat message, put `approval: strict` in `.comitia.yml` or the recipe. Use the page or a terminal for that confirmation. For JSON output, keep stderr connected to the terminal.

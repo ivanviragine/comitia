@@ -2,7 +2,7 @@
 
 **Comitia v2.** Recipes use the same contract across the CLI, Python and the browser.
 
-[Example](#example-panel) · [Exchange types](#exchange-types) · [YAML reference](#yaml-reference) · [Outputs](#outputs) · [Reuse](#reuse)
+[Built-in recipes](#choose-a-built-in-recipe) · [Write your own](#write-your-own-recipe) · [Example](#example-panel) · [Exchange types](#exchange-types) · [YAML reference](#yaml-reference) · [Outputs](#outputs) · [Reuse](#reuse)
 
 A recipe defines how a group works together and what the caller gets back. A run binds a goal, material, or both, plus any declared parameters. Inputs and policies surround five concepts.
 
@@ -13,6 +13,53 @@ A recipe defines how a group works together and what the caller gets back. A run
 | Lead | Who guides or decides? | An optional moderator directs the exchange. A deciding lead also owns the verdict. |
 | Synthesizer | Who writes after the exchange? | One optional author with instructions and one permitted set of inputs. |
 | Outputs | What comes back? | Named outputs, their source, structure, and primary result. |
+
+## Choose a built-in recipe
+
+Run `comitia recipe list` and prefer the recipe the user requests. Copy a built-in recipe with `comitia recipe new NAME --from BUILTIN` to customize it.
+
+| Built-in recipe | Purpose | Primary output |
+| --- | --- | --- |
+| `plan-claude`, `plan-codex`, `plan-antigravity` | Review a plan with one named tool | Findings |
+| `second-opinion` | One independent expert, zero synthesis | Responses |
+| `prd-review` | Review a specification or plan | Grouped findings |
+| `pr-review` | Review correctness, security, design and tests | Grouped findings |
+| `pr-review-light` | Review a docs or tests change | Grouped findings |
+| `message-test` | Compare isolated buyer and skeptic personas. Supply `personas/buyer/instructions.md` and `personas/skeptic/instructions.md`. | Responses |
+| `deep-review` | Question one critic and track issues | Lead answer |
+| `decision-debate` | Weigh adopting a proposal against keeping the current approach | Decision |
+| `discussion` | Operations and Support share two rounds | Transcript |
+| `human-council` | A human chair directs a panel | Human decision |
+| `brief` | Turn two independent views into a document | Templated brief |
+
+See the [full PR review](../src/comitia/builtins/pr-review.yml) and [light PR review](../src/comitia/builtins/pr-review-light.yml) recipes for the model and effort assigned to each reviewer. Run `comitia check pr-review --pr NUMBER` to inspect the plan and observed providers before launch.
+
+## Design the result first
+
+Use one recipe for each job. Start with the output the user needs and work back to the exchange.
+
+- **Participants** contribute as named humans or agents. A role owns its turns and findings.
+- **Exchange** sets speaking order, visibility and limits. The owner receives direct responses, a transcript, an accepted draft or anonymous statistics from committed records.
+- **Lead** is optional. Name an existing participant or give the lead its own role. A moderator can close with an answer. Only a lead with `authority: decide` can make a binding decision. Preserve the exact final turn. A missing final turn means there is no verdict.
+- **Synthesizer** is optional. It sees only the selected inputs and returns all authored sections together. It may group claims by reference. Comitia checks membership and severity, and retains each original ID. A failed synthesizer leaves direct results intact.
+- **Outputs** have a name, type and source. Mark exactly one primary when asking for several. Report the author's identity and the status of each output. A recommendation may disagree with the lead.
+
+## Write your own recipe
+
+In the browser form, choose a tool to see its Crossby model catalog and supported effort levels. Choose **Custom model…** for another model ID. Select a project persona folder or write instructions. Participants can also use discovered skills and MCP servers. A lead may be a participant or a dedicated role. Use `stance` only for discussion and debate speakers. Review the plan to verify the requested access.
+
+Use **Recipes** in the browser to configure the participants, lead, exchange, named outputs and optional synthesizer. Inspect YAML, review the draft flow and choose **Save and check** to verify the saved copy. See the [two-question panel with a summary](examples/chair-summary.yml).
+
+Customize a built-in recipe or save your own YAML under `recipes/NAME.yml`. Each participant needs a distinct ID and either `tool` or `human: true`. An existing participant can become the lead through `lead.participant`. Give a separate lead its own tool or human role. Use a synthesizer only for authored outputs or grouping findings.
+
+These additional examples work from the checkout. You can also copy the files into a project's `recipes/` directory.
+
+| Goal | Command to check the recipe | What comes back |
+| --- | --- | --- |
+| [Discuss a rollout](examples/discussion.yml) | `comitia check docs/examples/discussion.yml --goal "How should we roll out offline access?"` | Two rounds of shared turns. Each speaker sees the previous round. |
+| [Revise a draft](examples/critique.yml) | `comitia check docs/examples/critique.yml --material README.md` | One initial file, the last accepted text and its revision history. The input file stays unchanged. |
+| [Estimate an effort](examples/delphi.yml) | `comitia check docs/examples/delphi.yml --goal "How many days to migrate 200 reports?"` | Three people each submit a number per round. Only the aggregate feeds the next round. |
+| [Summarize a discussion](examples/summary.yml) | `comitia check docs/examples/summary.yml --source RUN` | Replace `RUN` with the discussion's ID. One fresh synthesizer reads shared turns. No speaker is called again. |
 
 ## Example panel
 
@@ -40,6 +87,16 @@ Save as `recipes/advice-panel.yml` and run `comitia check advice-panel --goal "S
 
 The moderator controls questions. Comitia records committed turns. A fresh synthesizer gets the approved goal and shared turns and returns three named sections together. The recommendation is advice. The minutes are the same synthesizer's account and may reflect its judgment. The transcript gives the caller the underlying record within their access. Markdown, HTML and JSON render those same results without new calls.
 
+### Check what the synthesizer can see
+
+If a plan depends on constraints in a file, include `material` in `synthesizer.inputs` only when the synthesizer is authorized to see it. For example, a total weight and a crate count cannot establish how to divide a shipment. A synthesizer with only those figures should ask for the packing limits before proposing a split.
+
+If a synthesizer requests exchange evidence but cannot see any, the plan warns the owner. The report also checks what actually reached the synthesizer. For example, private panel replies cannot support minutes from `shared_turns`. Select an authorized verdict or reconsider the recipe before running it.
+
+For `plan` and `recommendation` outputs, `comitia check` warns when the synthesizer’s inputs omit a supplied goal (including parameters) or material. The report repeats the warning in each available affected output’s `diagnostic`. Check the proposed steps against the original constraints. Comitia validates the structure of the reply. Factual accuracy still needs review.
+
+For a document, use a template containing `$body`. A custom output takes a flat mapping such as `fields: {owner: string, days: integer}` and can use `$owner` and `$days` in its template. Supported fields are string, integer, number and boolean. Rendering never executes template code.
+
 ## Who owns the result?
 
 | Requested result | How Comitia obtains it | What happens on failure |
@@ -57,15 +114,15 @@ The moderator controls questions. Comitia records committed turns. A fresh synth
 
 ## Exchange types
 
-| Exchange type | Use it when | Who steers and what is preserved |
-| --- | --- | --- |
-| Independent | First opinions must be separate. | No lead. Each participant responds without peer replies. |
-| Consultation | One person or agent needs follow-up questions with one expert. | A lead questions one other role and can close with an answer. |
-| Panel | A chair chooses whom to consult. | A lead directs at least two other roles. Private replies go to the chair. Shared replies become available to peers. |
-| Discussion | Participants should respond to peers over rounds. | Speakers follow a fixed schedule. Use shared visibility for peer feedback. An optional lead closes after the last round. |
-| Debate | Positions require a fair hearing and rebuttal. | Assign stances explicitly and preserve openings, rebuttals and closings. A verdict needs an explicit decider. |
-| Critique | A draft should improve through feedback. | Name the reviser. Record versions, critiques and the accepted revision. |
-| Delphi | Estimates should evolve after anonymous feedback. | Give each round the approved aggregate without peer identities. Keep individual estimates restricted. |
+| Exchange type | Use it when | Who steers and what is preserved | How the result is built |
+| --- | --- | --- | --- |
+| Independent | First opinions must be separate. | No lead. Each participant responds without peer replies. | Each role responds privately. Request responses or attributable findings. |
+| Consultation | One person or agent needs follow-up questions with one expert. | A lead questions one other role and can close with an answer. | The lead directs questions and closes with an answer. |
+| Panel | A chair chooses whom to consult. | A lead directs at least two other roles. Private replies go to the chair. Shared replies become available to peers. | The chair chooses recipients. Shared replies reach peers on later dispatches. Private replies go to the chair. |
+| Discussion | Participants should respond to peers over rounds. | Speakers follow a fixed schedule. Use shared visibility for peer feedback. An optional lead closes after the last round. | Use shared visibility for peer feedback. Participants contribute once per round. An optional lead closes. |
+| Debate | Positions require a fair hearing and rebuttal. | Assign stances explicitly and preserve openings, rebuttals and closings. A verdict needs an explicit decider. | Define each advocate's stance. Run opening, rebuttal and closing rounds. Add a deciding lead for a verdict. |
+| Critique | A draft should improve through feedback. | Name the reviser. Record versions, critiques and the accepted revision. | Name a reviser. Critics address a version. In private rounds, only the reviser and closing lead see all critiques and revision reasons. Critics see the revised draft. Return the last accepted artifact. A failed revision retains that artifact and skips the lead’s closing decision. |
+| Delphi | Estimates should evolve after anonymous feedback. | Give each round the approved aggregate without peer identities. Keep individual estimates restricted. | Collect private numbers. Publish only mean or median at the chosen precision once the minimum response count is met. Small groups can still reveal individual values. |
 
 ## YAML reference
 
@@ -108,7 +165,7 @@ Each participant needs one occupant. Use `human: true` for a person or `tool` fo
 | `human` | Defaults to `false`. A human receives a request and supplies the answer. Omit all agent settings. |
 | `tool` | Crossby tool ID. The catalog defines `claude`, `codex`, `antigravity-cli`, `antigravity`, `cursor`, `grok`, `copilot`, `opencode` and `vscode`. Preflight checks the installed backend and its capabilities. |
 | `model`, `effort` | Use tool defaults when omitted. Effort values are `low`, `medium`, `high`, `xhigh` and `max` where supported. Grok Build requires a model for effort selection. |
-| `capacity_candidates` | Alternative models. Large sets of assignments are sampled deterministically. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet the requested access requirements. Low or unknown quota is advisory. See [shared quota](../README.md#shared-quota-and-usage). |
+| `capacity_candidates` | Alternative models. Large sets of assignments are sampled deterministically. Each needs `tool` and a nonblank `model`. Each may set `effort`. With alternatives, the original tool joins the comparison only if its model is explicit. The tool must meet the requested access requirements. Low or unknown quota is advisory. See [shared quota](usage.md#shared-quota-and-usage). |
 | `instructions` | Literal text or a project-relative text file such as `personas/cto.md`. Also available to humans. |
 | `persona` | Agent folder containing `instructions.md` and optional text references. Choose either this or `instructions`. |
 | `skills` | Project skill folder paths. Each needs `SKILL.md` and a unique folder name. |
@@ -187,7 +244,7 @@ Run `comitia check docs/examples/summary.yml --source RUN` from the checkout wit
 
 Use the original sealed run as the source. Ungrouped synthesis uses the original claims with dismissal status captured at check time. It receives no later author text. Grouped findings use the approved findings snapshot. A pending or queued human turn blocks reuse. A derived run cannot itself be a source. Omit new goals, materials, parameters and parameter declarations. Each requested input must appear in the original `reuse_inputs` and pass audience checks. To allow a later summary to see the original question, explicitly include `goal` in `reuse_inputs` **before** the first run.
 
-For a different grouping, request grouped findings from an eligible review that allows reuse of `claims`. For extraction from a discussion without findings, keep the original roles, lead and exchange and request only ungrouped findings. Use [`--prior`](../README.md#recovery-and-reuse) for a review of revised material.
+For a different grouping, request grouped findings from an eligible review that allows reuse of `claims`. For extraction from a discussion without findings, keep the original roles, lead and exchange and request only ungrouped findings. Use [`--prior`](running.md#recovery-and-reuse) for a review of revised material.
 
 ## Recover a partial panel
 
