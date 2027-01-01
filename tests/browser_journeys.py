@@ -71,6 +71,25 @@ def test_direct_start_once(browser_page, project, strict):
     assert len(service.runs()["runs"]) == 1
 
 
+def test_read_only_page_plans_without_starting(browser_page):
+    page, service, _ = browser_page
+    service.can_approve = False
+    page.route("**/api/workspace", lambda route: route.abort(), times=1)
+    page.reload()
+    run = page.get_by_role("button", name="Run now", exact=True)
+    expect(run).to_be_enabled()
+    page.get_by_role("button", name="Retry project").click()
+    expect(run).to_be_disabled()
+    page.reload()
+    page.get_by_text("I’ll lead").click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
+    expect(run).to_be_disabled()
+    expect(page.locator("#stage")).to_contain_text("This page is read-only.")
+    page.get_by_role("button", name="Show the plan", exact=True).click()
+    expect(page.get_by_role("button", name="Approve and run", exact=True)).to_be_disabled()
+    assert not service.runs()["runs"]
+
+
 @pytest.mark.parametrize("immediate", [False, True])
 def test_chair(browser_page, immediate):
     page, service, ask = browser_page
@@ -946,6 +965,26 @@ def test_yaml_comments_and_conflicts(browser_page, project):
     page.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_role("heading", name="copy", exact=True)).to_be_visible()
     expect(page.get_by_label("Attempts per turn")).to_have_value("3")
+
+
+def test_save_waits_for_a_tab_switch(browser_page, project):
+    from test_binding import DIRECT
+
+    page, _, _ = browser_page
+    project.write("recipes/manual.yml", DIRECT)
+    page.goto(page.url.split("#")[0] + "#/recipe/manual")
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.get_by_label("Recipe YAML")).to_be_visible()
+    # Save before the server has answered the switch.
+    page.evaluate(
+        "() => {for (const label of ['Form', 'Save'])"
+        " [...document.querySelectorAll('#stage button')]"
+        ".find(b => b.textContent === label).click()}"
+    )
+    expect(page.get_by_text("Saved · manual", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Form")).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_label("Attempts per turn")).to_be_visible()
+    expect(page.get_by_text("changed during validation")).to_have_count(0)
 
 
 def test_invalid_form_keeps_original_and_name(browser_page, project):

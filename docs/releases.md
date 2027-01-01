@@ -5,16 +5,18 @@ keeps its own version, compatibility requirements and package checks.
 
 ## Which checks run
 
-Code PRs run the full matrix. Merging to `main` starts release preparation
-without repeating the matrix. Use **CI → Run workflow** for a full manual run.
+Code PRs run the full matrix and the browser journeys. Merging to `main` starts
+release preparation without repeating them. Use **CI → Run workflow** for a full
+manual run.
 
 On a Release Please PR, `scripts/ci_reuse.py` checks the changelog, manifest
 and exact version replacements in `pyproject.toml`, `__init__.py` and `uv.lock`.
 Only these five files can change. The script verifies the merged base PR's
 successful CI run, the parents of the merge commit recorded in the CI run
 name and its complete Git tree against the squash commit. A matching base
-allows the Python matrix to run release and packaging tests. Static checks,
-Windows smoke tests and the release contract still run.
+allows the Python matrix to run release and packaging tests and skips the
+browser journeys. Static checks, Windows smoke tests and the release contract
+still run.
 
 The publisher verifies the release PR's successful CI against the tagged
 tree before reusing it. Missing or inconsistent evidence falls back to

@@ -34,7 +34,7 @@ export async function editor(rawName,project,active,openRun,planCard) {
     recipe:structuredClone(loaded.recipe), text:original, mode:loaded.recipe ? "form" : "yaml",
     baseline:JSON.stringify(loaded.recipe), name:mine ? loaded.name : ""
   };
-  let version = 0, saving = false;
+  let version = 0, saving = false, switching;
   const notice = h("div",{class:"error prose",role:"alert",hidden:!loaded.error},loaded.error);
   const status = h("span",{class:"hint",role:"status"});
   const body = h("section",{class:"stack"});
@@ -114,7 +114,10 @@ export async function editor(rawName,project,active,openRun,planCard) {
     state.text = result.text;
     state.baseline = JSON.stringify(state.recipe);
   }
-  async function switchMode(mode) {
+  function switchMode(mode) {
+    return switching = changeMode(mode);
+  }
+  async function changeMode(mode) {
     if (state.mode === mode || saving) return;
     try {
       const result = await validate(mode === "yaml");
@@ -126,6 +129,8 @@ export async function editor(rawName,project,active,openRun,planCard) {
     } catch(error) { if (active()) fail(error.message); }
   }
   async function save(check=false) {
+    // Validating for a save would cancel a tab switch that is still validating.
+    await switching;
     if (saving || !active()) return;
     if (!state.name) return fail("Give this project copy a name.");
     const overwrite = mine && state.name === loaded.name;
