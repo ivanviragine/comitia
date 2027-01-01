@@ -1952,6 +1952,121 @@ def test_words_survive_a_message_from_another_tab(chat_page, theirs):
     expect(page.get_by_role("alert")).to_have_count(0)
 
 
+def test_each_message_stays_until_its_own_request_is_done(chat_page):
+    page, service, _ = chat_page
+    send(page, "First")
+    expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
+    replies, asked = [], []
+
+    def slow(route):
+        # The message arrives, and the page hears about it much later.
+        asked.append(route.request.post_data_json["message"]["question"])
+        replies.append((route, route.fetch()))
+
+    def until(ready):
+        for _ in range(100):
+            if ready():
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError((asked, service.chat("1")))
+
+    def hear(number):
+        route, response = replies[number]
+        route.fulfill(response=response)
+
+    page.route("**/api/chats/1/say", slow)
+    send(page, "@claude Two")
+    send(page, "@codex Three")
+    until(lambda: replies and service.chat("1")["turn"] == "you")
+    hear(0)
+    until(lambda: len(replies) == 2)
+    # The first request is over. The second one still owns its message.
+    page.wait_for_timeout(300)
+    expect(page.locator(".exchange-turn")).to_have_count(3)
+    send(page, "@claude Four")
+    expect(page.locator(".held")).to_contain_text("Four")
+    page.wait_for_timeout(300)
+    assert asked == ["Two", "Three"]
+    hear(1)
+    until(lambda: len(replies) == 3)
+    hear(2)
+    expect(page.locator(".held")).to_have_count(0)
+    expect(page.locator(".exchange-turn")).to_have_count(4)
+    questions = [(entry["question"], entry["to"]) for entry in service.chat("1")["rounds"]]
+    assert questions[1:] == [("Two", ["claude"]), ("Three", ["codex"]), ("Four", ["claude"])]
+
+
+def test_a_message_that_arrived_after_leaving_does_not_come_back(chat_page):
+    page, service, _ = chat_page
+    send(page, "First")
+    expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
+    arrived = []
+    page.route("**/api/chats/1/say", lambda route: arrived.append(route.fetch()))
+    send(page, "Second")
+    while not arrived:
+        page.wait_for_timeout(50)
+    page.get_by_role("link", name="Runs", exact=True).click()
+    page.get_by_role("main").get_by_role("link", name="First").click()
+    expect(answer(page, "claude", 1)).to_contain_text("Claude says 2")
+    expect(message(page)).to_have_value("")
+    assert len(service.chat("1")["rounds"]) == 2
+
+
+def test_a_reload_keeps_words_that_wait_for_a_confirmation(chat_page, project):
+    page, _, agents = chat_page
+    send(page, "First")
+    expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
+    project.write(".comitia.yml", "approval: strict")
+    page.reload()
+    send(page, "@codex Second")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.reload()
+    expect(message(page)).to_have_value("Second")
+    expect(page.locator('[data-to="codex"]')).to_have_attribute("aria-pressed", "true")
+    assert agents.asked("codex") == 1
+
+
+def test_a_new_chat_offers_only_panels_it_can_hold(chat_page, project, monkeypatch):
+    monkeypatch.setattr("comitia.host._is_installed", lambda tool: True)
+    panel = """participants:
+  one: {tool: claude}
+  two: {tool: codex}
+lead: {human: true, authority: decide}
+exchange: {type: panel, visibility: shared}
+outputs:
+  decision: {type: decision, source: lead, primary: true}
+"""
+    project.write("recipes/talk.yml", panel)
+    project.write("recipes/risks.yml", panel + "  risks: {type: findings, source: participants}\n")
+    written = panel.replace("decision, source: lead", "summary, source: synthesizer")
+    written += "synthesizer: {human: true, inputs: [responses]}\n"
+    project.write("recipes/written.yml", written)
+    page, service, agents = chat_page
+    agents.said["two"], agents.gates["two"] = Responses("Two says 1"), agents.gates["codex"]
+    known = {item["name"]: item["error"] for item in service.recipes()["recipes"]}
+    assert [known[name] for name in ("talk", "risks", "written")] == [None] * 3
+    page.reload()
+    page.get_by_text("Models and more agents").click()
+    options = page.get_by_label("Or use a panel saved in this project").locator("option")
+    expect(options).to_have_text(["No, use the agents above", "talk"])
+    page.get_by_label("Or use a panel saved in this project").select_option("talk")
+    send(page, "@two Just you")
+    expect(answer(page, "two")).to_contain_text("Two says 1")
+    assert service.chat("1")["rounds"][0]["to"] == ["two"]
+
+
+def test_a_removed_agent_is_not_remembered_as_the_one_to_ask(chat_page):
+    page, _, _ = chat_page
+    message(page).fill("@codex Just you")
+    expect(page.locator('[data-to="codex"]')).to_have_attribute("aria-pressed", "true")
+    for _ in range(2):
+        page.locator('[data-agent="codex"]').click()
+    expect(page.locator('[data-to="codex"]')).to_be_hidden()
+    page.reload()
+    expect(message(page)).to_have_value("Just you")
+    expect(page.locator('[data-to="codex"]')).to_be_hidden()
+
+
 def test_enter_keeps_its_other_meanings(chat_page):
     page, service, _ = chat_page
     field = message(page)

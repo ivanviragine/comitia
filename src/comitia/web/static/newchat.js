@@ -31,8 +31,7 @@ export async function newChat(given, { projectName, show, open, again }) {
   // Most chats do without them, so the page never waits for the recipes folder.
   let panels = [];
   const reading = loadPage("GET", "/api/recipes").then(({ recipes }) => {
-    panels = recipes.filter((item) => item.source === "project" && item.chair && !item.error && !item.missing.length
-      && item.participants.filter((who) => who.tool === "human").length === 1);
+    panels = recipes.filter((item) => item.source === "project" && item.chair && item.conversation && !item.error && !item.missing.length);
   }, () => {});
   if (kept?.panel) await reading;
   const state = { text: "", agents: first.map((agent) => ({ ...agent })), panel: "", source: "files", files: [], pr: "", diff: "", about: null, ...kept };
@@ -57,11 +56,12 @@ export async function newChat(given, { projectName, show, open, again }) {
     if (browser.node.hidden) browser.open();
   } }, icon("clip"), "Attach");
   const box = composer({ brief: true, tools: [attach], onsend: (message) => { start(message); return false; },
-    onchange: (text) => { Object.assign(state, { text, to: box.picked }); changed(); } });
+    onchange: (text) => { state.text = text; changed(); } });
   box.field.rows = 3;
 
   /** A change also withdraws a plan that was waiting for a confirmation. */
   function changed() {
+    state.to = box.picked;
     plan.replaceChildren();
     problem.hidden = true;
     if (state.text.trim() || state.files.length || state.pr || state.diff || state.about) unsent.save(state); else unsent.clear();
@@ -84,8 +84,8 @@ export async function newChat(given, { projectName, show, open, again }) {
     const extra = state.agents.filter((agent) => agent.id !== shortName(agent.tool));
     const toggle = (id, label, on, flip) => h("button", { type: "button", class: "agent", "aria-pressed": String(on), "data-agent": id, onclick: () => {
       flip();
+      paint(); // First, because it also takes a removed agent out of the recipients.
       changed();
-      paint();
       who.querySelector(`[data-agent="${id}"]`)?.focus();
     } }, on ? avatar(id, tone(id)) : h("span", { class: "avatar off", "aria-hidden": "true" }, icon("plus")), label);
     who.replaceChildren(
@@ -127,13 +127,13 @@ export async function newChat(given, { projectName, show, open, again }) {
       h("div", { class: "row" }, state.panel ? "" : h("span", { class: "hint" }, "Add another"),
         state.panel ? "" : installed.map((tool) => h("button", { type: "button", class: "tiny", "aria-label": `Add another ${tool.name}`, disabled: state.agents.length >= 8, onclick: () => {
           state.agents.push({ id: nameFor(tool.id), tool: tool.id });
-          changed();
           paint();
+          changed();
         } }, tool.name))),
       panels.length ? choose("Or use a panel saved in this project", ["", ...panels.map((item) => item.name)], state.panel, (value) => {
         state.panel = value;
-        changed();
         paint();
+        changed();
       }, (value) => value || "No, use the agents above") : "");
   }
 

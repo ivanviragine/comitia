@@ -194,6 +194,7 @@ class Service:
         entry["outputs"] = list(spec.outputs)
         entry["discussion"] = discussion_preset(spec)
         entry["lead"] = spec.lead_id
+        entry["conversation"] = spec.conversation
         entry["chair"] = bool(
             spec.exchange.type == "panel" and spec.lead_id and spec.roles[spec.lead_id].human
         )

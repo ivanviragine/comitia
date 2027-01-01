@@ -22,7 +22,9 @@ const NUDGES = [
 const view = draft("chat-view"); // Side by side, or one below the other.
 
 export function mountChat(id, stage, { refreshRecent, named, again }) {
-  let data = null, sending = null, held = [], confirming = false, disposed = false, timer, ticket = 0, missed = 0, tone;
+  let data = null, disposed = false, timer, ticket = 0, latest, missed = 0, tone;
+  // A message is in one place at a time: the box, waiting above it, in a confirmation, or on its way.
+  let held = [], confirming = null, sending = null;
   const unsent = draft("chat", id);
   const title = h("h1", {}), eyebrow = h("p", { class: "eyebrow" }), members = h("div", { class: "people-line" });
   const actions = h("div", { class: "actions" });
@@ -40,10 +42,13 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     h("header", { class: "head" }, h("div", {}, title, h("div", { class: "row about" }, eyebrow, members)), actions), thread, spoken, dock);
 
   function remember() {
-    const messages = [sending, ...held, { question: box.text, to: box.to }].filter((message) => message?.question.trim());
+    const messages = [confirming, unseen(), ...held, { question: box.text, to: box.to }].filter((message) => message?.question.trim());
     if (messages.length) unsent.save(messages); else unsent.clear();
     if (data) paintDock(); // The suggestions make way for the person's own words.
   }
+
+  /** The message on its way, until the record shows it too. */
+  const unseen = () => sending && !sending.seen ? sending : null;
 
   /* ---------- the conversation ---------- */
 
@@ -75,7 +80,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
 
   function paintThread() {
     const rounds = [...data.rounds];
-    if (sending) rounds.push({ ...sending, replies: sending.to.map((who) => ({ who, state: "waiting" })) });
+    if (unseen()) rounds.push({ ...sending, replies: sending.to.map((who) => ({ who, state: "waiting" })) });
     const fresh = [];
     for (const old of thread.querySelectorAll(".held")) old.remove();
     rounds.forEach((round, index) => {
@@ -169,7 +174,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
 
   function paintDock() {
     const busy = data.turn === "agents" || !!sending;
-    const waiting = (sending ? sending.to : data.rounds.at(-1)?.replies.filter((reply) => ["waiting", "working"].includes(reply.state)).map((reply) => reply.who)) || [];
+    const waiting = (unseen() ? sending.to : data.rounds.at(-1)?.replies.filter((reply) => ["waiting", "working"].includes(reply.state)).map((reply) => reply.who)) || [];
     const out = data.left < 1;
     const closed = data.turn === "ended" || (out && !busy) || !data.can_approve;
     box.node.hidden = closed || data.turn === "stuck";
@@ -228,7 +233,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
       const last = held.at(-1);
       problem.hidden = true;
       if (last && !last.paused && together(last, message)) last.question += "\n\n" + message.question;
-      else if (held.length < data.left - (sending ? 1 : 0)) held.push({ ...message });
+      else if (held.length < data.left - (unseen() ? 1 : 0)) held.push({ ...message });
       else {
         tell("No messages are left in this chat after the ones that are waiting.");
         return false;
@@ -241,9 +246,10 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     return true;
   }
 
-  function tell(words) {
+  function tell(words, reading = false) {
     problem.textContent = words;
     problem.hidden = false;
+    problem.reading = reading; // The next reading that works takes it away again.
   }
 
   /** Messages are joined only when the same agents are to read both. */
@@ -291,47 +297,57 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     send(message);
   }
 
+  /** Each message waits until the one before it is settled. */
+  function sendNext() {
+    const due = held.find((message) => !message.paused);
+    if (!due || sending || confirming || data.turn === "agents") return;
+    if (data.turn !== "you" || data.left < 1) return takeBackAll();
+    held = held.filter((message) => message !== due);
+    send(due);
+  }
+
+  const recorded = ({ question, to, at }) => data.rounds.slice(at).some((round) => round.question === question && together(round, { to }));
+
   async function send({ question, to }) {
     if (sending || confirming) return;
-    const message = { question, to };
-    const at = data.rounds.length;
     problem.hidden = true;
     if (data.confirm) {
-      confirming = true;
-      const agreed = await ask(`Ask ${list(message.to)}?`, { yes: "Send",
+      confirming = { question, to };
+      remember();
+      const agreed = await ask(`Ask ${list(to)}?`, { yes: "Send",
         body: h("p", {}, "This project asks for a confirmation every time agents start. This message starts one session for each of them, or a second one if the first fails.") });
-      confirming = false;
-      if (!agreed) return takeBackAll(message);
+      confirming = null;
+      if (disposed) return;
+      if (!agreed) return takeBackAll({ question, to });
     }
-    sending = message;
+    const message = sending = { question, to, at: data.rounds.length };
     remember();
     paint();
     toLatest(true);
     let failure = null;
     try {
-      const result = await api("POST", `/api/chats/${id}/say`, { request_id: data.request?.id, message });
+      const result = await api("POST", `/api/chats/${id}/say`, { request_id: data.request?.id, message: { question, to } });
       if (result.changes.length) toast(result.changes.join(" "));
     } catch (error) { failure = error; }
     if (disposed) return;
-    await load();
-    // The answer can get lost after the message arrived. The record decides.
-    const arrived = !failure || data.rounds.slice(at).some((round) => round.question === message.question && together(round, message));
-    sending = null;
-    if (arrived) remember();
-    else {
-      takeBackAll(message);
-      tell(failure.message);
+    message.accepted = !failure;
+    await load(); // Settles an accepted message, now or as soon as the record can be read again.
+    if (disposed) return;
+    if (failure) {
+      sending = null;
+      // The answer can get lost after the message arrived. The record decides.
+      if (recorded(message)) { remember(); paint(); } else {
+        takeBackAll(message);
+        tell(failure.message);
+      }
+      sendNext();
     }
-    paint();
     refreshRecent();
   }
 
   async function act(path, payload) {
     problem.hidden = true;
-    try { await api("POST", path, payload); } catch (error) {
-      problem.textContent = error.message;
-      problem.hidden = false;
-    }
+    try { await api("POST", path, payload); } catch (error) { tell(error.message); }
     if (disposed) return;
     await load();
     refreshRecent();
@@ -356,25 +372,33 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
 
   /* ---------- following ---------- */
 
-  async function load() {
+  const load = () => latest = read();
+
+  async function read() {
     clearTimeout(timer);
     const mine = ++ticket;
     try {
       const next = await loadPage("GET", `/api/chats/${id}?poll=1`);
-      if (disposed || mine !== ticket) return;
+      if (disposed) return;
+      if (mine !== ticket) return latest;
       missed = 0;
+      if (problem.reading) problem.hidden = true;
       stage.querySelector(":scope .offline")?.remove();
       const before = data;
       data = next;
       if (!before) {
         stage.replaceChildren(node);
         paint(); // The box has to know the agents before it can take their messages back.
-        giveBack(unsent.read() || []);
+        // A message that was on its way when the page closed can have arrived since.
+        giveBack((unsent.read() || []).filter((message) => message.at === undefined || !recorded(message)));
         box.fit();
         if (data.rounds.length > 1) toLatest(false);
         if (data.turn !== "ended" && !matchMedia("(pointer: coarse)").matches) box.field.focus({ preventScroll: true });
       } else {
-        if (sending && data.rounds.length > before.rounds.length) sending = null;
+        if (sending && (sending.accepted || recorded(sending))) {
+          if (sending.accepted) sending = null; else sending.seen = true;
+          remember();
+        }
         paint();
         if (before.turn === "agents" && data.turn !== "agents") {
           announce(`Chat ${id} ${data.turn === "you" ? "has new answers." : "stopped."}`);
@@ -382,19 +406,14 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
         }
         if (before.turn !== "ended" && data.turn === "ended") thread.lastChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
-      const due = held.find((message) => !message.paused);
-      if (due && !sending && !confirming && data.turn !== "agents") {
-        if (data.turn === "you" && data.left > 0) {
-          held = held.filter((message) => message !== due);
-          send(due);
-        } else takeBackAll();
-      }
+      sendNext();
     } catch (error) {
-      if (disposed || mine !== ticket) return;
+      if (disposed) return;
+      if (mine !== ticket) return latest;
       if (error.status === 404 && !data) { location.replace(`#/run/${id}`); return; }
       if (!data) throw error;
       if (error.offline) offline(stage, error.message, () => load());
-      else { problem.textContent = error.message; problem.hidden = false; }
+      else tell(error.message, true);
       missed += 1;
     }
     if (!disposed) timer = setTimeout(load, missed ? Math.min(2000 * missed, 15_000) : data.turn === "agents" || sending ? 1000 : 15_000);

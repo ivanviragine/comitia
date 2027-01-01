@@ -326,15 +326,7 @@ def history_audiences(rows: list[dict[str, Any]]) -> dict[int, tuple[str, str | 
 
 def led_by_one_person(plan: planning.Plan) -> bool:
     """A chat: one person asks, agents answer. Nobody else's turn needs protection."""
-    people = [seat.id for seat in plan.seats if seat.tool == "human"]
-    return (
-        plan.spec is not None
-        and plan.source is None
-        and plan.format in {"panel", "consultation"}
-        and people == [plan.lead]
-        # Findings also ask the lead for a list of claims. Only the run page has that form.
-        and "findings" not in plan.spec.kinds
-    )
+    return plan.spec is not None and plan.source is None and plan.spec.conversation
 
 
 def unanswered(calls: dict[str, Any]) -> dict[str, str]:
