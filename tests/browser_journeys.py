@@ -1446,6 +1446,23 @@ def test_settling_a_finding_keeps_the_page_and_other_notes(browser_page, project
     assert page.evaluate("sessionStorage.length") == 0
 
 
+@pytest.mark.parametrize("button,path", [("Add note", "note"), ("Close", "close")])
+def test_words_typed_while_a_note_is_sent_are_kept(browser_page, project, button, path):
+    page, _, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    held = []
+    page.route(f"**/findings/F1/{path}", held.append)
+    words = page.get_by_label("Note or reason for F1")
+    words.fill("sent already")
+    with page.expect_request(f"**/findings/F1/{path}"):
+        page.locator('[data-finding="F1"]').get_by_text(button, exact=True).click()
+    words.fill("still writing")
+    held[0].continue_()
+    expect(page.locator('[data-finding="F1"]')).to_contain_text("· sent already")
+    expect(words).to_have_value("still writing")
+
+
 def test_a_stopped_server_keeps_the_page(browser_page, project):
     page, _, _ = browser_page
     run = finished_review(project)

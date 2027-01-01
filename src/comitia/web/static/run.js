@@ -345,18 +345,21 @@ function runPage(data, ui, reload, current, navigate, mutate, draft, obsolete, u
     const words = h("input", {placeholder:"Note or reason", "aria-label":"Note or reason for " + item.id, value:unsaved.read() || "",
       oninput:() => words.value ? unsaved.save(words.value) : unsaved.clear(),
       onkeydown:event => { if (event.key === "Enter" && !event.isComposing) note.click(); }});
+    // Words typed while the last ones are on their way are a new note.
+    let sent = null;
+    const delivered = () => { if (unsaved.read() === sent) unsaved.clear(); };
     const note = action("Add note", path + "/note", () => {
-      if (words.value.trim()) return {text:words.value};
+      if (words.value.trim()) return {text:sent = words.value};
       toast("Write the note first.");
       words.focus();
       return null;
-    }, complete, unsaved.clear);
+    }, complete, delivered);
     const settle = (label, verb, title, past) => {
       const button = action(label, path + verb, () => {
         ui.settled = item.id;
-        return {note:words.value};
+        return {note:sent = words.value};
       }, complete && data.can_approve, () => {
-        unsaved.clear();
+        delivered();
         toast(item.id + past, undo(item.id));
       });
       button.title = title;
