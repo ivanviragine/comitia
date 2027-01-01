@@ -347,6 +347,33 @@ outputs:
         service.check_message(records.verify_plan(run), {"question": "x", "to": ["delivery"]})
 
 
+def test_a_consultation_that_asks_for_claims_keeps_its_form(talk, project):
+    from test_runner import prepare
+
+    recipe = """participants:
+  critic: {tool: codex}
+lead: {human: true, authority: decide}
+exchange: {type: consultation, visibility: shared}
+outputs:
+  decision: {type: decision, source: lead, primary: true}
+  risks: {type: findings, source: participants}
+"""
+    run = prepare(project, recipe, goal="Look for risks")
+    assert runner.execute(run, ask=talk.ask)["status"] == "waiting"
+    assert talk.runs()["runs"][0]["chat"] is False
+    with pytest.raises(web.ApiError) as missing:
+        talk.chat("1")
+    assert missing.value.status == 404
+    answer = {"request_id": talk.run("1")["pending"]["id"], "role": "lead"}
+    talk.resume("1", answer | {"reply": '{"final": "No cache"}'})
+    # The closing words are not the end: the lead still writes down the claims.
+    pending = talk.run("1")["pending"]
+    assert pending["id"] != answer["request_id"]
+    answer["request_id"] = pending["id"]
+    talk.resume("1", answer | {"reply": "[]"})
+    assert talk.runs()["runs"][0]["status"] in {"done", "partial"}
+
+
 def test_the_last_agents_are_remembered(talk):
     assert talk.chats()["agents"] is None
     talk.ask.scripts["claude"].answers[:] = ["a"]

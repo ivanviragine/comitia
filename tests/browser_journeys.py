@@ -1933,18 +1933,19 @@ def test_words_survive_a_lost_connection(chat_page):
     assert agents.asked("claude") == 2
 
 
-def test_words_survive_a_message_from_another_tab(chat_page):
+@pytest.mark.parametrize("theirs", ["From elsewhere", "Second"])
+def test_words_survive_a_message_from_another_tab(chat_page, theirs):
     page, service, _ = chat_page
     send(page, "First")
     # While an agent works the page refreshes every second, and would see the other message in time.
     expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
     request = service.chat("1")["request"]["id"]
-    other = {"question": "From elsewhere", "to": ["codex"]}
+    other = {"question": theirs, "to": ["codex"]}
     service.say("1", {"request_id": request, "message": other})
     send(page, "Second")
     expect(page.get_by_role("alert")).to_contain_text("Your message was not sent")
     expect(message(page)).to_have_value("Second")
-    expect(page.locator(".exchange-turn").nth(1)).to_contain_text("From elsewhere")
+    expect(page.locator(".exchange-turn").nth(1)).to_contain_text(theirs)
     expect(answer(page, "codex")).to_contain_text("Codex says 2")
     message(page).press("Enter")
     expect(answer(page, "claude")).to_contain_text("Claude says 2")

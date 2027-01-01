@@ -247,7 +247,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
   }
 
   /** Messages are joined only when the same agents are to read both. */
-  const together = (one, other) => String(one.to) === String(other.to);
+  const together = (one, other) => String([...one.to].sort()) === String([...other.to].sort());
 
   /** Unsent words go back into the box. Those for other agents stay above it until the person decides. */
   function giveBack(messages) {
@@ -315,7 +315,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     if (disposed) return;
     await load();
     // The answer can get lost after the message arrived. The record decides.
-    const arrived = !failure || data.rounds.slice(at).some((round) => round.question === message.question);
+    const arrived = !failure || data.rounds.slice(at).some((round) => round.question === message.question && together(round, message));
     sending = null;
     if (arrived) remember();
     else {

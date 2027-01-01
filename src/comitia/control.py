@@ -332,6 +332,8 @@ def led_by_one_person(plan: planning.Plan) -> bool:
         and plan.source is None
         and plan.format in {"panel", "consultation"}
         and people == [plan.lead]
+        # Findings also ask the lead for a list of claims. Only the run page has that form.
+        and "findings" not in plan.spec.kinds
     )
 
 
