@@ -195,6 +195,14 @@ def test_runtime_install_help_targets_the_build_version(monkeypatch):
     assert host.INSTALL in host.INSTALL_HELP and "uv tool install ." in host.INSTALL_HELP
 
 
+def test_readme_links_work_outside_the_repository():
+    """The same README is published as the package description on PyPI."""
+    readme = (ROOT / "README.md").read_text()
+    targets = re.findall(r'(?:\]\(|src=")([^)"\s]+)', readme)
+    assert targets
+    assert [url for url in targets if not url.startswith(("https://", "#"))] == []
+
+
 def test_first_run_uses_the_published_channel_or_a_checkout():
     guide = (ROOT / "README.md").read_text().split("## First run")[1].split("\n## ")[0]
     assert "\nuv tool install comitia\n" in guide and "uv tool install ." in guide
