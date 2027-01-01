@@ -14,6 +14,14 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.6.1](https://github.com/ivanviragine/comitia/compare/v2.6.0...v2.6.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **ui:** disable Run now on read-only pages ([#76](https://github.com/ivanviragine/comitia/issues/76)) ([675f736](https://github.com/ivanviragine/comitia/commit/675f7361a91056bd0a90919e1997905d14236564))
+* **ui:** let a recipe tab switch finish before saving ([675f736](https://github.com/ivanviragine/comitia/commit/675f7361a91056bd0a90919e1997905d14236564))
+
 ## [2.6.0](https://github.com/ivanviragine/comitia/compare/v2.5.0...v2.6.0) (2027-01-01)
 
 
