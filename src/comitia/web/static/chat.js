@@ -77,6 +77,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     const rounds = [...data.rounds];
     if (sending) rounds.push({ ...sending, replies: sending.to.map((who) => ({ who, state: "waiting" })) });
     const fresh = [];
+    for (const old of thread.querySelectorAll(".held")) old.remove();
     rounds.forEach((round, index) => {
       let group = thread.children[index];
       const key = JSON.stringify([round.question, round.to]);
@@ -102,12 +103,12 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
       });
     });
     while (thread.children.length > rounds.length) thread.lastChild.remove();
-    for (const old of thread.querySelectorAll(".held")) old.remove();
     for (const message of held) {
-      const waiting = said(message.question, message.to, h("p", { class: "hint row end" }, "Sends when they are done.",
+      const waiting = said(message.question, message.to, h("p", { class: "hint row end" }, message.paused ? "Not sent." : "Sends when they are done.",
+        message.paused ? h("button", { type: "button", class: "ghost tiny", "aria-label": `Send to ${list(message.to)}`, onclick: () => release(message) }, "Send") : null,
         h("button", { type: "button", class: "ghost tiny", onclick: () => takeBack(message) }, "Edit")));
       waiting.classList.add("held");
-      thread.lastChild.append(waiting); // Inside the running exchange, so nothing above it moves.
+      (rounds.length ? thread.lastChild : thread).append(waiting); // Inside the running exchange, so nothing above it moves.
     }
     if (!rounds.length) thread.append(h("p", { class: "hint empty" }, `Nothing was asked yet. ${list(data.members.map((member) => member.id))} will read the goal and the attached material with your first message.`));
     if (data.closing) thread.append(h("div", { class: "said closing" }, h("p", { class: "hint" }, data.decides ? "Your decision" : "Your closing note"),
@@ -225,15 +226,13 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
   function submit(message) {
     if (sending || data.turn === "agents") {
       const last = held.at(-1);
-      // Joined with the one before it only when the same agents are to read both.
-      if (last && String(last.to) === String(message.to)) last.question += "\n\n" + message.question;
+      problem.hidden = true;
+      if (last && !last.paused && together(last, message)) last.question += "\n\n" + message.question;
       else if (held.length < data.left - (sending ? 1 : 0)) held.push({ ...message });
       else {
-        problem.textContent = "No messages are left in this chat after the ones that are waiting.";
-        problem.hidden = false;
+        tell("No messages are left in this chat after the ones that are waiting.");
         return false;
       }
-      problem.hidden = true;
       paint();
       [...thread.querySelectorAll(".held")].at(-1).scrollIntoView({ block: "nearest", behavior: "smooth" });
       return true;
@@ -242,17 +241,39 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     return true;
   }
 
-  /** Unsent words go back in front of whatever was written since, for everyone they were meant for. */
+  function tell(words) {
+    problem.textContent = words;
+    problem.hidden = false;
+  }
+
+  /** Messages are joined only when the same agents are to read both. */
+  const together = (one, other) => String(one.to) === String(other.to);
+
+  /** Unsent words go back into the box. Those for other agents stay above it until the person decides. */
   function giveBack(messages) {
-    const all = [...messages, { question: box.text, to: box.to }].filter((message) => message.question.trim());
-    if (all.length) box.put(all.map((message) => message.question).join("\n\n"), all.flatMap((message) => message.to));
+    const apart = [];
+    for (const message of [...messages].reverse()) {
+      if (!message.question.trim()) continue;
+      if (!box.text.trim()) box.put(message.question, message.to);
+      else if (!apart.length && together(message, box)) box.put(message.question + "\n\n" + box.text);
+      else apart.unshift({ question: message.question, to: message.to, paused: true });
+    }
+    held = [...apart, ...held];
+    remember();
+    paint();
   }
 
   function takeBack(message) {
+    if (box.text.trim() && !together(message, box)) {
+      message.paused = true;
+      tell("Send or clear what you are writing first. It is for other agents.");
+      paint();
+      return;
+    }
+    problem.hidden = true;
     held = held.filter((one) => one !== message);
     giveBack([message]);
     box.field.focus();
-    paint();
   }
 
   /** After a refusal nothing else goes out by itself. */
@@ -260,11 +281,19 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     const messages = [...first, ...held];
     held = [];
     giveBack(messages);
-    paint();
   }
 
-  async function send(message) {
+  function release(message) {
+    problem.hidden = true;
+    message.paused = false;
+    if (data.turn === "agents" || sending || confirming) return paint();
+    held = held.filter((one) => one !== message);
+    send(message);
+  }
+
+  async function send({ question, to }) {
     if (sending || confirming) return;
+    const message = { question, to };
     const at = data.rounds.length;
     problem.hidden = true;
     if (data.confirm) {
@@ -291,8 +320,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
     if (arrived) remember();
     else {
       takeBackAll(message);
-      problem.textContent = failure.message;
-      problem.hidden = false;
+      tell(failure.message);
     }
     paint();
     refreshRecent();
@@ -340,7 +368,7 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
       data = next;
       if (!before) {
         stage.replaceChildren(node);
-        paint();
+        paint(); // The box has to know the agents before it can take their messages back.
         giveBack(unsent.read() || []);
         box.fit();
         if (data.rounds.length > 1) toLatest(false);
@@ -354,8 +382,12 @@ export function mountChat(id, stage, { refreshRecent, named, again }) {
         }
         if (before.turn !== "ended" && data.turn === "ended") thread.lastChild.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
-      if (held.length && !sending && !confirming && data.turn !== "agents") {
-        if (data.turn === "you" && data.left > 0) send(held.shift()); else takeBackAll();
+      const due = held.find((message) => !message.paused);
+      if (due && !sending && !confirming && data.turn !== "agents") {
+        if (data.turn === "you" && data.left > 0) {
+          held = held.filter((message) => message !== due);
+          send(due);
+        } else takeBackAll();
       }
     } catch (error) {
       if (disposed || mine !== ticket) return;

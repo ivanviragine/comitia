@@ -8,7 +8,8 @@ from dataclasses import replace
 from difflib import unified_diff
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from time import monotonic, sleep
+from typing import Any, TypeVar
 
 import yaml
 from crossby import api
@@ -44,12 +45,28 @@ _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__", "dist", "build", "targ
 _NOT_APPROVING = "This page is read-only."
 
 
+T = TypeVar("T")
+BUSY_SECONDS = 10
+
+
 class ApiError(Exception):
     """A request the page made cannot be done; ``status`` is the HTTP status to answer with."""
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+def _when_free(work: Callable[[], T]) -> T:
+    """A worker says whose turn it is just before it lets go of the run. Wait for that."""
+    deadline = monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            return work()
+        except locking.BusyError:
+            if monotonic() >= deadline:
+                raise ApiError(409, "This run is busy. Try again in a moment.") from None
+            sleep(0.05)
 
 
 class Service:
@@ -739,16 +756,18 @@ class Service:
                 )
             )
             private = private or approved.format == "delphi"
-            service.resume(
-                folder,
-                self._approved_via,
-                role=payload.get("role"),
-                request_id=payload.get("request_id"),
-                reply=payload.get("reply"),
-                uncertain=payload.get("uncertain"),
-                preflight=self._preflight,
-                show_work=confirm_work,
-                hide_roles=private,
+            _when_free(
+                lambda: service.resume(
+                    folder,
+                    self._approved_via,
+                    role=payload.get("role"),
+                    request_id=payload.get("request_id"),
+                    reply=payload.get("reply"),
+                    uncertain=payload.get("uncertain"),
+                    preflight=self._preflight,
+                    show_work=confirm_work,
+                    hide_roles=private,
+                )
             )
         except service.FreshPlanRequiredError as exc:
             raise ApiError(409, str(exc)) from None
@@ -829,18 +848,22 @@ class Service:
                 if "final" not in message and now["left"] < 1:
                     raise ApiError(409, "No messages left in this chat. Continue in a new one.")
                 words = service.check_message(records.verify_plan(folder), message)
-                service.resume(
-                    folder,
-                    self._approved_via,
-                    role=now["request"]["role"],
-                    request_id=now["request"]["id"],
-                    reply=words,
-                    preflight=self._preflight,
-                    show_changes=changes.extend,
+                _when_free(
+                    lambda: service.resume(
+                        folder,
+                        self._approved_via,
+                        role=now["request"]["role"],
+                        request_id=now["request"]["id"],
+                        reply=words,
+                        preflight=self._preflight,
+                        show_changes=changes.extend,
+                    )
                 )
             elif now["turn"] == "stopped":
-                changes = service.say(
-                    folder, self._approved_via, message, preflight=self._preflight
+                changes = _when_free(
+                    lambda: service.say(
+                        folder, self._approved_via, message, preflight=self._preflight
+                    )
                 )
             else:
                 raise ApiError(409, "The chat has moved on. Your message was not sent.")
@@ -855,7 +878,9 @@ class Service:
         if self._conversation(folder)["turn"] != "stuck":
             raise ApiError(409, "This chat is not waiting to be started.")
         try:
-            service.resume(folder, self._approved_via, preflight=self._preflight)
+            _when_free(
+                lambda: service.resume(folder, self._approved_via, preflight=self._preflight)
+            )
         except (planning.PlanError, store.StoreError, ValueError, OSError) as exc:
             raise ApiError(409, str(exc)) from exc
         control.launch_worker(folder, self._spawn)

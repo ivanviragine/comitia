@@ -173,6 +173,49 @@ def test_the_next_message_moves_on_after_a_stop(talk):
     ) == chat.MESSAGES - 2
 
 
+@pytest.mark.parametrize("after", ["answer", "stop"])
+def test_a_message_waits_for_the_last_report(talk, monkeypatch, after):
+    talk.ask.scripts["claude"].answers[:] = ["a", "b"]
+    write, threads, refused = runner.write, [], []
+
+    def send():
+        try:
+            say(talk, 1, "Next")
+        except web.ApiError as exc:
+            refused.append(str(exc))
+
+    def slow(run):
+        # The record already says whose turn it is, and the worker still holds the run.
+        if not threads:
+            if after == "stop":
+                run.update_state(status="stopped")
+                ledger = records.Ledger(run)
+                ledger.data["pending"] = None
+                ledger.save()
+            threads.append(threading.Thread(target=send))
+            threads[0].start()
+            threads[0].join(0.3)
+        return write(run)
+
+    monkeypatch.setattr(runner, "write", slow)
+    begin(talk, to=["claude"])
+    threads[0].join()
+    assert refused == []
+    assert answers(talk.chat("1")["rounds"][-1]) == {"claude": "b"}
+
+
+def test_a_run_that_stays_busy_says_so(talk, monkeypatch):
+    talk.ask.scripts["claude"].answers[:] = ["a"]
+    begin(talk, to=["claude"])
+    monkeypatch.setattr("comitia.web.service.BUSY_SECONDS", 0)
+    with (
+        records.execution_lock(store.find_run(talk.root, "1")),
+        pytest.raises(web.ApiError, match="busy") as error,
+    ):
+        say(talk, 1, "Next")
+    assert error.value.status == 409
+
+
 def test_a_stopped_chat_can_be_finished(talk):
     def halt(request, cancel):
         cancel.set()

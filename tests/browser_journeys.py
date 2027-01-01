@@ -1816,6 +1816,42 @@ def test_messages_held_for_different_agents_stay_apart(chat_page):
     ]
 
 
+@pytest.mark.parametrize("after", ["reload", "stop"])
+def test_messages_that_come_back_keep_their_agents(chat_page, after):
+    page, service, agents = chat_page
+    agents.gates["claude"].clear()
+    send(page, "First")
+    expect(answer(page, "codex")).to_contain_text("Codex says 1")
+    for words in ("@claude One", "@codex Two"):
+        send(page, words)
+    held = page.locator(".held")
+    expect(held).to_have_count(2)
+    if after == "reload":
+        page.reload()
+    else:
+        page.get_by_role("button", name="Stop", exact=True).click()
+    expect(message(page)).to_have_value("Two")
+    expect(page.locator('[data-to="codex"]')).to_have_attribute("aria-pressed", "true")
+    expect(held).to_have_count(1)
+    expect(held).to_contain_text("To claude")
+    expect(held).to_contain_text("Not sent.")
+    # Words for other agents are never mixed in, also when asked to edit both.
+    held.get_by_role("button", name="Edit").click()
+    expect(page.get_by_role("alert")).to_contain_text("for other agents")
+    expect(message(page)).to_have_value("Two")
+    agents.gates["claude"].set()
+    if after == "reload":
+        expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    message(page).press("Enter")
+    expect(answer(page, "codex")).to_contain_text("Codex says 2")
+    expect(held).to_have_count(1)
+    held.get_by_role("button", name="Send to claude").click()
+    expect(answer(page, "claude")).to_contain_text("Claude says")
+    expect(held).to_have_count(0)
+    asked = [(entry["question"], entry["to"]) for entry in service.chat("1")["rounds"]]
+    assert asked[1:] == [("Two", ["codex"]), ("One", ["claude"])]
+
+
 @pytest.mark.parametrize("strict", [False, True])
 def test_the_first_message_goes_only_to_the_agent_it_names(chat_page, project, strict):
     page, service, agents = chat_page
@@ -1900,7 +1936,8 @@ def test_words_survive_a_lost_connection(chat_page):
 def test_words_survive_a_message_from_another_tab(chat_page):
     page, service, _ = chat_page
     send(page, "First")
-    expect(answer(page, "claude")).to_contain_text("Claude says 1")
+    # While an agent works the page refreshes every second, and would see the other message in time.
+    expect(page.get_by_role("button", name="Reply to each other")).to_be_visible()
     request = service.chat("1")["request"]["id"]
     other = {"question": "From elsewhere", "to": ["codex"]}
     service.say("1", {"request_id": request, "message": other})
