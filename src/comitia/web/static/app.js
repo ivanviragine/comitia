@@ -18,6 +18,7 @@ const TITLE = "comitia";
 
 let project = null;
 let workspaceRequest;
+let paintStart = () => {}; // The open New run page's actions, once the project is known.
 let recipeCatalog;
 let recent = [];
 /** Bumped on every navigation, so a slow answer never paints over a newer view. */
@@ -163,12 +164,19 @@ async function viewNew(mine) {
       problem.hidden = false;
     }
   }}, "Run now");
+  const startHint = h("span", { class: "hint" });
+  // The page opens before the project answers, and a failed request can be retried.
+  paintStart = () => {
+    const readOnly = project?.can_approve === false;
+    startRun.disabled = starting || readOnly;
+    startHint.textContent = `${readOnly ? "This page is read-only. " : ""}Showing the plan starts no models.`;
+  };
 
   function invalidate() {
     ++epoch;
     planBox.replaceChildren();
     problem.hidden = true;
-    startRun.disabled = false;
+    paintStart();
     showPlan.disabled = false;
     showPlan.textContent = "Show the plan";
   }
@@ -409,8 +417,7 @@ async function viewNew(mine) {
         h("label",{class:"field"},h("span",{},"Parameters · JSON"),
           h("input",{class:"mono",value:state.params,oninput:e=>{state.params=e.target.value;invalidate();}}))),
     ),
-    h("div", { class: "approve" }, startRun, showPlan,
-      h("span", { class: "hint" }, "Showing the plan starts no models.")),
+    h("div", { class: "approve" }, startRun, showPlan, startHint),
     problem,
   );
 
@@ -422,6 +429,7 @@ async function viewNew(mine) {
   paintRecipe();
   paintSource();
   paintMaterial();
+  paintStart();
 }
 
 /* ---------------- recipes ---------------- */
@@ -602,6 +610,7 @@ function loadWorkspace() {
     label.title = data.root;
     note.textContent = "This page is read-only.";
     note.hidden = data.can_approve;
+    paintStart();
     return data;
   }).catch(error => {
     workspaceRequest = null;

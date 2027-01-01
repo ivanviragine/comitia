@@ -71,6 +71,25 @@ def test_direct_start_once(browser_page, project, strict):
     assert len(service.runs()["runs"]) == 1
 
 
+def test_read_only_page_plans_without_starting(browser_page):
+    page, service, _ = browser_page
+    service.can_approve = False
+    page.route("**/api/workspace", lambda route: route.abort(), times=1)
+    page.reload()
+    run = page.get_by_role("button", name="Run now", exact=True)
+    expect(run).to_be_enabled()
+    page.get_by_role("button", name="Retry project").click()
+    expect(run).to_be_disabled()
+    page.reload()
+    page.get_by_text("I’ll lead").click()
+    page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
+    expect(run).to_be_disabled()
+    expect(page.locator("#stage")).to_contain_text("This page is read-only.")
+    page.get_by_role("button", name="Show the plan", exact=True).click()
+    expect(page.get_by_role("button", name="Approve and run", exact=True)).to_be_disabled()
+    assert not service.runs()["runs"]
+
+
 @pytest.mark.parametrize("immediate", [False, True])
 def test_chair(browser_page, immediate):
     page, service, ask = browser_page
