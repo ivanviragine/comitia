@@ -1463,6 +1463,24 @@ def test_words_typed_while_a_note_is_sent_are_kept(browser_page, project, button
     expect(words).to_have_value("still writing")
 
 
+def test_decisions_made_in_a_row_are_all_saved(browser_page, project):
+    page, service, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    held = []
+    page.route("**/findings/F1/close", held.append)
+    page.locator('[data-finding="F2"] > summary').click()
+    with page.expect_request("**/findings/F1/close"):
+        page.locator('[data-finding="F1"]').get_by_text("Close", exact=True).click()
+    page.locator('[data-finding="F2"]').get_by_text("Dismiss", exact=True).click()
+    held[0].continue_()
+    expect(page.locator('[data-finding="F1"] .tag.resolved')).to_be_visible()
+    expect(page.locator('[data-finding="F2"]')).to_have_class("finding dismissed advice")
+    expect(page.locator('[data-finding="F3"]')).to_have_attribute("open", "")
+    found = service.run(str(run.id))["report"]["findings"]
+    assert [f["status"] for f in found] == ["resolved", "dismissed", "open"]
+
+
 def test_a_stopped_server_keeps_the_page(browser_page, project):
     page, _, _ = browser_page
     run = finished_review(project)

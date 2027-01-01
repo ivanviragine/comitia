@@ -67,7 +67,7 @@ const controlKey = node => [node.closest("[data-finding]")?.dataset.finding, nod
   node.getAttribute("aria-label") || node.textContent].join("|");
 
 export function mountRun(id, stage, refreshRecent, navigate, project, named) {
-  let revision = 0, failures = 0, missed = 0, timer, disposed = false, posting = false, rendered = null;
+  let revision = 0, failures = 0, missed = 0, timer, disposed = false, posting = 0, ahead = null, rendered = null;
   const ui = {filters:new Map(),details:matchMedia("(min-width: 1100px)").matches};
   let previous;
   function remember() {
@@ -135,8 +135,13 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
     if (recent) refreshRecent(true);
   }
   async function mutate(path, payload, accepted) {
-    if (posting || disposed) return;
-    posting = true;
+    // Findings are often settled in a row, so each decision waits for the one before it.
+    // Anywhere else a second submission belongs to a request that is already answered.
+    if (disposed || (posting && !rendered?.owner)) return;
+    posting += 1;
+    const before = ahead;
+    let next;
+    ahead = new Promise(done => { next = done; });
     ++revision;
     clearTimeout(timer);
     // A reply can hand the run to someone else, so that view goes away at once.
@@ -147,6 +152,7 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
       stage.append(h("p", {role:"status"}, "Updating run…"));
     }
     try {
+      await before;
       await api("POST", "/api/runs/" + id + path, payload);
       accepted?.();
     } catch (error) {
@@ -154,8 +160,9 @@ export function mountRun(id, stage, refreshRecent, navigate, project, named) {
       toast(disposed ? "Update unconfirmed for run " + id + ". Check before trying again."
         : error.message + (keep ? "" : " Checking the current request…"));
     } finally {
-      posting = false;
-      await load();
+      posting -= 1;
+      next();
+      if (!posting) await load();
     }
   }
   /** Take back a close or a dismissal, even from another page. */
