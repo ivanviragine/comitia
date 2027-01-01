@@ -1,4 +1,4 @@
-import {h, avatar, countOf} from "./ui.js";
+import {h, avatar, copyButton, countOf} from "./ui.js";
 import {prose} from "./text.js";
 
 export const pretty = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -24,7 +24,8 @@ export function conversation(turns, chair, live = false, seats = {}) {
     return [before, h("article", {class:"message" + (leading ? " leading" : ""), "data-turn":turn.id},
       avatar(turn.role, leading ? "lead" : seats.tone?.(turn.role) ?? "writer"),
       h("div", {}, h("div", {class:"row"}, h("strong", {}, turn.role),
-        about ? h("span", {class:"hint"}, about) : null),
+        h("span", {class:"hint grow"}, about),
+        copyButton(() => pretty(turn.value), "", "Copy the turn from " + turn.role)),
         prose(pretty(turn.value))))];
   });
   return h("div", {class:"conversation"}, rows, live ? null : gaps());

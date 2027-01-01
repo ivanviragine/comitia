@@ -1,5 +1,5 @@
 import pytest
-from test_runner import Responses, prepare
+from test_runner import ByRole, Responses, prepare
 from test_synthesis import reply
 
 from comitia import plan, records, runner
@@ -80,19 +80,19 @@ def test_recheck_uses_the_last_accepted_draft_as_original(project):
     first = prepare(project, spec, material=[path])
     change = {"base": "v0", "reason": "edit", "stop": True}
     issue = [{"title": "Which day?", "severity": "advice", "turns": ["critique-0-reader"]}]
-    replies = Responses(
-        "Need a date", json.dumps({**change, "text": "Ships next week."}), "[]", json.dumps(issue)
+    replies = ByRole(
+        reader=Responses("Need a date", json.dumps(issue)),
+        editor=Responses(json.dumps({**change, "text": "Ships next week."}), "[]"),
     )
     assert runner.execute(first, ask=replies)["status"] == "done"
     path.write_text("Add the date the team agreed on.")
     child = prepare(project, spec, material=[path], prior=first.id)
     corrected = "Ships on April 23."
     vote = {"F1": {"verdict": "fixed", "reason": "dated", "text": corrected}}
-    second = Responses(
-        "Add a date", json.dumps({**change, "text": corrected}), json.dumps(vote), "[]", "[]"
-    )
-    assert runner.execute(child, ask=second)["status"] == "done"
-    assert "Ships next week." in second.prompts[2]
+    reader = Responses("Add a date", json.dumps(vote), "[]")
+    editor = Responses(json.dumps({**change, "text": corrected}), "[]")
+    assert runner.execute(child, ask=ByRole(reader=reader, editor=editor))["status"] == "done"
+    assert "Ships next week." in reader.prompts[1]
     item = findings.load(child).get("F1")
     assert item.first_run == first.id and item.status == "resolved"
     assert item.evidence.text == corrected

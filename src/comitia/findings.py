@@ -21,6 +21,7 @@ from comitia import locking, store
 
 Status = Literal["open", "resolved", "dismissed"]
 Severity = Literal["blocker", "advice"]
+REOPENED = "reopened by the author"
 _QUOTE_MARKS = " \t\n\"'`“”‘’…."
 
 
@@ -97,6 +98,11 @@ class Finding(_Model):
     quotes: list[str] = Field(default_factory=list)
     # What this run observed about it, e.g. a "fixed" claim with no evidence.
     remarks: list[str] = Field(default_factory=list)
+
+    def reopen(self) -> None:
+        self.status = "open"
+        self.dismissal = None
+        self.closure = None
 
     def needs_judgment(self, who: str, *, shared: bool, fresh: bool) -> bool:
         """The author can also link a fresh claim to a closed finding."""
@@ -186,6 +192,9 @@ class Outcome(_Model):
                 original.history.extend(
                     e for e in finding.history if e.note == "closed by the author"
                 )
+            if finding.status == "open" and (original.dismissal or original.closure):
+                original.reopen()
+                original.history.extend(e for e in finding.history if e.note == REOPENED)
             self.findings[index] = original
 
     def get(self, finding_id: str) -> Finding:
@@ -368,6 +377,11 @@ def apply_annotations(run: store.RunFolder, outcome: Outcome) -> Outcome:
             finding.history.append(
                 HistoryEntry(run=run.id, status="resolved", note="closed by the author")
             )
+        elif entry.get("kind") == "reopen":
+            if finding.dismissal is None and finding.closure is None:
+                continue
+            finding.reopen()
+            finding.history.append(HistoryEntry(run=run.id, status="open", note=REOPENED))
         elif entry.get("kind") == "note":
             finding.notes.append(Note(text=str(entry["text"]), at=str(entry["at"])))
     return outcome
@@ -421,6 +435,20 @@ def close(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
         _append(
             run, {"kind": "close", "finding": finding.id, "text": note.strip(), "at": store.now()}
         )
+        return load(run).get(finding.id)
+
+
+def reopen(run: store.RunFolder, finding_id: str) -> Finding:
+    """Undo the author's own decision. A verified resolution is evidence, so it stays."""
+    from comitia import records
+
+    with records.lease(run):
+        finding = load(run).get(finding_id)
+        if finding.dismissal is None and finding.closure is None:
+            raise FindingError(
+                f"{finding.id} is {finding.status}; only a closed or dismissed finding is reopened."
+            )
+        _append(run, {"kind": "reopen", "finding": finding.id, "text": "", "at": store.now()})
         return load(run).get(finding.id)
 
 

@@ -1,4 +1,4 @@
-import {h, modelText, seatTones} from "./ui.js";
+import {h, countOf, modelText, seatTones} from "./ui.js";
 import {conversation} from "./panel.js";
 
 /** Who is speaking: the position they argue, or else the model behind them. */
@@ -30,12 +30,32 @@ export function transcript(turns, data, live = false) {
     if (!groups.has(title)) groups.set(title, []);
     groups.get(title).push(row);
   }
+  const rounds = [...groups].map(([title,rows]) => h("details", {class:"round", "data-group":title, "data-section":"round-" + title, open:true},
+    h("summary", {}, h("h3", {}, title), h("span", {class:"hint"}, countOf(rows.length, "turn"))),
+    conversation(rows,data.plan?.lead,live,seats)));
   return h("div", {class:"stack"},
     h("p", {class:"hint"}, data.plan?.visibility === "shared"
       ? "Speakers see earlier rounds. Replies within a round are independent."
       : "Private exchange · speakers did not see peers’ replies."),
-    [...groups].map(([title,rows]) => h("section", {"data-group":title},
-      h("h3", {},title),conversation(rows,data.plan?.lead,live,seats))));
+    !live && rounds.length > 1 ? roundLinks(rounds) : null,
+    rounds);
+}
+
+/** A long record is easier to read one round at a time. */
+function roundLinks(rounds) {
+  const all = h("button", {type:"button", class:"ghost tiny", onclick:() => {
+    const open = rounds.every(round => !round.open);
+    for (const round of rounds) round.open = open;
+  }});
+  const label = () => { all.textContent = rounds.some(round => round.open) ? "Collapse all" : "Expand all"; };
+  for (const round of rounds) round.addEventListener("toggle", label);
+  label();
+  return h("nav", {class:"row round-links", "aria-label":"Rounds"},
+    rounds.map(round => h("button", {type:"button", class:"tiny", onclick:() => {
+      round.open = true;
+      round.scrollIntoView({block:"start"});
+      round.querySelector("summary").focus({preventScroll:true});
+    }}, round.dataset.group)), all);
 }
 
 // The service supplies an ordered snapshot. Reuse only unchanged committed nodes.
@@ -52,6 +72,8 @@ export function updateLive(stage, data) {
     for (const [i, node] of children.entries()) {
       remaining.delete(key(node));
       const old = parent.children[i];
+      // A round that the reader closed stays closed.
+      if (old?.tagName === "DETAILS" && node.tagName === "DETAILS") node.open = old.open;
       if (old?.isEqualNode(node)) continue;
       if (!old) parent.append(node);
       else if (remaining.has(key(old))) parent.insertBefore(node, old);

@@ -20,6 +20,7 @@ function h(tag, attrs, ...kids) {
 }
 
 const SHAPES = {
+  bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4",
   arrow: "M4 12h15m-6-6 6 6-6 6",
   check: "m4 13 5 5L20 6",
   close: "M6 6l12 12M18 6 6 18",
@@ -63,12 +64,43 @@ const elapsed = (seconds) => seconds < 60 ? `${seconds}s`
   : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
   : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
 
-function toast(text) {
+/** Longer messages stay longer, and one that offers an action leaves time to reach it. */
+function toast(text, action) {
   const el = document.getElementById("toast");
-  el.textContent = text;
+  const hide = () => { el.hidden = true; };
+  el.replaceChildren(text);
+  if (action) el.append(h("button", { type: "button", onclick: () => { hide(); action.run(); } }, action.label));
   el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.hidden = true; }, 2600);
+  toast.timer = setTimeout(hide, action ? 10000 : Math.max(2600, text.length * 70));
+}
+
+/** A question to settle before anything happens. Resolves to true only for the confirming button. */
+function ask(title, { body, yes = "Continue", no = "Cancel", danger = false } = {}) {
+  return new Promise((resolve) => {
+    const dialog = h("dialog", { class: "ask", "aria-labelledby": "ask-title" },
+      h("form", { method: "dialog", class: "stack" },
+        h("h2", { id: "ask-title" }, title), body,
+        h("div", { class: "row end" },
+          h("button", { value: "no" }, no),
+          h("button", { value: "yes", class: danger ? "danger" : "primary" }, yes))));
+    // Going back in the browser leaves the page that asked.
+    const leave = () => dialog.close("no");
+    window.addEventListener("hashchange", leave, { once: true });
+    dialog.addEventListener("close", () => {
+      window.removeEventListener("hashchange", leave);
+      dialog.remove();
+      resolve(dialog.returnValue === "yes");
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+/** A unified diff, with a word for color-blind readers in the line's own mark. */
+function diffView(text) {
+  const kind = (line) => /^(\+\+\+|---|@@)/.test(line) ? "place" : line[0] === "+" ? "added" : line[0] === "-" ? "removed" : "";
+  return h("pre", { class: "material diff" }, text.replace(/\n$/, "").split("\n").map((line) => h("span", { class: kind(line) }, line, "\n")));
 }
 
 const when = (iso) =>
@@ -150,6 +182,6 @@ function head(title, sub, ...actions) {
 }
 
 export {
-  h, icon, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
+  h, icon, ask, diffView, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag, seatTones, avatar,
   copyButton, page, head,
 };

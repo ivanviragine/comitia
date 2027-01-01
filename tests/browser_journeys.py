@@ -43,6 +43,20 @@ def browser_page(project):
         thread.join()
 
 
+def confirm(page, yes=True):
+    """Answer the page's own dialog and return what it asked."""
+    dialog = page.locator("dialog.ask")
+    expect(dialog).to_be_visible()
+    words = dialog.inner_text()
+    dialog.locator("button[value=yes]" if yes else "button[value=no]").click()
+    expect(dialog).to_have_count(0)
+    return words
+
+
+def open_run(page, run):
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+
+
 def start_chair(page, service):
     page.get_by_text("I’ll lead").click()
     page.get_by_placeholder("What should we decide or produce?").fill("Offline beta")
@@ -321,9 +335,14 @@ def test_generic_reply_survives_transient_errors(browser_page):
     page.reload()
     field = page.get_by_label("Reply", exact=True)
     field.fill("Draft for the same live request")
-    page.route("**/api/runs/" + ref, lambda route: route.abort(), times=1)
+    lost = page.get_by_role("alert").filter(has_text="Comitia is not responding")
+    page.route("**/api/runs/" + ref + "*", lambda route: route.abort())
     page.get_by_text("Refresh", exact=True).click()
-    expect(page.get_by_text("Refreshing run…", exact=True)).to_be_visible()
+    expect(lost).to_be_visible()
+    expect(field).to_have_value("Draft for the same live request")
+    page.unroute("**/api/runs/" + ref + "*")
+    page.get_by_text("Try again", exact=True).click()
+    expect(lost).to_have_count(0)
     expect(field).to_have_value("Draft for the same live request")
 
     def fail_post(route):
@@ -511,8 +530,9 @@ outputs:
     field.fill("Ready?")
     page.route(f"**/api/runs/{run.id}", lambda route: route.abort(), times=1)
     page.get_by_text("Refresh", exact=True).click()
-    expect(page.get_by_text("Refreshing run…", exact=True)).to_be_visible()
+    expect(page.get_by_text("Comitia is not responding", exact=False)).to_be_visible()
     expect(field).to_have_value("Ready?")
+    page.get_by_text("Try again", exact=True).click()
     assert not page.evaluate("sessionStorage.length")
     page.get_by_text("Approve and ask", exact=True).click()
     final = page.get_by_label("Final answer", exact=True)
@@ -714,7 +734,7 @@ def test_runs_put_waiting_first_and_filter(browser_page, project):
     expect(row).to_contain_text("human-council")
     expect(page.locator("#stage")).not_to_contain_text("Offline beta")
     expect(page.locator("#waiting-count")).to_have_text("1")
-    expect(page).to_have_title("(1) comitia · " + project.root.name)
+    expect(page).to_have_title("(1) Runs · comitia · " + project.root.name)
     search = page.get_by_role("searchbox", name="Filter runs")
     search.fill("RETRY")
     expect(page.locator(".run-row")).to_have_count(1)
@@ -819,6 +839,15 @@ def test_estimate(browser_page, project):
     number.fill("11223")
     assert not page.evaluate("sessionStorage.length")
     expect(page.locator("#stage")).not_to_contain_text("98172")
+    # Other pages stay up while the server is away. A private estimate does not.
+    page.route(f"**/api/runs/{run.id}*", lambda route: route.abort())
+    page.get_by_text("Refresh", exact=True).click()
+    expect(number).to_have_count(0)
+    page.unroute(f"**/api/runs/{run.id}*")
+    expect(page.get_by_text("Comitia is not responding", exact=False)).to_have_count(0)
+    page.reload()
+    expect(number).to_have_value("")
+    number.fill("11223")
     send.click()
     expect(page.locator(".outcome .aggregate")).to_have_text("23187")
     assert not page.evaluate("sessionStorage.length")
@@ -890,12 +919,12 @@ def test_editor_shadows_builtin_at_current_address(browser_page, project):
         expect(control).to_be_checked()
         expect(control).to_be_disabled()
     page.get_by_label("Name", exact=True).fill("discussion")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Save as mine").click()
+    confirm(page)
     expect(page.get_by_role("button", name="Delete", exact=True)).to_be_visible(timeout=30_000)
     page.get_by_label("Attempts per turn").fill("3")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
     expect(page.get_by_text("Saved · discussion", exact=True)).to_be_visible()
     assert "attempts: 3" in (project.root / "recipes/discussion.yml").read_text()
     exchange = page.get_by_label("Exchange type")
@@ -933,9 +962,9 @@ def test_editor_shadows_builtin_at_current_address(browser_page, project):
     expect(page.get_by_role("combobox", name="Output type", exact=True)).to_have_value("answer")
     lead.select_option("")
     expect(page.locator("[data-output]")).to_contain_text("incompatible")
-    page.once("dialog", lambda dialog: dialog.accept())
     participant = page.locator('[data-role="operations"]')
     participant.get_by_text("Remove participant", exact=True).click()
+    confirm(page)
     expect(participant).to_have_count(0)
 
 
@@ -956,13 +985,13 @@ def test_yaml_comments_and_conflicts(browser_page, project):
     assert path.read_bytes() == original
     page.get_by_label("Attempts per turn").fill("3")
     path.write_text("# External\n" + DIRECT)
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
     expect(page.get_by_role("alert")).to_contain_text("Reload or save a copy")
     assert path.read_text().startswith("# External")
     page.get_by_label("Name", exact=True).fill("copy")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
     expect(page.get_by_role("heading", name="copy", exact=True)).to_be_visible()
     expect(page.get_by_label("Attempts per turn")).to_have_value("3")
 
@@ -997,18 +1026,12 @@ def test_invalid_form_keeps_original_and_name(browser_page, project):
     name = page.get_by_label("Name", exact=True)
     name.fill("copy")
     page.get_by_label("Exchange type").select_option("panel")
-    dialogs = []
-
-    def cancel(dialog):
-        dialogs.append(dialog.message)
-        dialog.dismiss()
-
-    page.once("dialog", cancel)
-    with page.expect_event("dialog"):
-        page.get_by_role("tab", name="YAML").click()
-    assert "-# A comment" in dialogs[0]
-    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("tab", name="YAML").click()
+    expect(page.locator("dialog .removed").first).to_have_text("-# A comment\n")
+    confirm(page, yes=False)
+    expect(page.get_by_role("tab", name="Form")).to_have_attribute("aria-selected", "true")
     page.get_by_text("Revert", exact=True).click()
+    confirm(page)
     expect(name).to_have_value("manual")
     page.get_by_role("tab", name="YAML").click()
     expect(page.get_by_label("Recipe YAML")).to_have_value(path.read_text())
@@ -1029,12 +1052,12 @@ def test_editor_repairs_and_deletes_invalid_copy(browser_page, project):
     page.get_by_label("Exchange type").select_option("delphi")
     page.get_by_label("Reply visibility").select_option("private")
     expect(page.get_by_label("Minimum responses")).to_have_value("2")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
     expect(page.get_by_text("Saved · broken", exact=True)).to_be_visible()
     assert "minimum: 2" in path.read_text()
-    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Delete", exact=True).click()
+    confirm(page)
     expect(page.get_by_role("heading", name="Recipes", exact=True)).to_be_visible()
     assert not path.exists()
 
@@ -1079,8 +1102,8 @@ def test_build_and_check_panel(browser_page, project):
     page.once("dialog", lambda d: d.accept("notes"))
     page.get_by_text("Add output", exact=True).click()
     expect(page.locator(".flow")).to_contain_text("notes")
-    page.once("dialog", lambda d: d.accept())
     page.get_by_role("tab", name="YAML").click()
+    confirm(page)
     expect(page.get_by_label("Recipe YAML")).to_be_visible()
     page.evaluate("""() => {
         const read = window.fetch
@@ -1131,25 +1154,20 @@ def test_browser_confirms_remaining_work_before_resuming(browser_page, project, 
     run.update_state(status="stopped")
     ask.scripts["reader"] = Responses("resumed")
     page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
-    seen = []
-
-    def decline(dialog):
-        seen.append(dialog.message)
-        dialog.dismiss()
-
     resume = page.get_by_text("Resume", exact=True)
     if strict:
         project.write(".comitia.yml", "approval: strict")
-        page.once("dialog", decline)
         resume.click()
+        words = confirm(page, yes=False)
         expect(resume).to_be_enabled()
-        assert len(seen) == 1 and "response-reader" in seen[0] and "At most 2" in seen[0]
+        assert "May run: answer from reader" in words and "At most 2" in words
         assert run.read_state()["status"] == "stopped"
-        page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response(
         lambda r: r.url.endswith("/resume") and r.request.method == "POST"
     ) as saved:
         resume.click()
+        if strict:
+            confirm(page)
     assert saved.value.ok and run.read_state()["status"] == "done"
 
 
@@ -1288,3 +1306,317 @@ def test_sidebar_failure_does_not_disable_navigation(browser_page):
     expect(page.locator("#project-root")).to_contain_text("proj")
     expect(retry).to_have_count(0)
     expect(page.locator("#stage")).to_contain_text("human-council")
+
+
+def finished_review(project, count=3):
+    from test_claims import REVIEW
+    from test_runner import prepare
+
+    claims = [
+        {"title": f"issue {n}", "severity": "blocker" if n % 3 == 1 else "advice"}
+        for n in range(1, count + 1)
+    ]
+    run = prepare(project, REVIEW)
+    assert runner.execute(run, ask=Responses(json.dumps(claims)))["status"] == "done"
+    return run
+
+
+def test_new_run_keeps_what_was_written(browser_page):
+    page, service, _ = browser_page
+    goal = page.get_by_placeholder("What should we decide or produce?")
+    goal.fill("How do we move the queue?")
+    page.get_by_text("Let them discuss").click()
+    page.get_by_role("link", name="Recipes", exact=True).click()
+    expect(page.get_by_role("heading", name="Recipes", exact=True)).to_be_visible()
+    page.get_by_role("link", name="New run", exact=True).click()
+    expect(goal).to_have_value("How do we move the queue?")
+    expect(page.locator('[data-mode="discussion"]')).to_have_attribute("aria-pressed", "true")
+    page.reload()
+    expect(goal).to_have_value("How do we move the queue?")
+    page.get_by_text("Start over", exact=True).click()
+    expect(goal).to_have_value("")
+    expect(page.get_by_role("combobox", name="Recipe")).to_be_visible()
+    # An empty form says what is missing and puts the cursor there.
+    page.get_by_text("Run now", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Say what you need")
+    expect(goal).to_be_focused()
+    assert not service.runs()["runs"]
+    goal.fill("Start me")
+    page.get_by_role("combobox", name="Recipe").select_option("human-council")
+    page.get_by_text("Run now", exact=True).click()
+    expect(page.get_by_label("Question", exact=True)).to_be_visible()
+    page.get_by_role("link", name="New run", exact=True).click()
+    expect(goal).to_have_value("")
+
+
+def test_recipe_edits_survive_leaving(browser_page, project):
+    from test_binding import DIRECT
+
+    page, _, _ = browser_page
+    path = project.write("recipes/manual.yml", DIRECT)
+    address = page.url.split("#")[0]
+    page.goto(address + "#/recipe/manual")
+    attempts = page.get_by_label("Attempts per turn")
+    attempts.fill("3")
+    page.get_by_role("link", name="Runs", exact=True).click()
+    page.goto(address + "#/recipe/manual")
+    expect(attempts).to_have_value("3")
+    expect(page.locator("#stage")).to_contain_text("Unsaved changes, kept from before")
+    # The edits belong to the file they started from, so an outside change still wins.
+    path.write_text("# External\n" + DIRECT)
+    page.reload()
+    expect(attempts).to_have_value("3")
+    page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
+    expect(page.get_by_role("alert")).to_contain_text("Reload or save a copy")
+    assert path.read_text().startswith("# External")
+    page.get_by_role("button", name="Reload", exact=True).click()
+    confirm(page)
+    expect(attempts).to_have_value("2")
+    attempts.fill("4")
+    page.get_by_role("button", name="Revert", exact=True).click()
+    assert "Discard your edits?" in confirm(page)
+    expect(attempts).to_have_value("2")
+    page.get_by_label("When to use it").fill("Before a release")
+    page.get_by_role("button", name="Save", exact=True).click()
+    confirm(page)
+    expect(page.get_by_text("Saved · manual", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Recipes", exact=True).click()
+    row = page.locator(".recipe-row").filter(has_text="manual")
+    expect(row).to_contain_text("Before a release")
+    assert page.evaluate("sessionStorage.length") == 0
+
+
+@pytest.mark.parametrize("action", ["Dismiss", "Close"])
+def test_a_decision_can_be_undone(browser_page, project, action):
+    page, service, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    status = lambda n: service.run(str(run.id))["report"]["findings"][n]["status"]  # noqa: E731
+    page.get_by_text(action, exact=True).first.click()
+    toast = page.locator("#toast")
+    toast.get_by_text("Undo", exact=True).click()
+    first = page.locator('[data-finding="F1"]')
+    expect(first.locator("> summary")).to_be_focused()
+    expect(first).to_have_attribute("open", "")
+    assert status(0) == "open"
+    first.get_by_text(action, exact=True).click()
+    expect(page.locator('[data-finding="F2"]')).to_have_attribute("open", "")
+    page.reload()
+    # The row offers the same way back long after the message is gone.
+    page.locator('[data-finding="F1"] > summary').click()
+    page.get_by_text("Reopen", exact=True).click()
+    expect(page.locator('[data-finding="F1"] > summary')).to_be_focused()
+    assert status(0) == "open"
+    # Undo works after leaving the run as well.
+    page.locator('[data-finding="F1"]').get_by_text(action, exact=True).click()
+    page.get_by_role("link", name="Runs", exact=True).click()
+    toast.get_by_text("Undo", exact=True).click()
+    expect(toast).to_contain_text("F1 in run 1 is open again.")
+    assert status(0) == "open"
+
+
+def test_settling_a_finding_keeps_the_page_and_other_notes(browser_page, project):
+    page, service, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    page.locator('[data-finding="F2"] > summary').click()
+    other = page.get_by_label("Note or reason for F2")
+    other.fill("half a thought")
+    page.evaluate(
+        """() => {
+        window.blanks = 0
+        new MutationObserver(() => {
+            if (!document.querySelector(".finding")) window.blanks++
+        }).observe(document.getElementById("stage"), {childList:true, subtree:true})
+    }"""
+    )
+    page.locator('[data-finding="F1"]').get_by_text("Close", exact=True).click()
+    expect(page.locator('[data-finding="F1"] .tag.resolved')).to_be_visible()
+    expect(other).to_have_value("half a thought")
+    assert page.evaluate("window.blanks") == 0
+    page.reload()
+    # The next open finding opens by itself, with the note as it was.
+    expect(other).to_have_value("half a thought")
+    other.press("Enter")
+    expect(page.locator('[data-finding="F2"]')).to_contain_text("Note · half a thought")
+    expect(other).to_have_value("")
+    expect(other).to_be_focused()
+    assert service.run(str(run.id))["report"]["findings"][1]["notes"]
+    assert page.evaluate("sessionStorage.length") == 0
+
+
+@pytest.mark.parametrize("button,path", [("Add note", "note"), ("Close", "close")])
+def test_words_typed_while_a_note_is_sent_are_kept(browser_page, project, button, path):
+    page, _, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    held = []
+    page.route(f"**/findings/F1/{path}", held.append)
+    words = page.get_by_label("Note or reason for F1")
+    words.fill("sent already")
+    with page.expect_request(f"**/findings/F1/{path}"):
+        page.locator('[data-finding="F1"]').get_by_text(button, exact=True).click()
+    words.fill("still writing")
+    held[0].continue_()
+    expect(page.locator('[data-finding="F1"]')).to_contain_text("· sent already")
+    expect(words).to_have_value("still writing")
+
+
+def test_decisions_made_in_a_row_are_all_saved(browser_page, project):
+    page, service, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    held = []
+    page.route("**/findings/F1/close", held.append)
+    page.locator('[data-finding="F2"] > summary').click()
+    with page.expect_request("**/findings/F1/close"):
+        page.locator('[data-finding="F1"]').get_by_text("Close", exact=True).click()
+    page.locator('[data-finding="F2"]').get_by_text("Dismiss", exact=True).click()
+    held[0].continue_()
+    expect(page.locator('[data-finding="F1"] .tag.resolved')).to_be_visible()
+    expect(page.locator('[data-finding="F2"]')).to_have_class("finding dismissed advice")
+    expect(page.locator('[data-finding="F3"]')).to_have_attribute("open", "")
+    found = service.run(str(run.id))["report"]["findings"]
+    assert [f["status"] for f in found] == ["resolved", "dismissed", "open"]
+
+
+def test_a_stopped_server_keeps_the_page(browser_page, project):
+    page, _, _ = browser_page
+    run = finished_review(project)
+    open_run(page, run)
+    page.get_by_label("Note or reason for F1").fill("typed before the stop")
+    page.route("**/api/**", lambda route: route.abort())
+    page.locator('[data-finding="F1"]').get_by_text("Close", exact=True).click()
+    lost = page.get_by_role("alert")
+    expect(lost).to_contain_text("Comitia is not responding. If you stopped it, run comitia ui")
+    expect(page.locator(".finding")).to_have_count(3)
+    expect(page.get_by_label("Note or reason for F1")).to_have_value("typed before the stop")
+    page.unroute("**/api/**")
+    page.get_by_text("Try again", exact=True).click()
+    expect(lost).to_have_count(0)
+    page.locator('[data-finding="F1"]').get_by_text("Close", exact=True).click()
+    expect(page.locator('[data-finding="F1"]')).to_contain_text("typed before the stop")
+    page.get_by_role("link", name="Recipes", exact=True).click()
+    page.route("**/api/**", lambda route: route.abort())
+    page.get_by_role("link", name="Runs", exact=True).click()
+    expect(page.locator("#stage")).to_contain_text("Comitia is not responding")
+
+
+def test_many_findings_start_with_the_summary_and_filter(browser_page, project):
+    from test_claims import REVIEW
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    claims = [
+        {"title": f"issue {n}", "severity": "blocker" if n < 3 else "advice"} for n in range(1, 8)
+    ]
+    spec = REVIEW.replace("outputs:", "synthesizer: {tool: claude, inputs: [claims]}\noutputs:")
+    spec = spec.rstrip().replace("source: participants", "source: participants, primary: true")
+    run = prepare(project, spec + "\n  verdict: {type: summary, source: synthesizer}\n")
+    ask = ByRole(
+        reader=Responses(json.dumps(claims)),
+        synthesizer=Responses('{"verdict":"Two blockers come first."}'),
+    )
+    assert runner.execute(run, ask=ask)["status"] == "done"
+    open_run(page, run)
+    expect(page.locator(".result h2")).to_have_text(["Verdict", "Views"])
+    digest = page.get_by_role("group", name="Findings at a glance")
+    expect(digest).to_contain_text("7 findings")
+    shown = page.locator(".finding:visible")
+    digest.get_by_text("2 open blockers").click()
+    expect(shown).to_have_count(2)
+    severity = page.get_by_role("group", name="Finding severity")
+    expect(severity.get_by_role("button")).to_have_text(["All 7", "Blockers 2", "Advice 5"])
+    severity.get_by_text("Advice").click()
+    expect(shown).to_have_count(5)
+    severity.get_by_text("All").click()
+    expect(shown).to_have_count(7)
+
+
+def test_a_long_debate_can_be_folded(browser_page, project):
+    from test_runner import prepare
+
+    page, _, ask = browser_page
+    run = prepare(
+        project,
+        """participants:
+  delivery: {tool: codex, stance: Ship soon}
+  reliability: {tool: claude, stance: Wait for tests}
+exchange: {type: debate, visibility: shared}
+outputs:
+  notes: {type: transcript, source: exchange}
+""",
+    )
+    ask.scripts.update(delivery=Responses("1", "2", "3"), reliability=Responses("4", "5", "6"))
+    assert runner.execute(run, ask=ask)["status"] == "done"
+    open_run(page, run)
+    rounds = page.get_by_role("navigation", name="Rounds")
+    expect(page.locator("article:visible")).to_have_count(6)
+    rounds.get_by_text("Collapse all").click()
+    expect(page.locator("article:visible")).to_have_count(0)
+    rounds.get_by_text("Rebuttal").click()
+    expect(page.locator("article:visible .prose")).to_have_text(["2", "5"])
+    expect(page.get_by_role("button", name="Copy the turn from delivery")).to_have_count(1)
+    rounds.get_by_text("Collapse all").click()
+    rounds.get_by_text("Expand all").click()
+    expect(page.locator("article:visible")).to_have_count(6)
+
+
+def test_titles_answers_and_comparison(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    runs = []
+    for goal, answer in [("Which cache?", "Use **Redis**."), ("Which queue?", "Use SQS.")]:
+        runs.append(prepare(project, goal=goal))
+        assert runner.execute(runs[-1], ask=Responses(answer))["status"] == "done"
+    name = " · comitia · " + project.root.name
+    open_run(page, runs[0])
+    expect(page).to_have_title("Which cache?" + name)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.get_by_role("button", name="Copy the answer from reader").click()
+    assert page.evaluate("navigator.clipboard.readText()") == "Use **Redis**."
+    page.goto(page.url.split("#")[0] + "#/compare/1/2")
+    expect(page).to_have_title("Run 1 and run 2" + name)
+    expect(page.locator(".conclusion .prose")).to_have_text(["Use Redis.", "Use SQS."])
+    long = "First line of a long goal\n\n" + "More detail. " * 30
+    run = prepare(project, goal=long)
+    assert runner.execute(run, ask=Responses("bad", "bad"))["status"] == "done"
+    open_run(page, run)
+    expect(page.locator("h1")).to_have_text("First line of a long goal")
+    expect(page.locator('[data-section="goal"]')).to_contain_text("More detail.")
+
+
+def test_a_finished_run_marks_a_background_tab(browser_page, project):
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    run = prepare(project)
+    run.update_state(status="running", pid=1)
+    page.add_init_script(
+        """Object.defineProperty(document, "hidden", {get: () => window.away === true})"""
+    )
+    page.reload()
+    open_run(page, run)
+    expect(page.locator("#stage")).to_contain_text("This page follows the run")
+    page.evaluate("window.away = true")
+    run.update_state(status="starting")
+    assert runner.execute(run, ask=Responses("answer"))["status"] == "done"
+    expect(page).to_have_title("● go · comitia · " + project.root.name)
+    page.evaluate("""() => {
+        window.away = false
+        document.dispatchEvent(new Event("visibilitychange"))
+    }""")
+    expect(page).to_have_title("go · comitia · " + project.root.name)
+
+
+def test_keyboard_reaches_the_content_first(browser_page):
+    page, _, _ = browser_page
+    page.reload()
+    page.get_by_role("combobox", name="Recipe").wait_for()
+    page.keyboard.press("Tab")
+    skip = page.get_by_role("button", name="Skip to content")
+    expect(skip).to_be_focused()
+    skip.press("Enter")
+    expect(page.locator("#stage")).to_be_focused()

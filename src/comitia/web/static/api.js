@@ -17,6 +17,9 @@ export async function loadPage(method, path, body) {
   }
 }
 
+/** The browser only says "Failed to fetch". Say what happened and what to do about it. */
+const UNREACHABLE = "Comitia is not responding. If you stopped it, run comitia ui again and open the new address.";
+
 export async function api(method, path, body, signal) {
   const response = await fetch(path, {
     signal,
@@ -26,6 +29,9 @@ export async function api(method, path, body, signal) {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(error => {
+    if (signal?.aborted) throw error;
+    throw Object.assign(new Error(UNREACHABLE), {offline:true});
   });
   const payload = await response.json().catch(error => {
     if (response.ok) throw error;

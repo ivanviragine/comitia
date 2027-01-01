@@ -1,3 +1,4 @@
+description: Check a specification or product plan before work starts.
 participants:
   claude:
     tool: claude

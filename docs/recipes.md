@@ -81,6 +81,7 @@ On Windows, copy the entire command printed by `check`, including `--windows-arg
 
 | Field | Default | What to supply |
 | --- | --- | --- |
+| `description` | None | When to use the recipe, in up to 300 characters. The recipe lists show it. It stays out of the plan, so changing it never changes an approval or a recheck. |
 | `participants` | Required | Mapping of IDs to [roles](#roles). Include at least one participant **besides** the lead. A named participant who becomes lead leaves the speaker list. |
 | `exchange` | Required | [Turn rules](#turn-rules), including `type`. |
 | `lead` | None | Required for consultation and panel. Forbidden for independent and Delphi. Optional otherwise. |
@@ -191,7 +192,7 @@ Use `comitia resume RUN --check --json` for an optional preview of the remaining
 
 Resume uses the captured material and checks only unfinished seats. Installed version changes appear in the report. A pending reply stays valid until answered or superseded. The worker waits while a reader holds the handoff lock.
 
-For a new review with `--prior RUN` or `--prior last`, keep the role IDs, purpose, authority and exchange. The tool, model, effort and capacity candidates can change. Quote or deletion evidence may be short or repeated if it overlaps an edit in the same file or draft. Use `comitia close F3 --run RUN` or Close in the report to record an author resolution, separate from a verified vote.
+For a new review with `--prior RUN` or `--prior last`, keep the role IDs, purpose, authority and exchange. The tool, model, effort and capacity candidates can change. Quote or deletion evidence may be short or repeated if it overlaps an edit in the same file or draft. Use `comitia close F3 --run RUN` or Close in the report to record an author resolution, separate from a verified vote. To take back your own close or dismissal, use `comitia reopen F3 --run RUN` or Reopen in the report.
 
 ## Rules that instructions cannot enforce
 

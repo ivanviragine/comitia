@@ -6,7 +6,11 @@ Run `comitia ui` from your project. Keep the terminal running and keep the print
 
 **Runs** lists the runs that need your reply first, then the ones in progress, then the rest. The number beside **Runs** and in the browser tab counts the waiting ones. Filter by goal, file, recipe or number, or show only runs with open findings or runs that did not finish. While a run waits for a private reply, the list shows its recipe instead of its goal.
 
-Choose **Compare runs** and select two to see them side by side. If one checks the other again, each finding shows its status in both.
+Choose **Compare runs** and select two to see them side by side. If one checks the other again, each finding shows its status in both. Otherwise you can read the two results next to each other.
+
+You can leave a run and come back. The browser tab shows a dot when a run ends or needs you while you are elsewhere. Choose **Notify me** beside a run’s progress to get a desktop notification too. It names the run number and never its content.
+
+What you type stays in the browser tab until you use it: a new run’s goal and files, recipe edits and a note on a finding. Closing the tab discards it. If Comitia stops, the page stays as it was and says how to start it again.
 
 ## If a project folder is slow
 
@@ -47,19 +51,20 @@ Automatic progress refreshes reuse verification of unchanged captures for up to 
 
 ## Work through findings
 
-Open blockers come first and the first one starts open. Each finding shows its explanation, the quoted passage and who raised it. **Full answer** opens the participant’s complete reply.
+A written summary comes before the findings it covers. Choose a count at the top, or the filters above the list, to see only blockers or only open findings. Open blockers come first and the first one starts open. Each finding shows its explanation, the quoted passage and who raised it. **Full answer** opens the participant’s complete reply.
 
 1. Write in **Note or reason** if you want to record why.
 2. Choose **Close** when you fixed the problem or it no longer applies. Choose **Dismiss** when it is not a problem, and later checks keep it dismissed. **Add note** leaves the finding open.
-3. The next open finding opens by itself. Use **Copy finding** to paste one into an issue or a coding agent.
+3. Changed your mind? Choose **Undo** in the message, or **Reopen** on the finding at any later time.
+4. The next open finding opens by itself. Use **Copy finding** to paste one into an issue or a coding agent.
 
 ![A blocker with its explanation, quoted passage and actions, above two suggestions](findings.png)
 
-Answers written in Markdown appear formatted. Choose **Source** on a result to see the exact text. The page never runs HTML from an answer, and a link shows the site it opens.
+Answers written in Markdown appear formatted. Choose **Source** on a result to see the exact text. A long discussion has links to each round, and **Collapse all** folds them. The page never runs HTML from an answer, and a link shows the site it opens.
 
 ## Build a recipe
 
-**Recipes** lists yours first, then the built-in ones, with what each does, who takes part and any tool that is not installed. Choose **Use** to start a run with one.
+**Recipes** lists yours first, then the built-in ones, with when to use each, who takes part and any tool that is not installed. Choose **Use** to start a run with one.
 
 Open **Recipes → human-council**, name your copy and use the draft flow to jump to each section. The first editor visit checks installed tools. Reload the page to refresh the list after changing tools. Choose **List view** for a single column. Check the synthesis step for requested inputs the exchange cannot supply. The [private panel example](../examples/chair-summary.yml) asks up to two questions. The lead owns the decision. A single synthesizer sees only the goal and verdict and writes a separate summary. Keep **decision** primary.
 
@@ -67,6 +72,6 @@ Open **Recipes → human-council**, name your copy and use the draft flow to jum
 
 If `recipes/` is a symbolic link or Windows junction, the browser lists only built-in recipes and explains why. Use **New run** to check a built-in. To edit project recipes in the browser, use a regular project directory. On a filesystem without atomic replacement, choose a new name and save a copy. The original stays in place.
 
-New copies start with owner-only permissions on POSIX and inherit folder permissions on Windows. Saving over an existing file keeps its POSIX mode or Windows access control list. If a concurrent edit prevents automatic recovery, the editor identifies a hidden `.saved` file in `recipes/`. Compare its contents before saving again. Use **YAML** to review the recipe. The form preserves unchanged text and offers a diff when it needs to rewrite YAML. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
+New copies start with owner-only permissions on POSIX and inherit folder permissions on Windows. Saving over an existing file keeps its POSIX mode or Windows access control list. If a concurrent edit prevents automatic recovery, the editor identifies a hidden `.saved` file in `recipes/`. Compare its contents before saving again. Use **YAML** to review the recipe. The form preserves unchanged text and shows a diff when it needs to rewrite YAML. Edits you have not saved are still there when you come back to the recipe. Review changes to comments and formatting before accepting. If another tab edits the file, reload or change the name to save a separate copy.
 
 Enter run-only inputs under **Check a run**. **Save and check** saves the recipe and checks that revision against the project. Resolve any tool or policy refusals and check again. Only **Approve and run** launches sessions. A failed writer leaves the direct record and decision available. Use `comitia report RUN --json` to verify the same saved result.

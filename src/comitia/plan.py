@@ -1099,6 +1099,8 @@ def bind(
         name, recipe_file = catalog_identity(root, name)
     # Rechecks and the run store use the canonical project, even through aliases.
     root = root.resolve()
+    if spec.description is not None:
+        spec = spec.model_copy(update={"description": None})
     goal = (goal or "").strip() or None
     parent_digest = None
     source_rows = None
@@ -1231,8 +1233,21 @@ def bind(
                         for f in fd.load(folder).findings
                         if f.id in claims and f.status == "dismissed"
                     ]
+                    sealed = {
+                        row["id"]
+                        for row in source_rows or []
+                        if row["kind"] == "claims"
+                        and (row["value"].get("dismissal") or row["value"].get("closure"))
+                    }
+                    reopened = [
+                        f.id
+                        for f in fd.load(folder).findings
+                        if f.id in claims & sealed and f.status == "open"
+                    ]
                     if dismissed:
                         regroup = {"dismissed": dismissed}
+                    if reopened:
+                        regroup = {**(regroup or {"dismissed": []}), "reopened": reopened}
         parent_digest = digest(snapshot)
     if source is None and not goal and not material:
         raise PlanError("Supply a goal or material.")

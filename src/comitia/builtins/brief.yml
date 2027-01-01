@@ -1,3 +1,4 @@
+description: Turn two independent views of a topic into one short document.
 participants:
   analyst: {tool: claude}
   editor: {tool: codex}

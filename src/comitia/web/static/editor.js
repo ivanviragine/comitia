@@ -1,6 +1,7 @@
 import {draftFlow} from "./flow.js";
 import {api, loadPage} from "./api.js";
-import {h, head, page, toast} from "./ui.js";
+import {draft} from "./drafts.js";
+import {h, ask, diffView, head, page, toast} from "./ui.js";
 import {recipeForm} from "./recipe-form.js";
 
 const BLANK = {
@@ -34,6 +35,16 @@ export async function editor(rawName,project,active,openRun,planCard) {
     recipe:structuredClone(loaded.recipe), text:original, mode:loaded.recipe ? "form" : "yaml",
     baseline:JSON.stringify(loaded.recipe), name:mine ? loaded.name : ""
   };
+  // Leaving the editor keeps the edits. They stay bound to the revision they started from,
+  // so a file that changed meanwhile still needs a reload or a copy before it can be saved.
+  let unsaved = draft("recipe", rawName);
+  const earlier = unsaved.read();
+  if (earlier) {
+    Object.assign(state,earlier.state);
+    loaded.revision = earlier.revision ?? loaded.revision;
+    goal.value = earlier.goal;
+    files.value = earlier.files;
+  }
   let version = 0, saving = false, switching;
   const notice = h("div",{class:"error prose",role:"alert",hidden:!loaded.error},loaded.error);
   const status = h("span",{class:"hint",role:"status"});
@@ -52,7 +63,10 @@ export async function editor(rawName,project,active,openRun,planCard) {
       section.focus();
       section.scrollIntoView({block:"center"});
     });
-    status.textContent = changed() || body.querySelector(":invalid") ? "Unsaved changes" : "No changes";
+    status.textContent = changed() ? "Unsaved changes" : "No changes";
+    if (changed() || goal.value || files.value) {
+      unsaved.save({state, revision:loaded.revision, goal:goal.value, files:files.value});
+    } else unsaved.clear();
     notice.hidden = true;
   }
   function fail(message, location=[]) {
@@ -71,8 +85,8 @@ export async function editor(rawName,project,active,openRun,planCard) {
     notice.textContent = message;
     notice.scrollIntoView({block:"nearest"});
   }
-  function originalDraft() {
-    if (changed() && !confirm("Discard edits and restore the original recipe?")) return;
+  async function originalDraft() {
+    if (changed() && !await ask("Discard your edits?",{body:h("p",{},"The recipe goes back to how it was when you opened it."),yes:"Discard edits",danger:true})) return;
     name.value = state.name = mine ? loaded.name : "";
     Object.assign(state,{recipe:structuredClone(loaded.recipe),text:original,baseline:JSON.stringify(loaded.recipe),
       mode:loaded.recipe ? "form" : "yaml"});
@@ -106,7 +120,9 @@ export async function editor(rawName,project,active,openRun,planCard) {
       return false;
     }
     if (normalize && (!creating || state.text !== original) && result.diff &&
-        !confirm("The form rewrites YAML, including comments. Apply these changes?\n\n"+result.diff)) return false;
+        !await ask("Apply your changes to the YAML?",{body:[h("p",{},"The form writes the whole file again. Comments in it are not kept."),
+          diffView(result.diff)],yes:"Apply changes"})) return false;
+    if (!active()) return false;
     return result;
   }
   function accept(result) {
@@ -147,7 +163,8 @@ export async function editor(rawName,project,active,openRun,planCard) {
       const catalog = !overwrite && await api("GET","/api/recipes");
       if (!active() || ticket !== version) return;
       const shadow = !overwrite && catalog.recipes.some(r=>r.name===target && r.source==="builtin");
-      if (shadow && !confirm("This project copy will hide the built-in "+target+". Continue?")) return;
+      if (shadow && !await ask("Replace the built-in "+target+" here?",
+        {body:h("p",{},"Your copy hides the built-in recipe in this project. Delete your copy to get it back."),yes:"Save my copy"})) return;
       const receipt = await api("PUT","/api/recipes/"+encodeURIComponent(target),{
         text:result.text, new:!overwrite, shadow, expected_revision:overwrite ? loaded.revision : undefined
       });
@@ -155,6 +172,8 @@ export async function editor(rawName,project,active,openRun,planCard) {
       Object.assign(loaded,result,receipt,{source:"project"});
       original = result.text;
       accept(result);
+      unsaved.clear();
+      unsaved = draft("recipe", target);
       if (!overwrite) {
         mine = true;
         creating = false;
@@ -191,6 +210,7 @@ export async function editor(rawName,project,active,openRun,planCard) {
           node.inert=button.disabled=true;
           try {
             const run=await api("POST","/api/runs",{...input,plan_id});
+            unsaved.clear();
             if(active())location.hash="#/run/"+run.run;
           } catch(error) {
             if(active()) {preview.replaceChildren();fail(error.message);}
@@ -210,13 +230,14 @@ export async function editor(rawName,project,active,openRun,planCard) {
     }
   }
   async function remove() {
-    if (saving || !confirm("Delete "+loaded.name+"? Past runs keep their plans.")) return;
+    if (saving || !await ask("Delete "+loaded.name+"?",{body:h("p",{},"The file is removed from recipes/. Past runs keep their plans."),yes:"Delete recipe",danger:true})) return;
     ++version;
     preview.replaceChildren();
     saving=true;
     node.inert=true;
     try {
       await api("DELETE","/api/recipes/"+encodeURIComponent(loaded.name),{expected_revision:loaded.revision});
+      unsaved.clear();
       if (active()) location.hash="#/recipes";
     } catch(error) {if (active()) fail(error.message);}
     finally {saving=false;node.inert=false;}
@@ -225,13 +246,15 @@ export async function editor(rawName,project,active,openRun,planCard) {
     return head(creating ? "New recipe" : loaded.name,
       mine ? "Project recipe · Rename to save a separate copy" : creating ? "New project recipe" : "Built-in recipe · Name your project copy",
       mine ? h("button",{class:"danger",onclick:remove},"Delete") : null,
-      !creating ? h("button",{onclick:() => {
-        if (!changed() || confirm("Leave your edits and use the saved recipe?")) openRun({recipe:loaded.name});
+      !creating ? h("button",{onclick:async () => {
+        if (!changed() || await ask("Use the saved recipe?",{body:h("p",{},"Your edits are not saved yet. They stay here for when you come back."),yes:"Use the saved recipe"})) openRun({recipe:loaded.name});
       }},"Use in a run") : null,
       h("button",{class:"primary",onclick:()=>save()},mine?"Save":"Save as mine"));
   }
-  const reload = h("button",{hidden:!mine,onclick:()=>{
-    if (!changed() || confirm("Discard edits and reload from disk?")) location.reload();
+  const reload = h("button",{hidden:!mine,onclick:async ()=>{
+    if (changed() && !await ask("Reload from disk?",{body:h("p",{},"Your unsaved edits are discarded."),yes:"Discard and reload",danger:true})) return;
+    unsaved.clear();
+    location.reload();
   }},"Reload");
   const node=page(header(),
     h("label",{class:"field"},h("span",{},"Name"),name),
@@ -250,6 +273,7 @@ export async function editor(rawName,project,active,openRun,planCard) {
     update(event);
   });
   paint();
-  if (loaded.error) fail(loaded.error);
+  if (loaded.error && !earlier) fail(loaded.error);
+  if (earlier) status.textContent = "Unsaved changes, kept from before";
   return node;
 }

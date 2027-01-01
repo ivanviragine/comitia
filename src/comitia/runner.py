@@ -53,6 +53,35 @@ class SessionError(ValueError):
         self.code = (result.failure_reason or result.status).value
 
 
+_CALLS = (
+    (re.compile(r"response-(.+)"), "answer from {0}"),
+    (re.compile(r"reply-(\d+)-(.+)"), "answer from {1} to question {n}"),
+    (re.compile(r"lead-(\d+)"), "turn {n} of the lead"),
+    (re.compile(r"closing-lead"), "conclusion of the lead"),
+    (re.compile(r"round-(\d+)-(.+)"), "round {0} turn from {1}"),
+    (re.compile(r"critique-(\d+)-(.+)"), "critique {n} from {1}"),
+    (re.compile(r"v(\d+)"), "revision {0}"),
+    (re.compile(r"claims-(.+)"), "findings from {0}"),
+    (re.compile(r"judge-(.+)"), "recheck by {0}"),
+    (re.compile(r"synthesis"), "sections from the synthesizer"),
+    (re.compile(r"output (.+)"), "result {0}"),
+    (re.compile(r"source contributions"), "some turns of the reused run"),
+)
+
+
+def describe_call(key: str) -> str:
+    """Name a call for a person. The saved keys stay in the JSON report."""
+    # A resume preview can add how many rounds a call may repeat for.
+    name, opening, rounds = key.partition(" (")
+    for pattern, words in _CALLS:
+        if match := pattern.fullmatch(name):
+            parts = match.groups()
+            # Question and critique rounds are numbered from zero in the ledger.
+            number = int(parts[0]) + 1 if parts and parts[0].isdigit() else ""
+            return words.format(*parts, n=number) + opening + rounds
+    return key
+
+
 def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
     messages = []
     for key, call in calls.items():
@@ -65,7 +94,8 @@ def _diagnostics(calls: dict[str, Row], *, anonymous: bool) -> list[str]:
         message = _MESSAGES.get(str(code), _MESSAGES["failed"])
         if gaps := call.get("gaps"):
             message += " " + ", ".join(f"{name} ({reason})" for name, reason in gaps.items())
-        messages.append(message if anonymous else f"{key} · {message}")
+        label = describe_call(key)
+        messages.append(message if anonymous else f"{label[0].upper()}{label[1:]} · {message}")
     return list(dict.fromkeys(messages))
 
 
@@ -140,7 +170,7 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
                 planning.attempts_left(ledger.data["calls"][key], plan.spec.attempts) > 0
                 for key in uncertain
             )
-            names = ", ".join(uncertain) if plan.format != "delphi" else "private estimates"
+            names = ", ".join(map(describe_call, uncertain))
             recovery = (
                 f"Unknown outcome for {names}. {available} of {len(uncertain)} can retry "
                 "within budget. Retrying could duplicate work. Exhausted calls stay missing."
@@ -155,7 +185,7 @@ def _report(run: store.RunFolder, audience: str, plan: planning.Plan) -> dict[st
     if status in {"done", "partial"} and ledger.reusable and plan.source is None:
         actions.append("reuse")
     if status in {"done", "partial"} and "findings" in plan.spec.kinds and run.findings.is_file():
-        actions.extend(["note", "dismiss", "close"])
+        actions.extend(["note", "dismiss", "close", "reopen"])
         if plan.format == "independent" or plan.visibility == "shared":
             actions.append("export")
             if plan.destination:
@@ -1153,9 +1183,13 @@ class Runner:
             if "dismissed" in captured:
                 # snapshot() returned a deep copy. Never edit the source ledger.
                 dismissed = set(captured["dismissed"])
+                reopened = set(captured.get("reopened", ()))
                 for item in self.rows:
                     if item["kind"] == "claims" and item["id"] in dismissed:
                         item["value"]["status"] = "dismissed"
+                    elif item["kind"] == "claims" and item["id"] in reopened:
+                        item["value"].update(status="open", dismissal=None)
+                        item["value"].pop("closure", None)
             if "outcome" in captured:
                 review.restore(self)
                 self.synthesize(empty_claims=empty_claims)
@@ -1256,7 +1290,7 @@ def execute(
             if runner.failures:
                 if runner.plan.format == "delphi":
                     runner.failures = ["missing estimates or outputs"]
-                reason = "Missing: " + ", ".join(runner.failures)
+                reason = "Missing: " + ", ".join(map(describe_call, runner.failures))
         except locking.WaitCancelledError as exc:
             return _stop_at_handoff(run, str(exc) or "Stopped")
         except PauseError as exc:

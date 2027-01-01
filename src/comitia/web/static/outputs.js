@@ -1,4 +1,4 @@
-import {h, toast} from "./ui.js";
+import {h, ask, toast} from "./ui.js";
 import {choose, field, kinds, validId} from "./settings.js";
 
 const sources = {
@@ -33,9 +33,9 @@ export function outputEditor(spec, repaint) {
   }
   function row(name) {
     const out = outputs[name];
-    function change(source,type) {
+    async function change(source,type) {
       const extra = out.grouping || out.template || out.fields;
-      if (extra && !confirm("Changing this result removes its grouping, template or custom fields. Continue?")) return repaint();
+      if (extra && !await ask("Change "+name+"?",{body:h("p",{},"Its grouping, template or custom fields will be removed."),yes:"Change"})) return repaint();
       outputs[name]={source,type,...(name===primary ? {primary:true} : {})};
       if (type === "custom") outputs[name].fields={body:"string"};
       repaint();
@@ -60,8 +60,8 @@ export function outputEditor(spec, repaint) {
       h("div",{class:"row spread"},h("strong",{},name),
         h("label",{class:"check"},h("input",{type:"radio",name:"primary",checked:name===primary,
           onchange:()=>{mark(name);repaint();}})," Primary"),
-        h("div",{class:"row"},h("button",{onclick:rename},"Rename result"),h("button",{disabled:names.length<2,onclick:()=>{
-          if (!confirm("Remove "+name+"?")) return;
+        h("div",{class:"row"},h("button",{onclick:rename},"Rename result"),h("button",{disabled:names.length<2,onclick:async ()=>{
+          if (!await ask("Remove "+name+"?",{yes:"Remove",danger:true})) return;
           delete outputs[name];
           if (name === primary) mark(Object.keys(outputs)[0]);
           repaint();

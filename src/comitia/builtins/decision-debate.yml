@@ -1,3 +1,4 @@
+description: Weigh a proposal against keeping what you have. Two sides argue, then the lead decides.
 participants:
   claude:
     tool: claude

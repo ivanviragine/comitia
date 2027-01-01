@@ -1,3 +1,4 @@
+description: Review a small change, such as docs, tests or a minor fix.
 participants:
   correctness:
     tool: codex

@@ -1,3 +1,4 @@
+description: Have one agent question another about a plan or change until the issues are clear.
 participants:
   claude:
     tool: claude

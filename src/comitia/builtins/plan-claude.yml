@@ -1,3 +1,4 @@
+description: Check a plan for gaps, risks and contradictions before you build it. Uses Claude Code.
 participants:
   reviewer:
     tool: claude
