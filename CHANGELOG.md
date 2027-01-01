@@ -14,6 +14,13 @@
 * Resume interrupted runs, recheck findings against revised material and produce new outputs from permitted evidence in a sealed exchange.
 * Inspect provider access, session limits and shared quota before approval. Use `comitia --version` to check the installed version and `comitia setup --skill-only` to install the discussion skill while preserving local edits.
 
+## [2.8.1](https://github.com/ivanviragine/comitia/compare/v2.8.0...v2.8.1) (2027-01-01)
+
+
+### Documentation
+
+* lead the README with what Comitia does for you ([#84](https://github.com/ivanviragine/comitia/issues/84)) ([0332ed5](https://github.com/ivanviragine/comitia/commit/0332ed5df269f1d348b26bd36e188295967a5724))
+
 ## [2.8.0](https://github.com/ivanviragine/comitia/compare/v2.7.0...v2.8.0) (2027-01-01)
 
 
