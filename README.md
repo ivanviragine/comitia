@@ -2,6 +2,10 @@
 
 **Get your AI tools to discuss it before you decide.**
 
+https://github.com/user-attachments/assets/b8b76e97-05fe-4b5e-aaf3-c0b3f549b02b
+
+<p align="center"><sub>The real app and commands on a sample project. The AI answers are scripted, and waiting time and output are shortened.</sub></p>
+
 Ask one AI a hard question and you get one confident answer. Ask a second one and it may say the opposite. Then you're copying answers from window to window to find out why.
 
 Comitia puts them in one conversation. They answer side by side, read each other's answers and tell you where they disagree. You can step in at any point, and the decision stays yours.
