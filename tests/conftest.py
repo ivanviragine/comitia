@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from crossby.api import (
@@ -112,6 +113,33 @@ class Project:
             }
         )
         return folder, runner.execute(folder, ask=ask), ask
+
+
+@pytest.fixture
+def setup_checks(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Keep setup tests independent of the developer's CLIs and account settings."""
+    shared = Mock(spec=["inspect_setup", "format_setup"])
+    shared.inspect_setup.return_value = {
+        "product": "comitia",
+        "platform": "Windows",
+        "python": "3.14.0",
+        "git": {"status": "not_installed", "version": None},
+        "github": "unchecked",
+        "features": {
+            "skills": {"state": "available", "detail": "Project skills can be installed."},
+            "AI recipes": {"state": "blocked", "detail": "Install a supported CLI."},
+        },
+        "tools": {
+            "codex": {
+                "binary": "codex",
+                "status": "not_installed",
+                "install": {"url": "https://github.com/openai/codex"},
+            }
+        },
+    }
+    shared.format_setup.return_value = "Windows · AI recipes blocked"
+    monkeypatch.setattr(host, "import_module", Mock(return_value=shared))
+    return shared
 
 
 @pytest.fixture

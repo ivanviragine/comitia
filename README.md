@@ -10,32 +10,157 @@ Comitia runs human and AI discussions from YAML recipes. Use a second opinion, a
 
 ## First run
 
-Comitia 2 requires Python 3.11 or later. Install it with [uv](https://docs.astral.sh/uv/) and check the version.
+[Copy the suite install prompt](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#install-with-an-assistant) · [AI CLI downloads and sign-in commands](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#choose-an-ai-cli)
+
+<details>
+<summary>Ask a coding assistant to install Comitia</summary>
+
+```text
+Set up Comitia for this project. Check my platform, existing tools and PATH.
+If missing, show the plan and ask before running this command.
+uv tool install comitia
+Verify comitia --version and check its help for available setup checks.
+If my workflow needs AI, help me choose one supported CLI and show its
+official install command. Let me sign in privately. Ask before changing
+project files, enabling hooks, querying accounts or making model calls.
+```
+
+</details>
+
+For a single AI agent, [Codex CLI](https://github.com/openai/codex#installing-and-running-codex-cli)
+and [Claude Code](https://code.claude.com/docs/en/quickstart) are two options.
+Use an account with access to the model you choose.
+
+Comitia requires **Python 3.11+**. [uv](https://docs.astral.sh/uv/) installs the
+[Crossby](https://github.com/ivanviragine/crossby) library with Comitia. Install
+the coding tools your recipe calls separately.
 
 ```sh
 uv tool install comitia
 comitia --version
 ```
 
-Check that the command prints a 2.x version, such as `comitia 2.0.0`. If you already use 0.x, [back up your projects and migrate your settings](#upgrading-from-0x) before running `uv tool upgrade comitia`. For a source install, run `uv tool install .` from the root of your checkout.
+If you already use 0.x,
+[back up your projects and migrate your settings](#upgrading-from-0x) before
+running `uv tool upgrade comitia`. For a source install, run `uv tool install .`
+in the checkout. To keep an existing tool installation, use
+`uv sync --locked --extra dev` there and activate the environment with
+`source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`).
 
-To keep an existing 0.x tool installation available, run `uv sync --locked --extra dev` in the checkout and activate its environment with `source .venv/bin/activate` (PowerShell `.venv\Scripts\Activate.ps1`). Check `comitia --version` again, then change to your project root and [migrate your settings](#upgrading-from-0x) before setup.
+### Check this machine
 
-To install the optional `discuss` skill, use `comitia setup`. Add `--preview` to see which files it would write. Existing skills with local edits stay in place unless you add `--force`. To retire rules from earlier versions, preview with `comitia setup --remove-rules --preview` and remove with `comitia setup --remove-rules`.
+Setup checks are available from Comitia 2.8.0 with Crossby 0.99.0. Follow the
+[Crossby suite instructions](https://github.com/ivanviragine/crossby#set-up-all-four-tools)
+to install all four tools together. Comitia uses the Crossby library in its
+own Python environment. Upgrading a separate `crossby` command leaves that
+library unchanged.
 
-See [host setup and approvals](docs/hosts.md) for host-specific instructions. Run `comitia --version` or `comitia -V` to see the installed version, including any release candidate suffix. Both work outside a project.
-
-[Crossby](https://github.com/ivanviragine/crossby) runs participants through your coding tools. Each uses its configured account and billing. In Codex, invoke the skill with `$discuss`. In Claude Code or Antigravity CLI, use `/discuss`. For example, ask “Have two people challenge the rollout plan in decision.md. Show me the plan before running it.”
-
-Run `comitia recipe list --details` to see the primary output and missing tools. For single-tool findings use `comitia check plan-codex --material PLAN.md`, `plan-claude` or `plan-antigravity` (the `agy` CLI). The check previews the chosen tool, material and permissions. A multi-tool recipe keeps its declared reviewers. For managed code review with challenge rounds, see [Magoo](https://github.com/ivanviragine/magoo-pr).
-
-The first example needs Claude Code installed and signed in. You can also use human participants without a model account.
+From the project folder, run either check without installing skills.
 
 ```sh
-comitia run second-opinion --goal "What assumption should we test first?"
+comitia setup --check
+comitia setup --check --accounts
 ```
 
-Comitia shows the plan and starts the run. Use `comitia check` instead of `run` for a preview. For an optional confirmation before starting, set `approval: strict` in `.comitia.yml`. You can also run `comitia ui` and follow the [browser walkthrough](docs/web-experience/WALKTHROUGH.md).
+The first checks local CLI versions, platform support, Git and GitHub CLI.
+The second also queries supported account services and GitHub for sign-in
+signals. Neither starts a model. OpenCode needs a manual provider check.
+Review each feature in the report. A successful check can still list blocked
+features. The browser offers the local check under **Setup → Check prerequisites**. Expand
+**AI command versions and downloads** for official installer links.
+
+Routine setup checks for executables on `PATH`. The explicit check also
+runs `--version` on AI clients, which can initialize their local caches.
+
+To set up all four projects together in a coordinated installation, preview
+with `crossby setup --suite --tool codex --check`. Replace `--check` with
+`--yes` to install project skills. Add `--register-wade` to request WADE
+personal registration separately. You can still run Comitia without skills.
+
+### Choose a recipe you can run
+
+You can list recipes, edit them in `comitia ui` and read saved reports without
+an AI login. For an AI run, make **every selected tool** available on the
+launcher's `PATH`. Sign in or configure provider credentials in each CLI and
+check access to the chosen model. A desktop login alone may leave the CLI
+signed out. Each call uses that tool's account and may incur charges.
+
+| Built-in recipes | Required CLIs |
+| --- | --- |
+| `plan-codex` | Codex (`codex`) |
+| `plan-antigravity` | Antigravity CLI (`agy`) |
+| `second-opinion`, `message-test`, `plan-claude` | Claude Code (`claude`). `message-test` also needs [two persona folders](#choose-a-built-in-recipe). |
+| `discussion`, `brief`, `human-council` | `claude` and `codex`. The council has a human chair and two AI participants. |
+| `prd-review`, `deep-review` | `claude` and `agy` |
+| `pr-review`, `pr-review-light`, `decision-debate` | `claude`, `codex` and `agy` |
+
+Run `comitia recipe list --details` to see missing tools. With Claude Code,
+preview a question from your project folder.
+
+```sh
+comitia check second-opinion --goal "What assumption should we test first?"
+```
+
+`check` verifies the plan and [tool restrictions](#access-and-providers)
+without asking a model. A passing check cannot confirm login, model entitlement
+or remaining quota. Review the plan before using the printed run command.
+**By default, `run` starts immediately**, including with a legacy
+`approval: host` setting. Set `approval: strict` in `.comitia.yml` for
+confirmation in a terminal or on the page.
+
+For a plan document, try `comitia check plan-codex --material PLAN.md` or
+substitute `plan-claude` or `plan-antigravity`. For managed code review with
+challenge rounds, see [Magoo](https://github.com/ivanviragine/magoo-pr).
+
+**No AI account yet?** Save this as `recipes/human.yml` in a new project folder.
+
+```yml
+participants:
+  reader: {human: true}
+exchange: {type: independent}
+outputs:
+  answer: {type: responses, source: participants}
+```
+
+Run `comitia check human --goal "What should we test?"`. The plan should show
+zero model sessions. The printed command starts a run that waits for your
+[human reply](#run-a-recipe-and-follow-through).
+
+### Optional tools and storage
+
+- Run history needs a writable `~/.comitia` or `COMITIA_HOME`. Use the same
+  project folder and store when switching between the CLI, skill and browser.
+- A goal or local file can be used outside Git. For `--diff`, use Git in a
+  checkout with a nonempty range. For `--pr`, install [GitHub CLI](https://cli.github.com/),
+  check `gh auth status` and select a repository you can read. Posting a review
+  requires additional permission. Check out the PR head if agents will read
+  other files in the checkout.
+- For the Python API, install `comitia` in the interpreter's environment.
+  `uv tool install` keeps the command in a separate environment.
+
+### Optional discuss skill
+
+The host that runs `discuss` can differ from the participants. For example,
+a Codex session can run a Claude recipe if the host can execute `comitia` and
+`claude` has access. Preview project writes with `comitia setup --preview`.
+Use `comitia setup --host codex` for just that host or omit `--host` for all.
+Edited copies stay in place unless you use `--force`. The browser's Setup
+action targets Claude Code only. See [host paths and legacy rule removal](docs/hosts.md).
+
+Reload the host. In Codex use `$discuss`. In Claude Code or Antigravity CLI use
+`/discuss`. Try “Have two people challenge the rollout plan in decision.md.
+Show me the plan before running it.”
+
+### Browser and platform support
+
+Run `comitia ui` or `comitia ui --no-open` and open the private URL in a browser
+that can reach the local server. The CLI and browser work without the skill.
+Sending a chat message can start model calls. See the [browser walkthrough](docs/web-experience/WALKTHROUGH.md).
+
+The browser runs on macOS and Linux. Ubuntu CI covers Python 3.11
+and 3.14 and includes browser tests. Native Windows CI checks Python 3.14
+startup, records, locking, workers, shell commands and recipe file operations.
+Full Windows browser journeys, WSL and live provider access are unverified.
 
 The browser opens on **New chat**. Choose the agents, write a message and press Enter. They answer side by side, read each other’s answers and wait for your next message. Pick names in **To** or start with `@name` to ask only some of them. You can write ahead while they work, stop them, and attach files, a pull request or a Git range. Every chat is a saved run.
 

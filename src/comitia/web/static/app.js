@@ -487,6 +487,49 @@ async function viewRecipe(mine,rawName) {
 
 /* ---------------- setup ---------------- */
 
+function prerequisites() {
+  const result = h("div", { class: "stack", role: "status" });
+  const check = h("button", { type: "button" }, "Check prerequisites");
+  check.addEventListener("click", async () => {
+    check.disabled = true;
+    result.replaceChildren("Checking local tools…");
+    try {
+      const { platform, python, git, github, features, tools } = await api("POST", "/api/setup/check", {});
+      const colors = { available: "good", limited: "warn", blocked: "bad" };
+      result.replaceChildren(
+        h("h3", {}, `${platform} · Python ${python}`),
+        h("p", { class: "small" }, git.version || `Git ${git.status.replaceAll("_", " ")}`,
+          " · GitHub CLI ", github.replaceAll("_", " ")),
+        h("dl", { class: "kv" }, Object.entries(features).map(([name, feature]) => [
+          h("dt", {}, name[0].toUpperCase() + name.slice(1)),
+          h("dd", {}, h("span", { class: `tag ${colors[feature.state] || ""}` }, feature.state), " ", feature.detail),
+        ])),
+        h("details", {}, h("summary", {}, "AI command versions and downloads"),
+          h("dl", { class: "kv small inset" }, Object.values(tools).map(tool => [
+            h("dt", {}, h("code", {}, tool.binary)),
+            h("dd", {}, [tool.version, tool.status.replaceAll("_", " "),
+              tool.minimum && `minimum ${tool.minimum}`].filter(Boolean).join(" · "),
+              tool.install?.url?.startsWith("https://") && [" · ",
+                h("a", { href: tool.install.url, target: "_blank", rel: "noopener noreferrer" },
+                  `${tool.binary} installation guide`)],
+              tool.install?.note && h("div", { class: "hint" }, tool.install.note)),
+          ]))),
+      );
+    } catch (error) {
+      result.replaceChildren(h("p", { class: "error" }, error.message));
+    } finally {
+      check.disabled = false;
+    }
+  });
+  return h("section", { class: "card stack" },
+    h("h2", {}, "What works here"),
+    h("p", { class: "muted" }, "Check this platform and local commands without installing skills or starting a model."),
+    check, result,
+    h("p", { class: "hint" }, "For sign-in signals, run ", h("code", {}, "comitia setup --check --accounts"),
+      " in a terminal. Use ", h("code", {}, "comitia recipe list --details"), " to check the tools each recipe needs."),
+  );
+}
+
 async function viewSetup(mine) {
   const project = await loadPage("GET", "/api/project?tools=skip");
   if (mine !== view) return;
@@ -496,12 +539,12 @@ async function viewSetup(mine) {
   const mark = (ok, yes, no) => h("p", { class: `mark-line ${ok ? "ok" : "todo"}` }, icon(ok ? "check" : "close"), h("span", {}, ok ? yes : no));
   const result = h("div", {});
   const button = h("button", { class: configured ? "" : "primary", type: "button" },
-    configured ? "Set up again" : "Set up Claude Code here");
+    configured ? "Check skill again" : "Install discuss for Claude Code");
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
       const plan = await api("POST", "/api/setup/preview", {});
-      if (plan.changes.length && !await ask("Set up Claude Code here?",
+      if (plan.changes.length && !await ask("Install discuss for Claude Code here?",
         { body: h("ul", { class: "small" }, plan.changes.map((change) => h("li", {}, change))), yes: "Apply" })) {
         button.disabled = false;
         return;
@@ -512,7 +555,7 @@ async function viewSetup(mine) {
         button.disabled = false;
         return;
       }
-      toast(changes.length ? "Claude Code is set up" : "Already set up; nothing changed");
+      toast(changes.length ? "Installed the discuss skill" : "The discuss skill is current");
       route();
     } catch (error) {
       button.disabled = false;
@@ -521,6 +564,7 @@ async function viewSetup(mine) {
   });
   show(mine, page(
     head("Setup", project.root),
+    prerequisites(),
     h("section", { class: "card stack" },
       h("h2", {}, "Use it from Claude Code"),
       h("p", { class: "muted" }, "Ask Claude Code to review a document or convene a panel. Check the plan before starting."),
@@ -532,7 +576,7 @@ async function viewSetup(mine) {
     ),
     h("section", { class: "card stack" },
       h("h2", {}, "This page"),
-      mark(project.can_approve, "You can start runs here.", "This page is read-only."),
+      mark(project.can_approve, "You can request runs here. Each plan checks its tools.", "This page is read-only."),
       h("dl", { class: "kv" },
         h("dt", {}, "Project"), h("dd", {}, h("code", {}, project.root)),
         h("dt", {}, "Runs are kept in"), h("dd", {}, h("code", {}, project.store)),

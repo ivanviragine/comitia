@@ -189,6 +189,27 @@ def test_denied(browser_page):
     assert not service.runs()["runs"]
 
 
+def test_check_prerequisites_before_installing_skills(browser_page, project, setup_checks):
+    page, _, _ = browser_page
+    page.get_by_role("link", name="Setup").click()
+    page.get_by_role("button", name="Check prerequisites").click()
+    expect(page.locator("#stage")).to_contain_text("Install a supported CLI.")
+    expect(page.locator("#stage")).to_contain_text("Windows · Python 3.14.0")
+    expect(page.locator("#stage")).to_contain_text("GitHub CLI unchecked")
+    page.get_by_text("AI command versions and downloads", exact=True).click()
+    expect(page.locator("#stage")).to_contain_text("not installed")
+    vendor = page.get_by_role("link", name="codex installation guide")
+    expect(vendor).to_have_attribute("href", "https://github.com/openai/codex")
+    expect(vendor).to_have_attribute("rel", "noopener noreferrer")
+    assert not (project.root / ".claude").exists()
+    page.get_by_role("button", name="Install discuss for Claude Code").click()
+    confirm(page)
+    expect(page.locator("#stage")).to_contain_text("The current discuss skill is installed.")
+    setup_checks.inspect_setup.assert_called_once_with(
+        project.root, product="comitia", accounts=False, versions=True
+    )
+
+
 def test_stale_reads(browser_page):
     page, service, _ = browser_page
     start_chair(page, service)

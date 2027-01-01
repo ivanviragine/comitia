@@ -2,6 +2,10 @@
 
 Run `comitia setup --preview` to see the skill files Comitia would write. Run `comitia setup` to install them. An existing customized copy stays in place unless you add `--force`. Use `--host NAME` to choose one tool.
 
+Both commands include Crossby's local prerequisite checks. Choose **Setup → Check prerequisites** in the browser for a read-only check, or use `comitia setup --check` in a terminal. Add `--accounts` to the terminal check to query sign-in signals. Using `--accounts` alone with `setup` also installs the skills. A missing tool, login or compatible Crossby checker leaves skill installation available. The browser installs only the Claude Code skill.
+
+For automation, `comitia setup --check --json` prints the report directly. A completed inspection returns zero even when individual features are blocked. Inspect each entry under `features` for its `state` and `detail`. When the check itself fails, the command returns 1 and the JSON has an `error`. Preview and installation add a `prerequisites` field to their existing JSON. Legacy rule removal skips diagnostics.
+
 | Host | Project skill |
 | --- | --- |
 | `claude` | `.claude/skills/discuss/SKILL.md` |

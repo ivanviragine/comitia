@@ -336,6 +336,21 @@ def test_startup_and_setup_skip_all_editor_probes(server, monkeypatch):
     assert call(server, "/api/recipes")[1]["recipes"]
 
 
+def test_setup_checks_are_local_and_separate_from_skills(server, project, setup_checks):
+    path = "/api/setup/check"
+    assert call(server, path, method="POST", headers={"X-Comitia-Token": "wrong"})[0] == 401
+    setup_checks.inspect_setup.assert_not_called()
+    status, report = call(server, path, method="POST", body={"accounts": True})
+    assert status == 200 and report == setup_checks.inspect_setup.return_value
+    setup_checks.inspect_setup.assert_called_once_with(
+        project.root, product="comitia", accounts=False, versions=True
+    )
+    assert not (project.root / ".claude").exists()
+    setup_checks.inspect_setup.side_effect = OSError("private")
+    status, report = call(server, path, method="POST", body={})
+    assert status == 503 and "private" not in report["error"]
+
+
 def test_blocked_directory_allows_navigation_and_limits_retries(server, project, monkeypatch):
     import os
     from concurrent.futures import ThreadPoolExecutor

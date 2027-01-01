@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 from collections.abc import Sequence
-from importlib import resources
+from importlib import import_module, resources
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,31 @@ INSTALL_HELP = (
 
 class HostError(Exception):
     """The skill or legacy configuration cannot be read or written."""
+
+
+def prerequisites(
+    root: Path, *, accounts: bool = False, versions: bool = True
+) -> tuple[dict[str, Any], str]:
+    """Ask the Crossby library in this environment. A host doesn't select recipe tools."""
+    try:
+        shared = import_module("crossby.prerequisites")
+    except ModuleNotFoundError as exc:
+        if exc.name != "crossby.prerequisites":
+            raise
+        message = (
+            "Prerequisite checks require a newer Crossby library in Comitia's environment. "
+            "Upgrade Comitia with its dependencies or install the matching suite builds."
+        )
+    else:
+        try:
+            report = shared.inspect_setup(
+                root, product="comitia", accounts=accounts, versions=versions
+            )
+            return report, shared.format_setup(report)
+        except (OSError, RuntimeError, ValueError):
+            # A diagnostic failure must neither reveal provider output nor block local skills.
+            message = "Crossby could not check prerequisites. Retry comitia setup --check."
+    return {"product": "comitia", "error": message}, message
 
 
 def on_path() -> bool:

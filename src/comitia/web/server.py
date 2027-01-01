@@ -78,6 +78,7 @@ _ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         re.compile(r"/api/project"),
         lambda s, a, p: s.project(include_tools=_query(p, "tools") != "skip"),
     ),
+    ("POST", re.compile(r"/api/setup/check"), lambda s, a, p: s.check_setup()),
     ("POST", re.compile(r"/api/setup/preview"), lambda s, a, p: s.setup(preview=True)),
     ("POST", re.compile(r"/api/setup"), lambda s, a, p: s.setup()),
     ("GET", re.compile(r"/api/recipes"), lambda s, a, p: s.recipes()),
