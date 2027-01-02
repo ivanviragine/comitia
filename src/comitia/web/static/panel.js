@@ -155,8 +155,8 @@ export function composer(data, request, a, draft, action, seats) {
     field.setAttribute("aria-label", closing ? final : "Question");
     field.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
     field.placeholder = closing ? "Write your " + final.toLowerCase() + "…" : solo ? "Ask a question…" : "Ask a question, or type @ to choose someone…";
-    switchMode.textContent = closing ? "Back to question" : solo ? "Close consultation" : "Close panel";
-    send.textContent = closing ? "Approve " + final.toLowerCase() : "Approve and ask";
+    switchMode.textContent = closing ? "Back to question" : solo ? "End consultation" : "End discussion";
+    send.textContent = closing ? "Approve " + final.toLowerCase() : "Ask";
     send.disabled = !valid();
     draft.save({text:field.value,other,to:[...targets],closing});
   }

@@ -47,7 +47,7 @@ export function requestView(data, { chair }) {
   if (!read) {
     return h("details", { class: "card fold", open: true }, h("summary", {}, title), h("pre", { class: "material" }, raw));
   }
-  const seats = faces([...new Set(read.turns.map((turn) => turn.role))].map((id) => ({ id, icon: data.icons?.[id] })));
+  const seats = faces([...new Set(read.turns.map((turn) => turn.role))].map((id) => ({ id, icon: data.icons?.[id], tool: data.tools?.[id] })));
   return h("section", { class: "card stack request" },
     h("h2", {}, title),
     read.goal ? h("div", { class: "goal" }, prose(read.goal)) : null,

@@ -128,7 +128,7 @@ def test_a_chat_keeps_the_name_and_instructions_of_an_agent_with_an_icon():
     assert drawn["claude"].model_copy(update={"icon": None}) == plain["claude"]
 
 
-def test_your_turn_shows_the_icons_of_the_people_it_names(project):
+def test_your_turn_shows_the_icons_and_tools_of_the_people_it_names(project):
     text = PANEL.replace("lead: {tool: claude", "lead: {human: true").replace(
         "a: {tool: claude}", "a: {tool: claude, icon: tester}"
     )
@@ -136,4 +136,5 @@ def test_your_turn_shows_the_icons_of_the_people_it_names(project):
     assert runner.execute(run, ask=Responses())["status"] == "waiting"
     view = web.Service(project.root, can_approve=False).run(str(run.id))
     assert view["icons"] == {"a": "tester", "b": None}
+    assert view["tools"] == {"a": "claude", "b": "claude"}
     assert "plan" not in view and "roster" not in view

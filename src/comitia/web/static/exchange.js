@@ -7,7 +7,7 @@ import {conversation} from "./panel.js";
  * turn the roster is withheld, so `ids` names the people, the lead first.
  */
 export function seatsOf(data, ids = []) {
-  const roster = data.roster?.length ? data.roster : ids.map(id => ({id, icon: data.icons?.[id]}));
+  const roster = data.roster?.length ? data.roster : ids.map(id => ({id, icon: data.icons?.[id], tool: data.tools?.[id]}));
   const spec = data.plan?.spec?.participants || {};
   return {
     ...faces(roster.map(s => ({...s, icon: spec[s.id]?.icon ?? s.icon})), data.plan?.lead ?? ids[0]),

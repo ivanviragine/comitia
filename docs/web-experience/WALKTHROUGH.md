@@ -40,8 +40,8 @@ A chat covers one person and their agents. Use a panel recipe when the roles, th
 
 1. Choose **New run → I’ll lead**. Give the panel a goal and optionally select files, a pull request or a Git range. A compatible project copy of `human-council` takes precedence over the built-in.
 2. Choose **Show the plan**. Review the source, roles, access and limits. A check starts no models. **Approve and run** starts that plan. A change to checked inputs requires a new check. If you are the only person in it, the panel opens as a chat.
-3. With more than one person, the run page hands each turn to the person it is for. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Approve and ask**, or Ctrl+Enter (⌘+Enter on a Mac), spends one question for the selected set. A mention in the body does not invite someone.
-4. Choose **Close panel** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
+3. With more than one person, the run page hands each turn to the person it is for. Select people in **To**. Typing a leading `@` offers completions. Press Enter on a unique match or choose a suggestion. Remove a selection by activating it again. **Ask**, or Ctrl+Enter (⌘+Enter on a Mac), spends one question for the selected set. A mention in the body does not invite someone.
+4. Choose **End discussion** to finish early. At the question limit, enter only a closing answer or decision. Approve it and reopen the run under **Runs** to see the primary result and its author.
 
 Shared replies reach peers on later turns. Directed replies remain private to their intended audience during the exchange. A published transcript can include them for the owner. A human turn shows the goal, instructions and evidence for that role. Open **Exact request** to read the unedited text. Use only the permitted evidence.
 
