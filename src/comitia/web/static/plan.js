@@ -20,7 +20,7 @@ const PRODUCES = {
 };
 export const produces = (type) => PRODUCES[type] || `a ${type}`;
 
-export function planCard(result, { onApprove, origin }) {
+export function planCard(result, { onApprove, origin, standIn }) {
   const { plan, names } = result;
   const refused = plan.refusals.length > 0;
   const button = h("button", { class: "primary", type: "button", disabled: refused || !result.can_approve },
@@ -40,7 +40,8 @@ export function planCard(result, { onApprove, origin }) {
       h("div", {}, h("h2", {}, "The plan"),
         h("p", { class: "hint" }, plan.recipe, " · ", origin === "project" ? "Project recipe" : "Built-in recipe")),
       h("code", { class: "muted", title: "This approval holds for exactly this plan" }, plan.plan_id)),
-    refused ? h("div", { class: "error" }, list("This plan is refused, and nothing will run:", plan.refusals)) : null,
+    refused ? h("div", { class: "error" }, list("This plan is refused, and nothing will run:", plan.refusals),
+      standIn ? h("button", { type: "button", onclick: standIn.use }, `Use ${standIn.name} instead`) : null) : null,
     (result.warnings || []).map((warning) => h("div", { class: "notice" }, warning)),
     (plan.warnings || []).length ? h("div", { class: "notice" }, list("Before you approve:", plan.warnings)) : null,
     plan.goal ? h("div", { class: "goal" }, prose(plan.goal)) : null,

@@ -18,6 +18,7 @@ from typing import Any
 import typer
 import yaml
 from crossby import api
+from crossby.api import AIToolID
 
 from comitia import (
     __version__,
@@ -30,6 +31,7 @@ from comitia import (
     records,
     runner,
     service,
+    standin,
     store,
 )
 from comitia.settings import Approval, SettingsError
@@ -150,14 +152,20 @@ def resolve(
     as_json: bool,
     origin: str | None = None,
     launch_key: str | None = None,
+    stand_in: AIToolID | None = None,
 ) -> tuple[plan.Plan, plan.Inputs]:
     root = cli._root()
     paths = cli._material(root, material, diff, pr, as_json=as_json)
     try:
+        spec = service.load(root, ref)
+        if stand_in is not None:
+            spec, note = standin.apply(spec, stand_in)
+            if note:
+                typer.echo(note, err=True)
         return service.check(
             root,
             ref,
-            service.load(root, ref),
+            spec,
             paths,
             goal=goal,
             origin=origin,
@@ -203,6 +211,15 @@ def _run_argv(cmd: list[str]) -> list[str]:
     return [*map(_windows_word, cmd), "--windows-args"]
 
 
+def _stand_in_hint(recipe: str) -> str:
+    """Say how to run a refused recipe with a tool this computer has."""
+    spec = service.load(cli._root(), recipe)
+    other = standin.suggest(spec) if standin.vacant(spec) else None
+    if other is None:
+        return ""
+    return f"\nTo let {standin.name(other)} take the missing places, add --stand-in {other.value}"
+
+
 @app.command()
 def check(
     recipe: str,
@@ -216,16 +233,20 @@ def check(
     as_json: bool = cli.JSON,
     origin: str | None = None,
     launch_key: str | None = None,
+    stand_in: AIToolID | None = cli.STAND_IN,
 ) -> None:
     """Resolve and show the exact work and access requested."""
     p, i = resolve(
-        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key
+        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key,
+        stand_in,
     )
     text = plan.render(p, i.instructions)
     if p.refusals:
-        cli._out(as_json, p.preview(), text)
+        cli._out(as_json, p.preview(), text + _stand_in_hint(recipe))
         raise typer.Exit(cli.EXIT_REFUSED)
     cmd = ["comitia", "run", recipe]
+    if stand_in is not None:
+        cmd += ["--stand-in", stand_in.value]
     for item in p.material:
         cmd += ["--material", item.path]
     cmd += ["--plan", p.plan_id]
@@ -283,11 +304,12 @@ def consult(
     goal: str | None = cli.GOAL,
     material: list[Path] | None = cli.MATERIAL,
     as_json: bool = cli.JSON,
+    stand_in: AIToolID | None = cli.STAND_IN,
 ) -> None:
     """Check a consultation or panel. Execute with the printed run command."""
     if service.load(cli._root(), recipe).exchange.type not in {"consultation", "panel"}:
         raise plan.PlanError("Expected a panel or consultation recipe")
-    check(recipe, material, None, None, goal, None, None, "{}", as_json)
+    check(recipe, material, None, None, goal, None, None, "{}", as_json, stand_in=stand_in)
 
 
 def launch(
@@ -336,6 +358,7 @@ def run(
     as_json: bool = cli.JSON,
     origin: str | None = None,
     launch_key: str | None = None,
+    stand_in: AIToolID | None = cli.STAND_IN,
     windows_args: bool = typer.Option(False, "--windows-args", hidden=True),
 ) -> None:
     """Run a recipe directly. Use --plan to match an earlier check."""
@@ -352,10 +375,12 @@ def run(
         except UnicodeError:
             cli._fail("Invalid Windows arguments. Repeat comitia check.", as_json=as_json)
     p, i = resolve(
-        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key
+        recipe, material, diff, pr, goal, prior, source, params, as_json, origin, launch_key,
+        stand_in,
     )
     if p.refusals:
-        cli._fail(plan.render(p, i.instructions), code=cli.EXIT_REFUSED, as_json=as_json)
+        text = plan.render(p, i.instructions) + _stand_in_hint(recipe)
+        cli._fail(text, code=cli.EXIT_REFUSED, as_json=as_json)
     checked = plan.checked_plan(p, plan_id) if plan_id is not None else p
     if checked is None:
         cli._fail(

@@ -52,7 +52,7 @@ For managed code reviews with independent challenge rounds, suggest Magoo when i
 
 When a person wants to chat with several agents, chair or observe, offer `comitia ui`. It opens on **New chat**, where they pick the agents and write. Each chat is a saved run, so `comitia report RUN` reads it. Under **New run**, **I’ll lead** uses the resolved human-council recipe. **Let them discuss** uses the resolved discussion recipe. **Use a recipe** keeps the other choices available. Only confirmed recipients in **To** answer. A person must supply human turns and closing words. Never reconstruct a private draft, guess an estimate or resubmit a queued reply.
 
-Use **Recipes** to configure roles, visibility, limits, access, outputs and one optional synthesizer. Review the YAML and any normalization diff. **Save and check** verifies the saved revision and starts no model. Choose **Run now** to start directly. Do not grant a tool wider access to get past a refusal. A published record can include private directed replies for its owner.
+Use **Recipes** to configure roles, visibility, limits, access, outputs and one optional synthesizer. Review the YAML and any normalization diff. **Save and check** verifies the saved revision and starts no model. Choose **Run now** to start directly. Do not grant a tool wider access to get past a refusal. When a plan is refused only because a tool is not installed, offer the person `--stand-in TOOL` with a tool they have. A published record can include private directed replies for its owner.
 
 ## Author a custom recipe
 

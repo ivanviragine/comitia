@@ -140,6 +140,7 @@ function ago(iso) {
 }
 
 const countOf = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const list = (names) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names.at(-1);
 const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1).replaceAll("_", " ");
 
 const STATUS = {
@@ -182,6 +183,6 @@ function head(title, sub, ...actions) {
 }
 
 export {
-  h, icon, ask, modal, diffView, offline, toast, when, ago, elapsed, countOf, sentence, materialLabel, modelText, statusTag,
+  h, icon, ask, modal, diffView, offline, toast, when, ago, elapsed, countOf, list, sentence, materialLabel, modelText, statusTag,
   copyButton, page, head,
 };

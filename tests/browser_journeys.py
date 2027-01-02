@@ -961,7 +961,7 @@ def test_editor_shadows_builtin_at_current_address(browser_page, project):
     page, _, _ = browser_page
     page.goto(page.url.split("#")[0] + "#/recipe/discussion")
     page.get_by_label("Name", exact=True).wait_for(timeout=30_000)
-    for block in ["file_edits", "shell_writes"]:
+    for block in ["Editing files", "Writing files through commands"]:
         control = page.get_by_role("checkbox", name=block)
         expect(control).to_be_checked()
         expect(control).to_be_disabled()
@@ -1140,12 +1140,12 @@ def test_build_and_check_panel(browser_page, project):
     expect(page.locator("#lead")).to_be_focused()
     page.get_by_label("Reply visibility").select_option("private")
     page.get_by_role("combobox", name="Synthesizer", exact=True).select_option("@own")
-    for key in ["shared_turns", "responses"]:
+    for key in ["Shared conversation", "Responses"]:
         page.get_by_label(key, exact=True).first.uncheck()
-    page.get_by_label("verdict", exact=True).first.check()
+    page.get_by_role("group", name="Synthesizer inputs").get_by_label("Decision").check()
     # The fake preflight cannot enforce this block, so the first plan is refused.
     blocks = page.get_by_role("group", name="Required blocks")
-    blocks.get_by_label("reads_outside_workspace").check()
+    blocks.get_by_label("Reading outside this project").check()
     page.once("dialog", lambda d: d.accept("notes"))
     page.get_by_text("Add output", exact=True).click()
     expect(page.locator(".flow")).to_contain_text("notes")
@@ -2396,3 +2396,29 @@ def test_a_panel_keeps_its_icons_during_your_turn(browser_page, project):
     page.reload()
     expect(page.locator("#stage article .prose", has_text="Yes")).to_be_visible()
     assert page.locator("#stage article .avatar").last.inner_html() == picture
+
+
+def test_an_installed_tool_can_stand_in_for_a_missing_one(browser_page, monkeypatch):
+    monkeypatch.setattr("comitia.host._is_installed", lambda tool: tool.value == "claude")
+    page, service, _ = browser_page
+
+    def refuse(request, **kwargs):
+        if request.backend.tool.value != "claude":
+            raise ValueError("codex is not installed.")
+        return fake_preflight(request, **kwargs)
+
+    service._preflight = refuse
+    page.goto(page.url.split("#")[0] + "#/new")
+    page.reload()
+    recipe = page.get_by_label("Recipe", exact=True)
+    needy = recipe.locator('optgroup[label="Built-in, needs another tool"]')
+    expect(needy).to_contain_text("brief")
+    recipe.select_option("brief")
+    expect(page.locator(".recipe-note")).to_contain_text("Not installed here: Codex CLI")
+    page.get_by_label("Goal").fill("Ship?")
+    page.get_by_role("button", name="Run now").click()
+    expect(page.locator(".plan .error")).to_contain_text("This plan is refused")
+    page.get_by_role("button", name="Use Claude Code instead").click()
+    expect(page.get_by_text("editor uses Claude Code instead of Codex CLI.")).to_be_visible()
+    expect(page.get_by_role("button", name="Approve and run")).to_be_enabled()
+    expect(page.get_by_label("Use Claude Code instead of")).to_be_checked()

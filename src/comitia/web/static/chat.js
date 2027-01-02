@@ -4,10 +4,9 @@ import {announce, notifyButton} from "./attention.js";
 import {composer} from "./composer.js";
 import {draft} from "./drafts.js";
 import {faces, toolName} from "./faces.js";
-import {h, ask, copyButton, countOf, elapsed, head, icon, materialLabel, offline, page, toast} from "./ui.js";
+import {h, ask, copyButton, countOf, elapsed, head, icon, list, materialLabel, offline, page, toast} from "./ui.js";
 import {prose} from "./text.js";
 
-const list = (names) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names.at(-1);
 const firstLine = (text) => {
   const line = (text || "").trim().split("\n")[0];
   return line.length <= 90 ? line : line.slice(0, 89).trimEnd() + "…";

@@ -16,6 +16,8 @@ Pass `--material` once per file. Participants see project-relative paths such as
 
 `comitia consult` checks a panel or consultation and prints a run command. Every executable plan lists providers, required blocks and the maximum session count. Comitia ignores legacy `providers` lists. Unknown or changed routes produce a notice. Your tool’s configuration selects the actual destination. `require_blocked` adds restrictions such as `web` or `reads_outside_workspace` to the default file edit and shell write blocks.
 
+A recipe can name a tool that is not installed on your computer. The recipe lists show those recipes last. To run one anyway, choose **Use Claude Code instead** (or the tool that Comitia offers) in the browser, or add `--stand-in claude` to `check` and `run`. Only the places whose own tool is missing change. They use the other tool's default model and keep the effort where the tool supports it. The plan names each replacement. Answers from fewer different tools are less independent.
+
 Reviewers with project access get read-only Git and search through Crossby. When native or built-in tools are unavailable, Crossby supplies a Git snapshot or a path to the full file inventory. Isolated roles receive no project access.
 
 When Gemini leads a panel or consultation through `antigravity-cli`, Comitia asks for a structured reply. If the entire `final` string is another `{"final":"answer"}` with nonblank text, Comitia treats it as a duplicate wrapper and removes one layer before saving the turn. Use a different field name if the answer itself should be literal JSON.

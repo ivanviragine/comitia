@@ -1,5 +1,5 @@
 import {h, ask, toast} from "./ui.js";
-import {choose, field, kinds, validId} from "./settings.js";
+import {choose, field, kinds, validId, words} from "./settings.js";
 
 const sources = {
   lead:["answer","decision"],
@@ -75,9 +75,9 @@ export function outputEditor(spec, repaint) {
       out.type==="findings" ? h("label",{class:"check"},
         h("input",{type:"checkbox",checked:!!out.grouping,onchange:e=>{
           if(e.target.checked) out.grouping="synthesizer";else delete out.grouping;
-        }})," Group with the synthesizer · requires claims input") : null,
+        }})," Group with the synthesizer · requires Findings as a synthesizer input") : null,
       out.type==="custom" ? [
-        Object.keys(fields).map(key=>h("div",{class:"row"},choose(key,kinds,fields[key],v=>fields[key]=v),
+        Object.keys(fields).map(key=>h("div",{class:"row"},choose(key,kinds,fields[key],v=>fields[key]=v,words),
           h("button",{onclick:()=>{delete fields[key];repaint();}},"Remove field "+key))),
         h("button",{onclick:()=>{
           const key=prompt("Field name");
