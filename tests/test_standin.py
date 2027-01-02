@@ -40,6 +40,36 @@ def test_every_builtin_recipe_can_run_with_one_tool(name):
     assert contract.parse(contract.render(filled)) == filled
 
 
+@pytest.mark.parametrize("tool", ["antigravity-cli", "cursor", "grok", "opencode", "copilot"])
+def test_any_tool_that_can_take_part_is_offered(monkeypatch, tool):
+    monkeypatch.setattr(host, "_is_installed", lambda found: found in (tool, AIToolID.VSCODE))
+    spec = contract.parse(recipe.builtins()["brief"])
+    assert standin.suggest(spec) == tool
+    filled, _ = standin.apply(spec, AIToolID(tool))
+    assert not standin.vacant(filled)
+
+
+def test_an_editor_cannot_stand_in(monkeypatch):
+    monkeypatch.setattr(host, "_is_installed", lambda tool: tool is AIToolID.VSCODE)
+    spec = contract.parse(recipe.builtins()["brief"])
+    assert standin.suggest(spec) is None
+    with pytest.raises(ValueError, match="cannot take part in a run"):
+        standin.apply(spec, AIToolID.VSCODE)
+
+
+@pytest.mark.parametrize("tool", [AIToolID.GROK, AIToolID.CURSOR, AIToolID.ANTIGRAVITY_CLI])
+def test_an_effort_that_needs_a_model_is_cleared(monkeypatch, tool):
+    """Comitia refuses one on Grok Build. The others would show it and ignore it."""
+    monkeypatch.setattr(host, "_is_installed", lambda found: found is tool)
+    spec = contract.parse(recipe.builtins()["pr-review"])
+    assert spec.participants["correctness"].effort
+    places = standin.vacant(spec)
+    filled, _ = standin.apply(spec, tool)
+    for who in places:
+        seat = filled.roles.get(who) or filled.synthesizer
+        assert seat and (seat.tool, seat.model, seat.effort) == (tool, None, None)
+
+
 def test_a_lead_and_alternatives_can_be_replaced():
     spec = contract.parse("""participants:
   one:

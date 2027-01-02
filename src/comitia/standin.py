@@ -8,11 +8,17 @@ from crossby.api import AIToolID
 from comitia import contract, host
 
 # Tried in this order when a recipe names no installed tool of its own.
-_USUAL = (AIToolID.CLAUDE, AIToolID.CODEX, AIToolID.ANTIGRAVITY)
+_USUAL = tuple(
+    dict.fromkeys((AIToolID.CLAUDE, AIToolID.CODEX, AIToolID.ANTIGRAVITY_CLI, *AIToolID))
+)
 
 
 def name(tool: AIToolID) -> str:
     return AbstractAITool.get(tool).capabilities().display_name
+
+
+def _takes_part(tool: AIToolID) -> bool:
+    return AbstractAITool.get(tool).capabilities().supports_headless and host._is_installed(tool)
 
 
 def choices(spec: contract.Recipe) -> dict[str, set[AIToolID]]:
@@ -41,21 +47,30 @@ def vacant(spec: contract.Recipe) -> dict[str, set[AIToolID]]:
 def suggest(spec: contract.Recipe) -> AIToolID | None:
     """An installed tool that could take the vacant places, one the recipe uses if possible."""
     used = sorted({tool for options in choices(spec).values() for tool in options})
-    return next((tool for tool in (*used, *_USUAL) if host._is_installed(tool)), None)
+    return next((tool for tool in (*used, *_USUAL) if _takes_part(tool)), None)
 
 
 def apply(spec: contract.Recipe, tool: AIToolID) -> tuple[contract.Recipe, str | None]:
     """Give ``tool`` every vacant place. Returns the new recipe and what changed."""
     if not host._is_installed(tool):
         raise ValueError(f"{name(tool)} is not installed here, so it cannot stand in.")
+    adapter = AbstractAITool.get(tool)
+    caps = adapter.capabilities()
+    if not caps.supports_headless:
+        raise ValueError(f"{name(tool)} cannot take part in a run, so it cannot stand in.")
     places = vacant(spec)
     if not places:
         return spec, None
-    caps = AbstractAITool.get(tool).capabilities()
 
     def fill(role: contract.Participant | contract.Lead) -> dict[str, object]:
         # A model belongs to one tool. An effort carries over when the new tool has it.
-        keeps = caps.supports_effort and role.effort in caps.supported_efforts
+        # Some tools ignore or refuse an effort on their default model.
+        keeps = (
+            caps.supports_effort
+            and tool is not AIToolID.GROK
+            and role.effort in caps.supported_efforts
+            and bool(adapter.effort_args(role.effort))
+        )
         return {
             "tool": tool, "model": None, "effort": role.effort if keeps else None,
             "capacity_candidates": (),
