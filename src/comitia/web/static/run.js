@@ -47,10 +47,12 @@ function people(data) {
   const active = ACTIVE.includes(data.status);
   const complete = ["done", "partial"].includes(data.status);
   const spec = data.plan?.spec?.participants || {};
+  // With one agent, its usage is the run's total, which has its own section.
+  const split = Object.values(data.sessions?.by_role || {}).filter(one => one.count !== 0).length > 1;
   return (data.roster || []).map(member => {
     const seat = (data.seats || []).find(s => s.participant === member.id);
     const [state, mark] = seat ? seatState(seat, active) : ["", "idle"];
-    const usage = data.sessions?.by_role?.[member.id]?.description;
+    const usage = split && data.sessions.by_role[member.id]?.description;
     return h("div", {class:"person"},
       face(member.id),
       h("div", {}, h("p", {}, h("strong", {}, member.id),

@@ -514,3 +514,6 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; font:
   .chat-line { flex-wrap: nowrap; overflow-x: auto; }
   .chat-line > * { flex: none; }
 }
+.stand-in { align-items: flex-start; }
+.stand-in input { margin-top: 2px; }
+.plan .error button { margin-top: 10px; }

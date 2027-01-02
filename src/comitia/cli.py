@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -29,6 +30,11 @@ DIFF = typer.Option(None, "--diff", help="Discuss a Git diff, such as main...HEA
 PR = typer.Option(None, "--pr", help="Discuss a pull request's diff, by number (needs gh).")
 GOAL = typer.Option(None, "--goal", help="The question every participant gets.")
 PRIOR = typer.Option(None, "--prior", help="A run to check against: its number, or `last`.")
+STAND_IN = typer.Option(
+    None,
+    "--stand-in",
+    help="An installed tool to use wherever the recipe's own tool is not installed.",
+)
 RUN = typer.Argument("last", help="A run: its number, or `last`.")
 RUN_OPTION = typer.Option("last", "--run", help="The run the finding is in.")
 
@@ -187,6 +193,19 @@ def recipe_list(
     _out(as_json, result, "\n".join(lines))
 
 
+def _shown_status(row: dict[str, Any]) -> str:
+    """An answered chat is not stuck. It can take another message."""
+    return "your turn" if row["chat"] and row["status"] == "waiting" else str(row["status"])
+
+
+def _local_time(saved: str | None) -> str:
+    """A saved UTC timestamp as the person's own clock shows it."""
+    try:
+        return datetime.fromisoformat(saved or "").astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return saved or ""
+
+
 def runs(as_json: bool = JSON, worktrees: bool = False) -> None:
     """Past runs, by recipe and material or goal."""
     root = _root()
@@ -215,7 +234,7 @@ def runs(as_json: bool = JSON, worktrees: bool = False) -> None:
     lines = [
         f"{row['run']:>4}  {row['recipe']:<18} "
         f"{row['label']:<28} "
-        f"{row['status']:<9} {row['started'] or ''}"
+        f"{_shown_status(row):<9} {_local_time(row['started'])}"
         + (f"  against run {row['prior']}" if row["prior"] is not None else "")
         for row in rows
     ]

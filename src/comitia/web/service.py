@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 
 import yaml
 from crossby import api
-from crossby.api import RestrictionChannel
+from crossby.api import AIToolID, RestrictionChannel
 from pydantic import ValidationError
 
 from comitia import (
@@ -30,6 +30,7 @@ from comitia import (
     records,
     runner,
     service,
+    standin,
     store,
 )
 from comitia import findings as fd
@@ -188,23 +189,17 @@ class Service:
         roles = list(spec.roles.values())
         if spec.synthesizer:
             roles.append(spec.synthesizer)
-        choices = []
-        for role in roles:
-            options = {candidate.tool for candidate in role.capacity_candidates}
-            if role.tool and (not options or role.model):
-                options.add(role.tool)
-            if options:
-                choices.append(options)
-        tools = sorted({tool for options in choices for tool in options})
+        tools = sorted({t for options in standin.choices(spec).values() for t in options})
         entry["tools"] = [t.value for t in tools]
         try:
-            available = {tool for tool in tools if host._is_installed(tool)}
+            missing = sorted({t for options in standin.vacant(spec).values() for t in options})
+            entry["missing"] = [t.value for t in missing]
+            entry["missing_names"] = [standin.name(t) for t in missing]
+            other = standin.suggest(spec) if missing else None
+            entry["stand_in"] = other and {"tool": other.value, "name": standin.name(other)}
         except (OSError, ValueError, RuntimeError):
             entry["error"] = "Could not inspect the configured tools."
             return entry
-        entry["missing"] = sorted({
-            t.value for options in choices if options.isdisjoint(available) for t in options
-        })
         entry["format"] = spec.exchange.type
         entry["primary_type"] = spec.outputs[spec.primary].type
         entry["human"] = any(r.human for r in roles)
@@ -435,7 +430,10 @@ class Service:
             raise ApiError(400, str(exc)) from None
 
     def _build(
-        self, payload: dict[str, Any], paths: list[Path] | None = None
+        self,
+        payload: dict[str, Any],
+        paths: list[Path] | None = None,
+        warnings: list[str] | None = None,
     ) -> tuple[planning.Plan, planning.Inputs]:
         if paths is None:
             paths, _warnings = self._material(payload)
@@ -474,6 +472,10 @@ class Service:
                 spec.exchange.type == "panel" and spec.lead_id and spec.roles[spec.lead_id].human
             ):
                 raise ApiError(409, "This recipe no longer has a human panel lead.")
+            if payload.get("stand_in"):
+                spec, note = standin.apply(spec, AIToolID(payload["stand_in"]))
+                if note and warnings is not None:
+                    warnings.append(note)
             for role in spec.roles.values():
                 for path in [*role.skills, role.persona]:
                     if path:
@@ -514,7 +516,7 @@ class Service:
     def check(self, payload: dict[str, Any]) -> dict[str, Any]:
         """The plan a run would follow. Starts no agent; remembers that it was shown."""
         paths, warnings = self._material(payload)
-        plan, inputs = self._build(payload, paths)
+        plan, inputs = self._build(payload, paths, warnings)
         return self._preview(plan, inputs, warnings)
 
     def _preview(
@@ -543,7 +545,7 @@ class Service:
             raise ApiError(403, _NOT_APPROVING)
         shown = payload.get("plan_id")
         paths, warnings = self._material(payload)
-        plan, inputs = self._build(payload, paths)
+        plan, inputs = self._build(payload, paths, warnings)
         if plan.refusals:
             raise ApiError(409, "This plan is refused: " + " ".join(plan.refusals))
         if shown is None and plan.approval == "strict":

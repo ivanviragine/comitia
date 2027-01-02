@@ -4,6 +4,17 @@ export const kinds = ["string","number","integer","boolean"];
 export const validId = name => /^[a-z][a-z0-9_-]{0,31}$/.test(name);
 export const evidence = ["goal","material","responses","shared_turns","aggregate","verdict","artifact","claims"];
 
+/** The YAML keeps short names. People choosing from a list read these. */
+const WORDS = {
+  goal:"Goal", material:"Material", responses:"Responses", shared_turns:"Shared conversation",
+  aggregate:"Published estimate", verdict:"Decision", artifact:"Draft", claims:"Findings",
+  file_edits:"Editing files", shell_commands:"Running commands", shell_writes:"Writing files through commands",
+  hooks:"Hooks", mcp_tools:"MCP tools", connectors:"Connectors", plugins:"Plugins", web:"Web access",
+  reads_outside_workspace:"Reading outside this project",
+  string:"Text", number:"Number", integer:"Whole number", boolean:"Yes or no",
+};
+export const words = (name) => WORDS[name] || name;
+
 export function field(label,node) {
   return h("label",{class:"field"},h("span",{},label),node);
 }
@@ -24,7 +35,7 @@ export function checklist(label,obj,key,options,defaults=[],enforced=[]) {
         const values=new Set(obj[key] ?? defaults);
         if(e.target.checked) values.add(name); else values.delete(name);
         obj[key]=[...values];
-      }}), " ",name,enforced.includes(name)?" · already required":options.includes(name)?"":" · unavailable")));
+      }}), " ",words(name),enforced.includes(name)?" · already required":options.includes(name)?"":" · unavailable")));
 }
 
 export function exchangeControls(spec,paint) {
@@ -85,10 +96,10 @@ export function policy(spec,project,paint) {
     ),
     h("div",{class:"grid g2"},
       checklist("Required blocks",spec,"require_blocked",project.channels,[],project.always_blocked),
-      checklist("Permitted for reuse",spec,"reuse_inputs",evidence,defaults)),
+      checklist("Later runs may reuse",spec,"reuse_inputs",evidence,defaults)),
     h("h3",{},"Parameters"),
     Object.entries(spec.parameters||{}).map(([name,type])=>h("div",{class:"row"},
-      choose(name,kinds,type,v=>{spec.parameters[name]=v;paint();}),
+      choose(name,kinds,type,v=>{spec.parameters[name]=v;paint();},words),
       h("button",{onclick:()=>{delete spec.parameters[name];paint();}},"Remove "+name))),
     h("button",{onclick:()=>{
       const name=prompt("Parameter name");

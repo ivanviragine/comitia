@@ -11,7 +11,7 @@ import {draft} from "./drafts.js";
 import {fileBrowser, fileChips} from "./files.js";
 import {mountChat} from "./chat.js";
 import {newChat} from "./newchat.js";
-import {h, ask, icon, materialLabel, page, head, toast, when} from "./ui.js";
+import {h, ask, icon, list, materialLabel, page, head, toast, when} from "./ui.js";
 import {faces} from "./faces.js";
 import {editor} from "./editor.js";
 import {EXCHANGES, planCard, produces} from "./plan.js";
@@ -146,7 +146,7 @@ async function viewNew(mine) {
     diff: given.diff || "",
     goal: given.goal || "",
     prior: given.prior ? String(given.prior) : "", exchange: given.exchange || "",
-    params: JSON.stringify(given.params || {}),
+    params: JSON.stringify(given.params || {}), standIn: "",
     ...kept?.state,
   };
   if (given.recipe && !recipes.some(r => r.name === given.recipe)) {
@@ -208,6 +208,30 @@ async function viewNew(mine) {
     showPlan.textContent = "Show the plan";
   }
 
+  /** A recipe can ask for a tool this computer lacks. An installed one can take its place. */
+  function standInField(item) {
+    const other = item.missing.length ? item.stand_in : null;
+    if (!other) return "";
+    const box = h("input", { type: "checkbox", checked: state.standIn === other.tool,
+      onchange: () => { state.standIn = box.checked ? other.tool : ""; invalidate(); } });
+    return h("label", { class: "check stand-in" }, box,
+      h("span", {}, `Use ${other.name} instead of ${list(item.missing_names)}. `,
+        h("span", { class: "hint" }, "With fewer different tools, the answers are less independent.")));
+  }
+
+  /** The tool that could stand in for these inputs, unless they already use it. */
+  function offered(input) {
+    const chosen = recipes.find((item) => item.name === input.recipe);
+    return chosen?.missing?.length && !input.stand_in ? chosen.stand_in : null;
+  }
+
+  /** Accept the offer next to the recipe, then show the plan it makes. */
+  function useStandIn(other) {
+    state.standIn = other.tool;
+    paintRecipe();
+    check();
+  }
+
   function paintRecipe() {
     const found = recipes.find((item) => item.name === state.recipe);
     recipeNote.replaceChildren();
@@ -217,7 +241,7 @@ async function viewNew(mine) {
       recipeNote.append(h("span", { class: "error" }, found.error));
       return;
     }
-    recipeNote.append(...recipeAbout(found),
+    recipeNote.append(...recipeAbout(found), standInField(found),
       h("p", {}, h("a", { href: `#/recipe/${encodeURIComponent(found.name)}` }, found.source === "builtin" ? "View built-in recipe" : "Edit this recipe")));
   }
 
@@ -272,7 +296,9 @@ async function viewNew(mine) {
       }
       return value;
     });
-    return { recipe: state.recipe, origin:recipes.find(r => r.name === state.recipe)?.source, shortcut, ...what, goal: state.goal, prior: state.prior, source:state.exchange, params };
+    const found = recipes.find(r => r.name === state.recipe);
+    if (found?.missing?.length && found.stand_in?.tool === state.standIn) what.stand_in = state.standIn;
+    return { recipe: state.recipe, origin:found?.source, shortcut, ...what, goal: state.goal, prior: state.prior, source:state.exchange, params };
   }
 
   async function check() {
@@ -287,7 +313,9 @@ async function viewNew(mine) {
       if (!input.origin) throw Error("Reload and choose an available recipe.");
       const result = await api("POST", "/api/check", input);
       if (mine !== view || epoch !== ticket) return;
-      planBox.replaceChildren(planCard(result, {origin:input.origin, onApprove:(id,b) => approve(id,b,input,ticket)}));
+      const other = offered(input);
+      planBox.replaceChildren(planCard(result, {origin:input.origin, onApprove:(id,b) => approve(id,b,input,ticket),
+        standIn: other ? { name: other.name, use: () => useStandIn(other) } : null}));
       planBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
       showPlan.textContent = "Show the plan again";
     } catch (error) {
@@ -323,6 +351,8 @@ async function viewNew(mine) {
       if (mine !== view) return;
       starting = form.inert = false;
       invalidate();
+      // The plan says why it is refused and offers the tool that is installed.
+      if (offered(input)) return check();
       problem.textContent = error.message;
       problem.hidden = false;
       problem.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -380,7 +410,8 @@ async function viewNew(mine) {
     ? h("optgroup", { label }, items.map((item) => h("option", { value: item.name }, item.name))) : null;
   const recipeSelect = h("select", { value: state.recipe, "aria-label": "Recipe", onchange: (e) => { state.recipe = e.target.value; invalidate(); paintRecipe(); paintSuggestion(); } },
     group("Your recipes", recipes.filter((item) => item.source !== "builtin")),
-    group("Built-in recipes", recipes.filter((item) => item.source === "builtin")));
+    group("Built-in recipes", recipes.filter((item) => item.source === "builtin" && !item.missing?.length)),
+    group("Built-in, needs another tool", recipes.filter((item) => item.source === "builtin" && item.missing?.length)));
   const recipeField = h("label", { class: "field" }, h("span", {}, "Recipe"), recipeSelect);
   const modes = [
     chair ? mode("chair", "lead", "I’ll lead", "You ask the questions, they answer, you decide.", chair) : null,
@@ -448,7 +479,7 @@ function recipeAbout(item) {
     h("p", { class: item.description ? "hint" : null }, `${how}. Returns ${produces(item.primary_type)}.`),
     h("div", { class: "people-line" }, item.participants.map((p) =>
       h("span", { class: "by" }, face(p.id), p.id, h("span", { class: "hint" }, uses(p))))),
-    item.missing.length ? h("p", { class: "missing" }, `Not installed here: ${item.missing.join(", ")}`) : null,
+    item.missing.length ? h("p", { class: "missing" }, `Not installed here: ${list(item.missing_names)}`) : null,
   ].filter(Boolean);
 }
 
@@ -468,7 +499,8 @@ async function viewRecipes(mine) {
       warning ? null : h("a", { class: "button primary", href: "#/recipe/+new" }, icon("plus"), "New recipe")),
     warning ? h("p", { class: "notice" }, warning) : null,
     section("Your recipes", recipes.filter((item) => item.source !== "builtin")),
-    section("Built-in", recipes.filter((item) => item.source === "builtin")),
+    section("Built-in", recipes.filter((item) => item.source === "builtin" && !item.missing?.length)),
+    section("Built-in, needs another tool", recipes.filter((item) => item.source === "builtin" && item.missing?.length)),
     warning ? null : h("p", { class: "hint" }, "Your recipes are plain YAML files in ", h("code", {}, "recipes/"), " of this project. Save a built-in recipe to make your own copy."),
   ));
 }
