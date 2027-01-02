@@ -138,7 +138,7 @@ def test_chair(browser_page, immediate):
         assert request["id"] not in ids
         ids.add(request["id"])
         if "final" in reply:
-            page.get_by_text("Close panel", exact=True).click()
+            page.get_by_text("End discussion", exact=True).click()
             page.get_by_label("Decision", exact=True).fill(reply["final"])
             page.get_by_text("Approve decision", exact=True).click()
         else:
@@ -149,7 +149,7 @@ def test_chair(browser_page, immediate):
             field.fill(reply["question"])
             page.reload()
             expect(field).to_have_value(reply["question"])
-            page.get_by_text("Approve and ask", exact=True).click()
+            page.get_by_text("Ask", exact=True).click()
             expect(field).to_have_value("")
     expect(page.locator(".outcome .prose")).to_have_text("Beta stays internal.")
     page.reload()
@@ -297,7 +297,7 @@ def test_approval_during_slow_refresh(browser_page):
     )
     page.get_by_text("Refresh", exact=True).click()
     expect(page.locator("body")).to_have_attribute("data-held", "yes")
-    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("End discussion", exact=True).click()
     page.get_by_label("Decision", exact=True).fill("Ready after tests")
     page.get_by_text("Approve decision", exact=True).click()
     expect(page.locator("#stage")).to_contain_text("Ready after tests")
@@ -309,7 +309,7 @@ def test_same_request_and_queued_ack(browser_page):
     page, service, ask = browser_page
     ref = start_chair(page, service)
     field = page.get_by_label("Question", exact=True)
-    send = page.get_by_text("Approve and ask", exact=True)
+    send = page.get_by_text("Ask", exact=True)
     field.fill("@unknown")
     expect(send).to_be_disabled()
     page.get_by_text("@delivery +", exact=True).click()
@@ -390,7 +390,7 @@ def test_generic_reply_survives_transient_errors(browser_page):
 def test_accepted_reply_clears_draft_after_navigation(browser_page):
     page, service, _ = browser_page
     start_chair(page, service)
-    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("End discussion", exact=True).click()
     page.get_by_label("Decision", exact=True).fill("Close after testing")
     page.evaluate("""() => {
         const read = window.fetch
@@ -427,7 +427,7 @@ def test_composer_locks_during_preflight(browser_page):
             })
         }
     }""")
-    page.get_by_text("Approve and ask", exact=True).click()
+    page.get_by_text("Ask", exact=True).click()
     expect(page.locator("body")).to_have_attribute("data-held", "yes")
     expect(page.locator(".compose")).to_have_js_property("inert", True)
     page.evaluate("window.releasePreview()")
@@ -477,7 +477,7 @@ def test_one_private_question(browser_page, project):
     expect(page.locator(".compose")).to_contain_text("Directed replies")
     page.get_by_text("@delivery +", exact=True).click()
     page.get_by_label("Question", exact=True).fill("Ready?")
-    page.get_by_text("Approve and ask", exact=True).click()
+    page.get_by_text("Ask", exact=True).click()
     expect(page.get_by_label("Decision", exact=True)).to_be_visible()
     expect(page.locator(".recipient")).to_have_count(0)
     expect(page.get_by_text("Back to question")).to_be_hidden()
@@ -492,7 +492,7 @@ def test_empty_chair_draft_does_not_return(browser_page):
     start_chair(page, service)
     page.get_by_text("@delivery +", exact=True).click()
     page.get_by_text("@delivery ×", exact=True).click()
-    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("End discussion", exact=True).click()
     page.get_by_text("Back to question", exact=True).click()
     assert page.evaluate("sessionStorage.length") == 0
     page.reload()
@@ -508,7 +508,7 @@ def test_separate_closing_draft(browser_page):
     page.get_by_text("@delivery +", exact=True).press("Enter")
     expect(page.get_by_text("@delivery ×", exact=True)).to_be_focused()
     question.fill("Question draft")
-    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("End discussion", exact=True).click()
     expect(decision).to_have_value("")
     decision.fill("Decision draft")
     page.reload()
@@ -563,7 +563,7 @@ outputs:
     expect(field).to_have_value("Ready?")
     page.get_by_text("Try again", exact=True).click()
     assert not page.evaluate("sessionStorage.length")
-    page.get_by_text("Approve and ask", exact=True).click()
+    page.get_by_text("Ask", exact=True).click()
     final = page.get_by_label("Final answer", exact=True)
     final.fill("Tentative")
 
@@ -1185,7 +1185,7 @@ def test_build_and_check_panel(browser_page, project):
     assert loaded.outputs["notes"].source == "synthesizer"
     ask.scripts["synthesizer"] = Responses('{"notes":"Separate summary"}')
     page.get_by_text("Approve and run", exact=True).click()
-    page.get_by_text("Close panel", exact=True).click()
+    page.get_by_text("End discussion", exact=True).click()
     page.get_by_label("Decision", exact=True).fill("Stay internal")
     page.get_by_text("Approve decision", exact=True).click()
     expect(page.locator(".outcome .prose")).to_have_text("Stay internal")
@@ -2396,6 +2396,22 @@ def test_a_panel_keeps_its_icons_during_your_turn(browser_page, project):
     page.reload()
     expect(page.locator("#stage article .prose", has_text="Yes")).to_be_visible()
     assert page.locator("#stage article .avatar").last.inner_html() == picture
+
+
+def test_an_agent_named_after_its_tool_keeps_the_logo_during_your_turn(browser_page, project):
+    from test_routing import PANEL
+    from test_runner import prepare
+
+    page, _, _ = browser_page
+    text = PANEL.replace("lead: {tool: claude", "lead: {human: true").replace(
+        "a: {tool: claude}", "claude: {tool: claude}"
+    )
+    run = prepare(project, text)
+    assert runner.execute(run)["status"] == "waiting"
+    page.goto(page.url.split("#")[0] + f"#/run/{run.id}")
+    picture = page.locator(".person", has_text="claude").locator(".avatar")
+    expect(picture).to_have_class("avatar tool")
+    expect(picture.locator("svg")).to_have_count(1)
 
 
 def test_an_installed_tool_can_stand_in_for_a_missing_one(browser_page, monkeypatch):

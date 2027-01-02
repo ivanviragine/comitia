@@ -1077,6 +1077,7 @@ class Service:
                     for who, role in (p.spec.participants.items() if p.spec else ())
                     if who in named
                 },
+                "tools": {seat.id: seat.tool for seat in p.seats if seat.id in named},
             }
         if data["status"] in {"done", "partial"}:
             data["repeat"] = self._repeat(p, folder.id)
