@@ -11,11 +11,13 @@ import sys
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
 
 import typer
 import yaml
+from crossby import api
 
 from comitia import (
     __version__,
@@ -64,6 +66,61 @@ def root(
     ),
 ) -> None:
     """Run approved human and AI recipes."""
+
+
+@app.command()
+def stats(
+    project: Path | None = typer.Option(
+        None, help="Restrict to a project or its linked worktrees."
+    ),
+    since: str | None = typer.Option(None, help="First included UTC day (YYYY-MM-DD)."),
+    until: str | None = typer.Option(None, help="First excluded UTC day (YYYY-MM-DD)."),
+    as_json: bool = cli.JSON,
+) -> None:
+    """Show provider prices and automatic estimates across Comitia history."""
+
+    def boundary(day: str | None) -> datetime | None:
+        return (
+            datetime.combine(date.fromisoformat(day), time.min, tzinfo=UTC)
+            if day is not None
+            else None
+        )
+
+    try:
+        data = api.usage_insights(
+            app="comitia", project=project, since=boundary(since), until=boundary(until)
+        )
+    except (api.UsageHistoryError, OSError, ValueError) as exc:
+        cli._fail(f"Cannot read Comitia history or pricing. {exc}", as_json=as_json)
+    if as_json:
+        cli._out(True, data, "")
+        return
+    if data["skipped_records"]:
+        typer.echo(f"{data['skipped_records']} unreadable history records skipped.")
+    if not data["groups"]:
+        typer.echo("No matching Comitia attempts in Crossby history.")
+        return
+    labels = {
+        "provider": "Provider",
+        "calculated_public": "Calculated · public plan",
+        "calculated_manual": "Calculated · manual fee",
+        "calculated_history": "Calculated · history",
+        "calculated_api": "Calculated · API equivalent",
+        "calculated_manual_api": "Calculated · custom API equivalent",
+    }
+    for group in data["groups"]:
+        typer.echo(f"{group['key']} · {group['attempts']} calls")
+        coverage = group["coverage"]
+        typer.echo(
+            "  " + " · ".join(f"{key} {n:.1f}%" for key, n in coverage["percentages"].items())
+        )
+        for key, value in group["cost_sources"].items():
+            typer.echo(f"  [{labels.get(key, key)}] USD {value}")
+        for key, n in group["gaps"].items():
+            typer.echo(f"  {n} {key.replace('_', ' ')}")
+    typer.echo(
+        "Estimates are separate from saved panel totals. API equivalents use standard token rates."
+    )
 
 
 def approve(
@@ -200,6 +257,7 @@ def check(
             raise typer.Exit(cli.EXIT_REFUSED)
         if length > 8191:
             command_warning = "This command exceeds the Command Prompt limit. Run it in PowerShell."
+
     def show(description: str) -> None:
         cli._out(
             as_json,
@@ -306,6 +364,7 @@ def run(
             as_json=as_json,
         )
     try:
+
         def preview() -> str:
             text = plan.render(p, i.instructions)
             if checked is not p:

@@ -33,6 +33,22 @@ Calculated amounts stay outside the saved panel totals.
 
 `crossby stats --all-projects` includes local Comitia provider attempts, including failures. Comitia supplies the project path, provider, model, effort, timing, outcome and reported usage. These records omit prompts, answers, role names and generated workspace paths. Reading a report or reusing a saved exchange adds no usage for the original calls.
 
+## Automatic cost coverage
+
+Run `comitia stats` for a tool breakdown of Comitia attempts in local Crossby
+history, including older calls, failures and retries. Filter with
+`--project . --since 2027-01-01 --until 2027-02-01` (UTC, end exclusive).
+Use `--json` for method counts, sources, confidence and reasons for missing prices.
+This view excludes test projects by default. It cannot recover missing history
+from older journals. It can overlap saved reports. Do not add their totals.
+
+Provider prices, including zero, take priority. Remaining calls can use a
+saved subscription allocation, token-based API equivalent or historical
+median. API equivalents use standard text rates and do not indicate charges.
+Configure recurring shares and rate overrides once with
+[Crossby pricing](https://github.com/ivanviragine/crossby/blob/main/docs/usage-history.md#remember-prices-across-applications).
+Reads are offline and never change saved decisions or receipts.
+
 ## Measure a run
 
 Use `comitia report 7 --json --usage-summary` for per-role and panel
