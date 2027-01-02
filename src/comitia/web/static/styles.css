@@ -1,7 +1,7 @@
 /*
- * One accent, taken from the lead robot in the comitia logo. Status is always a word;
- * color only repeats it. Participants get a stable tone, so the same voice is easy to
- * follow from the roster to a turn to a finding.
+ * One accent, a plum that sets comitia apart from WADE, Magoo PR and Crossby. Status is
+ * always a word; color only repeats it. Participants get a stable tone, so the same voice
+ * is easy to follow from the roster to a turn to a finding.
  */
 :root {
   color-scheme: light dark;
@@ -13,9 +13,9 @@
   --control: light-dark(#84929c, #6d7c97);
   --text: light-dark(#17212e, #e8edf5);
   --muted: light-dark(#566472, #a2aec2);
-  --accent: light-dark(#0a6a60, #68dec4);
-  --accent-ink: light-dark(#ffffff, #062821);
-  --accent-soft: light-dark(#e0f1ee, #193a3c);
+  --accent: light-dark(#8a3b75, #f0b2de);
+  --accent-ink: light-dark(#ffffff, #3a0f2f);
+  --accent-soft: light-dark(#f8e9f3, #43263b);
   --good: light-dark(#1b7340, #6fd69a);
   --good-soft: light-dark(#e3f4e9, #1b3a2f);
   --warn: light-dark(#8a5200, #ffc978);
@@ -222,7 +222,7 @@ pre.material { margin: 0; padding: 12px 14px; border-radius: var(--radius); back
 .tone-1 { --tone: light-dark(#b03f2b, #ff9d86); }
 .tone-2 { --tone: light-dark(#6a45a6, #cdb4ff); }
 .tone-3 { --tone: light-dark(#2a5fa8, #9dc4ff); }
-.tone-4 { --tone: light-dark(#a02f63, #ffadca); }
+.tone-4 { --tone: light-dark(#0a6b4c, #74dfae); }
 .tone-5 { --tone: light-dark(#53690f, #cde27b); }
 .tone-6 { --tone: light-dark(#0b6b75, #7fdbe6); }
 .tone-7 { --tone: light-dark(#4b5565, #c3ccda); }
